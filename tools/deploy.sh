@@ -16,6 +16,12 @@ EV="$PROJ/evidence/$TS"
 # 锁等待秒数可配置，默认 300（C-23 串行）；测试互斥性用 DEPLOY_LOCK_WAIT=3
 LOCK_WAIT="${DEPLOY_LOCK_WAIT:-300}"
 
+# 启动页参数：实测（D-23 修复）本机 `miniapp_cli start {appId} --{page}` **不能带页名**——
+# 带 `--index` / `--pages/index/index` 一律黑屏（898 B 纯黑），且会把实例卡住、必须重装才恢复；
+# 不带页名的新装应用等待约 4 s 即正常渲染（校准帧可读，抓屏约 8 KB）。
+# 因此默认**不传页名**；确有需要时用 DEPLOY_PAGE=xxx 显式覆盖。
+PAGE="${DEPLOY_PAGE:-}"
+
 case "$ACT" in
     install|start|shot|uninstall|all) ;;
     *) echo "用法: $0 {install|start|shot|uninstall|all} [appid]"; exit 2 ;;
@@ -37,15 +43,36 @@ install_app() {
 }
 
 start_app() {
-    adb shell "miniapp_cli start $APPID"
-    sleep 3
+    # 默认不带页名（带页名会黑屏，见文件头说明）；DEPLOY_PAGE 可显式覆盖
+    if [ -n "$PAGE" ]; then
+        adb shell "miniapp_cli start $APPID --$PAGE"
+    else
+        adb shell "miniapp_cli start $APPID"
+    fi
+    sleep 4
 }
 
+# 抓屏并对"黑屏"做一次自动重试：本机首次 start 后偶发空白帧，
+# 判据用 PNG 体积（640×172 纯黑约 0.9 KB，有内容 ≥ 3 KB）。
 shot() {
-    adb shell 'miniapp_cli capture /tmp/s.png'
-    adb pull /tmp/s.png "$EV/shot.png" >/dev/null
-    adb shell 'miniapp_cli captureFB /tmp/sfb.png' >/dev/null 2>&1 || true
-    adb pull /tmp/sfb.png "$EV/shot_fb.png" >/dev/null 2>&1 || true
+    local p="$EV/shot.png"
+    _capture "$p"
+    if [ "$(wc -c < "$p")" -lt 3000 ]; then
+        echo "WARN 抓屏接近纯黑，重试一次（先 start 再等 2 s）"
+        adb shell "miniapp_cli start $APPID" >/dev/null 2>&1 || true
+        sleep 2
+        _capture "$p"
+        if [ "$(wc -c < "$p")" -lt 3000 ]; then
+            echo "WARN 仍为纯黑：请从设备桌面手动打开本应用后执行 $0 shot"
+            return 4
+        fi
+    fi
+    echo "SHOT OK $(wc -c < "$p") bytes -> $p"
+}
+
+_capture() {
+    adb shell 'miniapp_cli capture /tmp/s.png' >/dev/null
+    adb pull /tmp/s.png "$1" >/dev/null
 }
 
 uninstall_app() {

@@ -20,6 +20,26 @@ class App extends $falcon.App {
   onLaunch(options) {
     if (typeof super.onLaunch === 'function') super.onLaunch(options)
     try {
+      /* 视口锁定（官方机制见 posc-docs/docs/app/css/css-screen.md）：
+       * 宿主的 px 会按 (物理宽 / viewport) 等比缩放，canvas 想做到 1:1，
+       * 就必须让 viewport 等于横屏逻辑宽，否则画布会被整体拉伸。
+       * $falcon.env.deviceWidth/deviceHeight 是**物理**分辨率，可能是竖屏原始值
+       * （Y09 实测 fb 172×640），故取 max 作为横屏逻辑宽（= 640）。
+       * 换机型（如 Y09 Pro）时这里无需改代码：值由运行期 env 决定（C-06/C-15）。 */
+      /* eslint-disable no-undef */
+      const env = typeof $falcon !== 'undefined' && $falcon ? $falcon.env : null
+      /* eslint-enable no-undef */
+      if (env && typeof this.setViewPort === 'function') {
+        const logicalW = Math.max(env.deviceWidth || 0, env.deviceHeight || 0)
+        if (logicalW > 0) {
+          this.setViewPort(logicalW)
+          console.log('[bilipen] viewport ' + logicalW + ' (device ' + env.deviceWidth + 'x' + env.deviceHeight + ')')
+        }
+      }
+    } catch (e) {
+      /* 宿主未提供 env / setViewPort 时不影响启动，页面会自行兜底 */
+    }
+    try {
       console.log('[bilipen] app onLaunch')
     } catch (e) {
       /* 宿主无 console 时静默，不影响启动 */

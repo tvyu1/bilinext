@@ -111,7 +111,7 @@ open("app_icon.png", "wb").write(
 | Python | 3.x + pytest | 3.14.4 + pytest 9.2.0 | OK |
 | adb | 随设备驱动提供 | Windows `C:\platform-tools\adb.exe` 与 WSL `/usr/bin/adb` 均可用；**在线设备 `7FC2800009702019`（Y09 / RV1106 V10 Board）** | OK |
 | 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链缺这些头与库；已用 `device-libs/pull_device_libs.sh` 从设备拉取 7 库 + 生成链接器脚本，头文件按设备实测版本取自上游（242 个 .h）；`readelf -d` 的 NEEDED 已含全部 7 个设备库 | OK |
-| Y09 Pro 真机 | 双机型验收 | 仅 Y09 一台在位 | 缺口，M0 前补齐 |
+| Y09 Pro 真机 | 双机型验收 | 仅 Y09 一台在位 | 按 D-31 改为"运行期动态适配 + 单机验收"，Pro 到手后同脚本复测 |
 
 ## 对计划的偏离与缺陷记录
 
@@ -141,7 +141,10 @@ open("app_icon.png", "wb").write(
 
 - **D-21 并发判据与锁设计矛盾**：`deploy.sh` 的设备锁设计是"等待最多 300 s 后串行执行"，因此两个并发 `deploy.sh shot` 会**先后都成功**；计划 T0.9 写的"只有一个成功、另一个打印 `FAIL 设备被占用`"与该设计矛盾。互斥性的正确验证是"持锁期间以短等待调用"：`DEPLOY_LOCK_WAIT=3`（新增可配置项，默认 300）→ 实测 `FAIL 设备被占用: 测试占用者`、退出码 3。
 - **D-22 证据目录需毫秒精度**：秒级 UTC 命名在并发时会撞名并互相覆盖 `shot.png`；已改为 `date -u +%Y%m%dT%H%M%S%3NZ`。
-- **D-23 `start` 后前台未切到本应用（待 M0 查）**：真机 `miniapp_cli start 8000000000000020` 返回 `{"ret":0}`，`memoryApp` 显示本应用 `Page(index) Elm=3`（含 `Component(canvas)`）确实在运行，但 `capture` 抓到的画面是设备上**已存在的另一个 bili 应用**（`App(8080252464522508)` 推荐流 + `/userdisk/secondary/.../9002000869905604` 系统应用）。即"启动成功"但"前台显示权"未落到本应用。这是宿主启动/桌面语义问题，**T0.9 只证到 install/start/内存/卸载闭环**，前台归属须在 M0（T1.1 起）确认。
+- **D-23 `start` 的页名参数会把画面变黑（已修复）**：实测本机 `miniapp_cli start {appId} --{page}` **不能带页名**——带 `--index` 或 `--pages/index/index` 一律黑屏（PNG 约 0.9 KB 纯黑），且会把实例卡死，之后即使不带页名再 `start` 也仍黑，必须 `uninstall` 重装才恢复；**不带页名**的新装应用等待约 4 s 即正常渲染（校准帧可读，抓屏约 8 KB）。`tools/deploy.sh` 已改为默认不传页名（`DEPLOY_PAGE` 可显式覆盖），并在抓屏后按 PNG 体积判黑屏（<3 KB）自动重试一次、仍黑则提示"从设备桌面手动打开后再执行 `deploy.sh shot`"。
+- **D-29 canvas 必须用 `createCanvasContext(el)`**：POSC 官方写法是全局函数 `createCanvasContext(this.$refs.canvas)`，`el.getContext('2d')` 只是后备；实测只调 `getContext('2d')` 拿到空上下文，**画面全黑、一条线都画不出来**（现象与"应用没起来"极像，容易误判为启动问题）。
+- **D-30 1:1 需要 `setViewPort` + `$falcon.env`**：宿主的 px 会按 `(物理宽 / viewport)` 等比缩放，canvas 想 1:1 必须让 viewport 等于横屏逻辑宽；分辨率来源为官方字段 `$falcon.env.deviceWidth/deviceHeight`（**物理**分辨率，可能是竖屏原始值 172×640，取 `max` 作横屏逻辑宽 = 640）。`ui/src/app.js` 在 `onLaunch` 调 `setViewPort(max(dw,dh))`，`ui/src/utils/display.js` 按 native → `$falcon.env` → 视口 → 常量兜底四级探测，画面自报 `src=host-env` 即证明走的是动态探测而非写死值。
+- **D-31 无 Y09 Pro 真机的验收口径**：本期只有 Y09 一台，**双机型比对改为"运行期动态探测 + 单机验证"**：分辨率、viewport、字号缩放的取值全部来自运行期（`$falcon.env` / 原生 `probeDisplay`），代码中不出现机型判断与写死像素；换 Pro 机型时无需改代码，只需在装好的机器上确认校准帧四边齐全且自报尺寸与物理屏一致。M0 门禁的"双机型"条目相应降级为"单机 + 动态适配机制生效"，待 Pro 到手后按同一脚本复测即可。
 
 - **D-24 "Node 换 20 → 退出码 4"实测为 2**：`preflight.ps1` 也校验 Node 16，所以会在**预检阶段**先以退出码 2 拦下（`FAIL Node 16.x required (C-25)`），比"前端步骤失败 → 4"更早；`build_ui.ps1` 单独执行确实是退出码 2。计划该判据应按"任一步失败立即停止"理解。
 - **D-25 FFmpeg 需要 uClibc 兼容头**：uClibc-ng 1.0.31 的 `<assert.h>` 不提供 C11 `static_assert` 宏（gcc 8.3 只有 `_Static_assert`），计划原样的 FFmpeg 裁剪 flag 会在 configure 阶段报 `Compiler lacks support for C11 static assertions` 直接失败。处置：`build_ffmpeg.sh` 在构建目录生成 6 行 `uclibc_compat.h` 并以 `-include` 注入，**裁剪 flag 一字未改**。
@@ -163,6 +166,21 @@ open("app_icon.png", "wb").write(
 负向用例（均已实测）：`bridge.c` 语法错误 → 退出码 **3** 且不留新 `.amr`；`appid` 改坏 → 退出码 **6**；Node 换成 24 → 退出码 **2**（预检先拦）。
 真机闭环（Y09 `7FC2800009702019`）：`install {"ret":0}` → `start {"ret":0}` → `capture {"ret":0}` → `uninstall {"ret":0}`，证据在 [`evidence/`](evidence)。
 
+## 真机校准帧（T0 证据，Y09 `7FC2800009702019`）
+
+![T0 校准帧](evidence/20261123T193842955Z/shot.png)
+
+判读要点（一张图同时证明三件事）：
+
+| 观察点 | 含义 |
+| --- | --- |
+| 画面 640×172，四边红框**完整闭合** | canvas 与物理屏 1:1，无拉伸/裁切（C-13；viewport 已按 D-30 锁定） |
+| 四角标记 左上红 / 右上绿 / 左下蓝 / 右下白 | 无旋转、无镜像，方向正确（对应 270° 软旋转后的横屏布局） |
+| 画面自报 `640x172 src=host-env` | 分辨率来自运行期 `$falcon.env`（D-30），**不是写死值**；换 Pro 机型时该行会跟着变（C-06/C-15） |
+| `appid 8000000000000020` | 画面确实由本工程的包渲染，而非设备上既有应用 |
+
+复现：`bash tools/deploy.sh uninstall && bash tools/deploy.sh all` → 末尾 `SHOT OK <n> bytes`（黑屏时脚本会自动重试并给出提示，见 D-23）。
+
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
@@ -173,4 +191,4 @@ open("app_icon.png", "wb").write(
 - [x] T0.6 三方依赖引入与裁剪（FFmpeg 7.1 `decoders=[aac h264 mp3]`、`protocols=[]`；lvgl/libyuv/libsonic/nanopb 静态库；设备 7 库动态接入；`VERSIONS.md` 15 行 40 位 commit）
 - [x] T0.7 宿主测试骨架（`HOST TESTS: 6 checks, 0 failed`）
 - [x] T0.8 一键构建总控（`build_all.ps1 -Clean` 一条命令产出 `out/bilipen_universal.amr` 4436 B、退出码 0；负向 3/2/6 全部命中）
-- [x] T0.9 真机部署与抓屏脚本（`tools/deploy.sh` / `pull_logs.sh` / `device_lock.sh`；真机 `install`/`start`/`capture` 全 `ret=0`，证据落 `evidence/`，卸载后设备复原；前台归属问题见 D-23）
+- [x] T0.9 真机部署与抓屏脚本（`tools/deploy.sh` / `pull_logs.sh` / `device_lock.sh`；真机 `install`/`start`/`capture` 全 `ret=0`，**抓屏已能自动产出校准帧**（见下节），卸载后设备复原；启动参数坑见 D-23）
