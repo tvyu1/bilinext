@@ -149,6 +149,20 @@ open("app_icon.png", "wb").write(
 - **D-27 设备库要用 `--no-as-needed` 区间**：空壳无符号引用，默认 `--as-needed` 会把 7 个设备库的 NEEDED 全丢掉，无法验证 C-17；故设备库单独放在 `--no-as-needed` 区间链接，`pthread m dl` 不进该区间。
 - **D-28 全链路只用 pwsh 7**：`build_all.ps1` 及其子脚本统一用 `pwsh` 调用，**禁止 `powershell` 5.1**（5.1 会把无 BOM 的 UTF-8 脚本按 GBK 解码，实测 `preflight.ps1` 在 5.1 下直接 `Missing closing '}'` 解析失败）。三个 `.ps1` 同时存为 UTF-8 with BOM 作为额外防御。
 
+## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
+
+| # | 判据（PLAN.md §2.3 T0 出口） | 命令 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 干净环境一条命令产出安装包 | `pwsh -NoProfile -File tools/build_all.ps1 -Clean` | `BUILD OK  out/bilipen_universal.amr  4436 bytes`、退出码 **0**（预检 Windows/WSL → `.so` → `app.js.bin` → 打包 → probe 自检 全绿） |
+| 2 | `check_pkg.py` 探针级自检通过 | 同上（末尾自动执行） | `CHECK OK [probe]` |
+| 3 | `nm -D --defined-only` 仅 1 个导出 | `nm -D --defined-only out/libjsapi_bili_1001.so \| wc -l` | **1**（`custom_init_jsapis`） |
+| 4 | `tools/test_host.sh` 通过 | `bash tools/test_host.sh` | `HOST TESTS: 6 checks, 0 failed`、退出码 0 |
+| 5 | 打包逻辑测试 | `python -m pytest tools/tests -q` | `4 passed` |
+| 6 | 两级检查生效（release 必须更严） | `python tools/check_pkg.py --mode release` | `FAIL so 体积越界 5276`、退出码 **4**（T0 空壳体积不足，符合预期） |
+
+负向用例（均已实测）：`bridge.c` 语法错误 → 退出码 **3** 且不留新 `.amr`；`appid` 改坏 → 退出码 **6**；Node 换成 24 → 退出码 **2**（预检先拦）。
+真机闭环（Y09 `7FC2800009702019`）：`install {"ret":0}` → `start {"ret":0}` → `capture {"ret":0}` → `uninstall {"ret":0}`，证据在 [`evidence/`](evidence)。
+
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
