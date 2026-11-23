@@ -1,0 +1,131 @@
+# 笔上哔哩（Y09 / Y09 Pro）工程根
+
+本目录是**工程根**（`bilipen-y09/`），与仓库根（上一级目录，含 `PLAN.md` 与 `gang.txt`）分开：
+
+| 层级 | 位置 | 内容 |
+| --- | --- | --- |
+| 仓库根 | `../` | 唯一事实源 `gang.txt`、实施计划 `PLAN.md`、本工程根 |
+| 工程根 | 本目录 | 全部可构建产物与源码，见 PLAN.md §0.3 |
+
+- 计划中所有相对路径均相对本目录（除非显式写出 `PLAN.md`）。
+- 构建产物一律落 `out/`，不入版本库。
+- 唯一上游规格：仓库根 `gang.txt`；执行口径：仓库根 `PLAN.md`。二者冲突时以 `gang.txt` 为准，并把偏差登记到 `PLAN.md` §10 风险登记册。
+
+## 目录结构（对应 `gang.txt` §2.2 / PLAN.md §2.1）
+
+| 目录 | 模块 | 归属里程碑 | 说明 |
+| --- | --- | --- | --- |
+| `ui/src/utils/` | 前端薄壳工具 | T0.4 / T1.2 | 探测、canvas、输入法、生命周期胶水 |
+| `ui/src/pages/index/` | 前端薄壳首页 | T0.4 | `v-if="ready"` 后才建 1:1 `<canvas>`（C-13） |
+| `native/bridge/` | 桥接层 | T0.3 / T1.x | 8 个 JSAPI 方法、帧池、触摸、生命周期状态机 |
+| `native/ui_lvgl/` | LVGL 9 UI | T3.x / T4.x | 布局度量、页面、手势、抖动 |
+| `native/player/` | 播放内核 | T1.6 / T2.x | 解复用、软解、音频主时钟、音画同步、弹幕 |
+| `native/bili_sdk/` | B 站 SDK | T3.7 / T3.8 / T4.x | 鉴权、WBI、业务 API、直播、离线缓存 |
+| `native/common/` | 公共工具 | T0.7 起 | `clamp.h`、`json_lite`、日志 |
+| `native/tests/` | 宿主单测 | T0.7 | 只测纯函数，不链接 LVGL / FFmpeg |
+| `native/third_party/` | 三方依赖 | T0.6 | 每个依赖须有 tag + 40 位 commit + sha256 锚点 |
+| `tools/` | 构建与打包 | T0.2 起 | 预检、`build_so.sh`、`pack_amr.py`、`check_pkg.py`、部署脚本 |
+| `tools/tests/` | 打包逻辑测试 | T0.5 | `pytest`，必须用 `--root`/`--out` 隔离（不触碰真实工程根） |
+| `out/` | 构建产物 | 全部 | `libjsapi_bili_1001.so`、`app.js.bin`、`bilipen_universal.amr`；已 gitignore |
+| `docs/` | 实测与决策归档 | T1.7 / T5.x | `m0-probe-report.md`、`acceptance-m4.md`、U 项决策记录 |
+
+空目录用 `.gitkeep` 占位入库（`out/` 例外：已被 `.gitignore` 忽略，且不应跟踪）。
+
+## 构建三界（C-26，不可混淆）
+
+| 界 | 产物 | 环境 | 入口 |
+| --- | --- | --- | --- |
+| WSL | `out/libjsapi_bili_1001.so` | 厂商工具链 gcc 8.3.0 + uClibc 1.0.31 sysroot + QuickJS 头（C-03） | `tools/build_so.sh`（T0.3） |
+| Windows + Node **16** | `out/app.js.bin` | `aiot-vue-cli`，Node ≠16 直接失败（C-25） | `tools/build_ui.ps1`（T0.4） |
+| Windows + Python 3 | `out/bilipen_universal.amr` + 自检 | 仅标准库，禁第三方依赖 | `tools/pack_amr.py` / `tools/check_pkg.py`（T0.5） |
+
+一键总控 `tools/build_all.ps1`（T0.8）串联三界，并在末尾强制跑 `check_pkg.py`（C-27）。
+
+## `app_icon.png` 来源
+
+- 128×128、8 bit、color type 2（RGB）、518 字节，由本项目自行生成（无第三方素材，无版权风险）。
+- 配色取 B 站品牌色：底 `#0D0E12`（与 `manifest.json` / `app.json` 的 `backgroundColor` 一致）、圆角方块 `#FB7299`、播放三角 `#FFFFFF`。
+- 生成方法（纯 Python 标准库，可原样复现；写入 `bilipen-y09/app_icon.png`）：
+
+```python
+import struct, zlib
+W = H = 128
+BG, PINK, WHITE = (0x0D, 0x0E, 0x12), (0xFB, 0x72, 0x99), (0xFF, 0xFF, 0xFF)
+X0, Y0, X1, Y1, R = 8, 8, 120, 120, 26
+
+def in_round_rect(x, y):
+    if x < X0 or x > X1 or y < Y0 or y > Y1:
+        return False
+    cx = X0 + R if x < X0 + R else (X1 - R if x > X1 - R else x)
+    cy = Y0 + R if y < Y0 + R else (Y1 - R if y > Y1 - R else y)
+    return (x - cx) ** 2 + (y - cy) ** 2 <= R * R
+
+def sign(ax, ay, bx, by, px, py):
+    return (px - bx) * (ay - by) - (ax - bx) * (py - by)
+
+def in_triangle(x, y):
+    ax, ay, bx, by, cx, cy = 46, 36, 46, 92, 94, 64
+    d1, d2, d3 = (sign(ax, ay, bx, by, x, y), sign(bx, by, cx, cy, x, y),
+                  sign(cx, cy, ax, ay, x, y))
+    return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
+
+raw = bytearray()
+for y in range(H):
+    raw.append(0)
+    for x in range(W):
+        raw += bytes(WHITE if in_triangle(x, y) else PINK if in_round_rect(x, y) else BG)
+
+def chunk(t, d):
+    c = t + d
+    return struct.pack(">I", len(d)) + c + struct.pack(">I", zlib.crc32(c) & 0xFFFFFFFF)
+
+open("app_icon.png", "wb").write(
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    + chunk(b"IEND", b""))
+```
+
+- 约束：`app_icon.png` 必须在包内存在（C-19 条目清单），打包时计入 `cert` 之外（C-20 允许 icon 不参与 cert）。**禁止留空**，否则 T0.5 打包失败。
+- 后续若换正式图标：保持 128×128 PNG、路径与文件名不变，并在本文件更新"来源"一行。
+
+## 仓库约定
+
+- `.gitignore` 覆盖 `out/`、`native/build/`、`native/build-host/`、`ui/node_modules/`、`ui/dist/`，以及 `*.o` / `*.so` / `*.amr` / `__pycache__/` / `.pytest_cache/`。
+- `.gitattributes`：`.md` / `.py` / `.sh` 强制 LF，`.ps1` 强制 CRLF（shell 脚本在 WSL 执行，CRLF 会报 `\r` 错）。
+- 提交粒度：一个任务一次提交，commit message 以任务 ID 开头（PLAN.md §0.1），如 `T0.1: 工程目录、图标与仓库约定`。
+- 版本库：**采用仓库根的统一 `.git`**，本目录为子目录，不单独 `git init`（见下方"对计划的偏离与缺陷记录" D-01）。
+
+## 环境现状（执行 T0.2 及以后前必须补齐）
+
+本机实测（T0.1 交付时）：
+
+| 检查项 | 要求 | 实测 | 影响 |
+| --- | --- | --- | --- |
+| Node | **16.x**（C-25，Node ≥22 移除 `process.binding('http_parser')` 会崩） | v24.22.1 | T0.4 前端构建与 T0.8 会在预检处失败（退出码 2） |
+| WSL | 可达，且装厂商工具链 | `wsl -e true` → `Wsl/E_ACCESSDENIED` | T0.3 无法编译 `.so`，T0.6 无法编 FFmpeg |
+| C 编译器 / CMake | 宿主侧 gcc 或 MSVC + cmake | 均未安装 | T0.7 宿主单测无法编译运行 |
+| Python | 3.x | 3.14.4 | 可用 |
+| adb | 随设备驱动提供 | `C:\platform-tools\adb.exe` | 可用（但无真机连接，T0.9 不可验） |
+
+因此 T0 门禁（PLAN.md §2.3：一条命令产出 `.amr` + probe 自检 + 单导出符号 + 宿主单测）在本机**尚不可执行**，需先配齐 WSL 工具链与 Node 16。
+
+## 对计划的偏离与缺陷记录
+
+> 按 PLAN.md §0.6，`gang.txt` 未改而执行中发现的偏差记入 §10 风险登记册，不直接改计划；此处仅记录 T0.1 执行痕迹，待汇总回写。
+
+- **D-01 版本库归属**：T0.1 步骤 5 为 `cd bilipen-y09 && git init`（内嵌仓库）。因仓库根已有 `.git` 且需与 `PLAN.md` / `gang.txt` 同库追溯，改按 T0.1 失败退路的等价方案——**纳入根仓库，不单独 `git init`**。
+- **D-02 目录计数预期值有误**：T0.1 步骤 1 的验证写"预期：输出 `12`"，但该命令是 `Get-ChildItem -Recurse -Directory | Measure-Object`，本机实跑为 **17**（`ui`、`ui/src`、`ui/src/pages` 等中间层被计入）。`12` 实际是"计划列出的路径条数"。建议把该验证改为对 `12` 条路径逐条 `Test-Path`（已按此口径核对：全部存在），或改断言为 `17`。
+- **D-03 空目录无法入库**：目录约定要求 12 个目录，但 Git 不跟踪空目录，故对 11 个空目录加 `.gitkeep`（`out/` 除外）。后续任务落文件后可删除对应 `.gitkeep`。
+
+## 当前进度
+
+- [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
+- [ ] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
+- [ ] T0.3 原生构建与符号隔离
+- [ ] T0.4 前端薄壳骨架与 Node 16 守卫
+- [ ] T0.5 打包与两级防呆自检
+- [ ] T0.6 三方依赖引入与裁剪
+- [ ] T0.7 宿主测试骨架
+- [ ] T0.8 一键构建总控
+- [ ] T0.9 真机部署与抓屏脚本

@@ -1,0 +1,11 @@
+/out/
+/native/build/
+/native/build-host/
+/ui/node_modules/
+/ui/dist/
+*.o
+*.so
+*.amr
+*.pyc
+__pycache__/
+.pytest_cache/
