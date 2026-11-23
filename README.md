@@ -132,12 +132,19 @@ open("app_icon.png", "wb").write(
 - **D-13 打包来源解析**：T0.3 把 `.so` 放 `out/` 根、图标在工程根，而包内要求 `libs/` 前缀，`pack_amr.py` 做来源解析（`out/libs/*.so` → `out/*.so`；`out/app_icon.png` → 工程根 `app_icon.png`），两种布局都接受。
 - **D-14 支持多 bundle**：宿主真实包含多个 `*.js.bin` 与多个 `libs/*.so`，打包改为全量收集（`app.js.bin` 排最前），自检要求"至少一个 `*.js.bin` + 至少一个 `libs/*.so`"。
 
+- **D-15 `aiot-vue-cli` 的真实 CLI 与计划不同**：可执行名是 **`aiot-cli`**（不是 `aiot-vue-cli`），**没有 `--mode` 选项**；必须加 `-q` 才走 qjsc 产出 `app.js.bin`，产物目录是 `ui/.falcon_/`（不是 `ui/dist/`）。`npm run build` 已改为 `aiot-cli build -q`，`build_ui.ps1` 再把 `.falcon_/app.js.bin` 归一化复制到 `ui/dist/` 与 `out/`（约定路径不变）。
+- **D-16 `src/app.json` 的 `pages` 必须是对象**：写成数组 `["pages/index/index"]` 时 CLI **静默丢页**——构建退出码 0 但页面代码没打进包（`App.__pages['0']` 指向未解析 external），真机必白屏。已改为 vendor 唯一用法 `{"index": "pages/index/index.vue"}`。
+- **D-17 CLI 需要 `appid`**：`package.json` 缺 `appid` 时 CLI 打印 ERROR 后**退出码 0 且不出任何产物**（最危险的静默失败）。已补占位 `appid: 8000000000000020`、`quickjs: {version:"20200705", bigNum:false}`、`single-js-bundle: true`；`build_ui.ps1` 构建前先删旧产物，杜绝"复制上一轮旧包"的假成功。
+- **D-18 `src/app.js` 必须是 `export default` 一个类**：`class App extends $falcon.App` + 四个生命周期钩子；调用式 `App({...})` 与 `falcon` 插件契约不符（`App.meta` 赋值与 `new __AppClazz()` 都会失败）。
+- **D-19 `require('bili')` 字面量会被改写**：`falcon-vue` 插件的 `transformRequireToImport` 把字面量 `require` 改写成**顶层静态 import**（连注释里的也会改），加载期求值会让 `try/catch` 失效。已改为常量传参 `require(BILI_MODULE_NAME)`，实际产物中确认无 `from 'bili'`。
+- **D-20 PowerShell 5.1 的两个坑**：①无 BOM 的 UTF-8 脚本会被按 GBK 误解码导致变量为空 → `build_ui.ps1` 存为 **UTF-8 with BOM**（勿去掉 BOM）；②`$ErrorActionPreference="Stop"` + `Write-Error` 会抛终止性错误（退出码 1），使后面的 `exit 2` 永远执行不到 → 失败路径统一 `Write-Host` + 显式 `exit`。
+
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
 - [x] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
 - [x] T0.3 原生构建与符号隔离（产物 5276 B、导出符号恰 1 个）
-- [ ] T0.4 前端薄壳骨架与 Node 16 守卫（`out/app.js.bin` 已产出 2845 B，待代理与我完成负向验证）
+- [x] T0.4 前端薄壳骨架与 Node 16 守卫（`aiot-vue-cli@1.0.32` 锁版 + lock 入库；`out/app.js.bin` 2845 B、`BC_VERSION=1`；负向 Node 24 → 退出码 2）
 - [x] T0.5 打包与两级防呆自检（`4 passed`；真实根 `PACK OK` → `CHECK OK [probe]` → release 仅体积失败）
 - [ ] T0.6 三方依赖引入与裁剪（进行中）
 - [x] T0.7 宿主测试骨架（`HOST TESTS: 6 checks, 0 failed`）

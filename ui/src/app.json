@@ -1,0 +1,9 @@
+{
+  "pages": {
+    "index": "pages/index/index.vue"
+  },
+  "window": {
+    "navigationStyle": "custom",
+    "backgroundColor": "#0D0E12"
+  }
+}

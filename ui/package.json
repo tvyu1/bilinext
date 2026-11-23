@@ -1,0 +1,24 @@
+{
+  "name": "bilipen-ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "笔上哔哩 Y09 / Y09 Pro 极薄 Vue 2.6.12 表现壳（Node 16 + aiot-vue-cli 构建，C-25/C-26）",
+  "appid": "8000000000000020",
+  "quickjs": {
+    "version": "20200705",
+    "bigNum": false
+  },
+  "single-js-bundle": true,
+  "engines": {
+    "node": "16.x"
+  },
+  "scripts": {
+    "build": "aiot-cli build -q"
+  },
+  "dependencies": {
+    "vue": "2.6.12"
+  },
+  "devDependencies": {
+    "aiot-vue-cli": "1.0.32"
+  }
+}

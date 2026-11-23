@@ -3,9 +3,11 @@
 /native/build-host/
 /ui/node_modules/
 /ui/dist/
+/ui/.falcon_/
 *.o
 *.so
 *.amr
 *.pyc
 __pycache__/
 .pytest_cache/
+/ui/.falcon_tmp/
