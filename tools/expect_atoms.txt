@@ -1,0 +1,3 @@
+# 每实现一个 JS 侧方法就在这里加一行；release 模式逐行校验（C-27）。
+# 格式：每行一个 atom（字符串），不进包即判失败；以 # 开头为注释。
+# T1.1 起追加 probeDisplay，T1.3 起 init/lifecycle/pull，T1.4 起 feedTouch/handleBack……

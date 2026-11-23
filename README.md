@@ -21,7 +21,7 @@
 | `native/ui_lvgl/` | LVGL 9 UI | T3.x / T4.x | 布局度量、页面、手势、抖动 |
 | `native/player/` | 播放内核 | T1.6 / T2.x | 解复用、软解、音频主时钟、音画同步、弹幕 |
 | `native/bili_sdk/` | B 站 SDK | T3.7 / T3.8 / T4.x | 鉴权、WBI、业务 API、直播、离线缓存 |
-| `native/common/` | 公共工具 | T0.7 起 | `clamp.h`、`json_lite`、日志 |
+| `native/common/` | 公共工具 | T0.7 起 | `clamp.h`、后续 `json_lite`、日志 |
 | `native/tests/` | 宿主单测 | T0.7 | 只测纯函数，不链接 LVGL / FFmpeg |
 | `native/third_party/` | 三方依赖 | T0.6 | 每个依赖须有 tag + 40 位 commit + sha256 锚点 |
 | `tools/` | 构建与打包 | T0.2 起 | 预检、`build_so.sh`、`pack_amr.py`、`check_pkg.py`、部署脚本 |
@@ -29,7 +29,7 @@
 | `out/` | 构建产物 | 全部 | `libjsapi_bili_1001.so`、`app.js.bin`、`bilipen_universal.amr`；已 gitignore |
 | `docs/` | 实测与决策归档 | T1.7 / T5.x | `m0-probe-report.md`、`acceptance-m4.md`、U 项决策记录 |
 
-空目录用 `.gitkeep` 占位入库（`out/` 例外：已被 `.gitignore` 忽略，且不应跟踪）。
+空目录用 `.gitkeep` 占位入库（`out/` 例外：已被 `.gitignore` 忽略，且不应跟踪）。目录里落了真实文件后，对应的 `.gitkeep` 应删除。
 
 ## 构建三界（C-26，不可混淆）
 
@@ -39,7 +39,8 @@
 | Windows + Node **16** | `out/app.js.bin` | `aiot-vue-cli`，Node ≠16 直接失败（C-25） | `tools/build_ui.ps1`（T0.4） |
 | Windows + Python 3 | `out/bilipen_universal.amr` + 自检 | 仅标准库，禁第三方依赖 | `tools/pack_amr.py` / `tools/check_pkg.py`（T0.5） |
 
-一键总控 `tools/build_all.ps1`（T0.8）串联三界，并在末尾强制跑 `check_pkg.py`（C-27）。
+一键总控 `tools/build_all.ps1`（T0.8）串联三界，并在末尾强制跑 `check_pkg.py --mode probe`（C-27）。
+真机侧：`tools/deploy.sh {install|start|shot|uninstall|all}`（T0.9，设备互斥锁 + 证据归档）与 `tools/pull_logs.sh`。
 
 ## `app_icon.png` 来源
 
@@ -86,7 +87,7 @@ open("app_icon.png", "wb").write(
     + chunk(b"IEND", b""))
 ```
 
-- 约束：`app_icon.png` 必须在包内存在（C-19 条目清单），打包时计入 `cert` 之外（C-20 允许 icon 不参与 cert）。**禁止留空**，否则 T0.5 打包失败。
+- 约束：`app_icon.png` 必须在包内存在（C-19 条目清单），且不参与 `cert`（C-20）。**禁止留空**，否则 T0.5 打包失败。
 - 后续若换正式图标：保持 128×128 PNG、路径与文件名不变，并在本文件更新"来源"一行。
 
 ## 仓库约定
@@ -94,7 +95,7 @@ open("app_icon.png", "wb").write(
 - `.gitignore` 覆盖 `out/`、`native/build/`、`native/build-host/`、`ui/node_modules/`、`ui/dist/`，以及 `*.o` / `*.so` / `*.amr` / `__pycache__/` / `.pytest_cache/`。
 - `.gitattributes`：`.md` / `.py` / `.sh` 强制 LF，`.ps1` 强制 CRLF（shell 脚本在 WSL 执行，CRLF 会报 `\r` 错）。
 - 提交粒度：一个任务一次提交，commit message 以任务 ID 开头（PLAN.md §0.1），如 `T0.1: 工程目录、图标与仓库约定`。
-- 版本库：**采用仓库根的统一 `.git`**，本目录为子目录，不单独 `git init`（见下方"对计划的偏离与缺陷记录" D-01）。
+- 版本库：**采用仓库根的统一 `.git`**，本目录为子目录，不单独 `git init`（见 D-01）。
 
 ## 环境现状（T0.2 预检已全绿）
 
@@ -103,13 +104,13 @@ open("app_icon.png", "wb").write(
 | 检查项 | 要求 | 实测 | 状态 |
 | --- | --- | --- | --- |
 | Node | **16.x**（C-25，Node ≥22 移除 `process.binding('http_parser')` 会崩） | `C:\tools\node16` → **v16.20.2** + npm 8.19.4（系统 PATH 上是 v24.22.1，脚本按 `NODE16_HOME`→`C:\tools\node16`→PATH 解析） | OK |
-| WSL | 可达 + 厂商工具链 | `wslmanp`（Ubuntu 24.04，WSL2，root），`wsl -e true` → 0 | OK |
+| WSL | 可达 + 厂商工具链 | `wslmanp`（Ubuntu 24.04，WSL2，root） | OK |
 | 交叉工具链 | gcc 8.3.0 + uClibc-ng 1.0.31 sysroot | `/root/a7tc/arm-rockchip830-linux-uclibcgnueabihf`，gcc **8.3.0**，sysroot `arm-rockchip830-linux-uclibcgnueabihf/sysroot` | OK |
 | QuickJS 头 | 2020-07-05、`BC_VERSION=1`、无 BIGNUM | `/root/qjsb`（`quickjs.h` + `quickjs-libc.h`，`VERSION=2020-07-05`） | OK |
 | CMake / make | ≥3.16 / 可用 | cmake **3.28.3**、make 4.3（WSL） | OK |
 | Python | 3.x + pytest | 3.14.4 + pytest 9.2.0 | OK |
 | adb | 随设备驱动提供 | Windows `C:\platform-tools\adb.exe` 与 WSL `/usr/bin/adb` 均可用；**在线设备 `7FC2800009702019`（Y09 / RV1106 V10 Board）** | OK |
-| 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链**缺**这些头与库，`-lz -lcrypto` 实测链接失败；设备侧 `/usr/lib` 七个库齐全 | 缺口，T0.6 处理 |
+| 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链**缺**这些头与库；设备侧 `/usr/lib` 七个库齐全 | 处理中（T0.6） |
 | Y09 Pro 真机 | 双机型验收 | 仅 Y09 一台在位 | 缺口，M0 前补齐 |
 
 ## 对计划的偏离与缺陷记录
@@ -117,31 +118,28 @@ open("app_icon.png", "wb").write(
 > 按 PLAN.md §0.6，执行中发现的偏差不改 `gang.txt`；计划侧改动按 §11.1 登记变更记录，此处记录执行痕迹。
 
 - **D-01 版本库归属**：T0.1 步骤 5 为 `cd bilipen-y09 && git init`（内嵌仓库）。因仓库根已有 `.git` 且需与 `PLAN.md` / `gang.txt` 同库追溯，改按 T0.1 失败退路的等价方案——**纳入根仓库，不单独 `git init`**。
-- **D-02 目录计数预期值有误**：T0.1 步骤 1 的验证写"预期：输出 `12`"，但该命令是 `Get-ChildItem -Recurse -Directory | Measure-Object`，本机实跑为 **17**（`ui`、`ui/src`、`ui/src/pages` 等中间层被计入）。`12` 实际是"计划列出的路径条数"。已把验证改为 `17` 并补"逐条 `Test-Path` 12 条路径"的强口径。
-- **D-03 空目录无法入库**：目录约定要求 12 个目录，但 Git 不跟踪空目录，故对 11 个空目录加 `.gitkeep`（`out/` 除外）。后续任务落文件后可删除对应 `.gitkeep`。
-- **D-04 Node 16 不在 PATH**：系统 PATH 上是 v24.22.1（不满足 C-25），Node 16.20.2 独立装在 `C:\tools\node16`。`preflight.ps1` / `build_ui.ps1` / `build_all.ps1` 统一按 `NODE16_HOME → C:\tools\node16 → PATH` 解析，**不放宽 16.x 判定**（C-25 不松动）。
+- **D-02 目录计数预期值有误**：T0.1 步骤 1 的验证写"预期：输出 12"，但该命令是 `Get-ChildItem -Recurse -Directory | Measure-Object`，本机实跑为 **17**（中间层被计入）。12 实际是"计划列出的路径条数"。已把验证改为 17 并补"逐条 Test-Path 12 条路径"的强口径。
+- **D-03 空目录无法入库**：Git 不跟踪空目录，故对 11 个空目录加 `.gitkeep`（`out/` 除外）。目录落真实文件后删除对应 `.gitkeep`。
+- **D-04 Node 16 不在 PATH**：系统 PATH 上是 v24.22.1（不满足 C-25），Node 16.20.2 独立装在 `C:\tools\node16`。`preflight.ps1` / `build_ui.ps1` / `build_all.ps1` 统一按 `NODE16_HOME` → `C:\tools\node16` → PATH 解析，**不放宽 16.x 判定**（C-25 不松动）。
 - **D-05 交叉前缀不符**：计划写 `arm-linux-gnueabihf-`，实际工具链前缀为 `arm-rockchip830-linux-uclibcgnueabihf-`（前者在工具链内不存在）。脚本改为 `TRIPLET` / `PREFIX` 变量并给默认值。
 - **D-06 sysroot 路径不符**：计划写 `$TC/target`，实际布局为 `$TC/<triplet>/sysroot`（无 `target/` 层）。`preflight.sh` / `build_so.sh` 的 `SYSROOT` 默认值已按实测。
 - **D-07 第三方库缺失**：工具链不提供 zlib / OpenSSL / curl / SQLite / FreeType（头与库都没有），计划 T0.3 的 `-lz -lcrypto` 在本环境**必然链接失败**。处置：T0.3 空壳只链 `pthread/m/dl`，这些库在 T0.6 按 C-17 走"设备动态库 + 补头文件"接入。
-- **D-08 导出符号必须显式 default 可见性**：C-16 要求 -fvisibility=hidden，但 ELF version-script 无法把 hidden 符号提升为导出符号。实测按计划原文写 oid custom_init_jsapis(void) 时 
-m -D --defined-only 为 **0 个**，T0.3 判据必失败。已在 [bridge.c](native/bridge/bridge.c) 加 __attribute__((visibility("default"))) 并注明"勿删"。
-- **D-09 白名单校验须读动态符号表**：
-m -u 读静态符号表，strip --strip-unneeded 后报 
-o symbols 并让脚本以非 0 退出。	ools/build_so.sh 改用 
-m -D -u（读动态符号表），并对空输入做了兜底。
-
+- **D-08 导出符号必须显式 default 可见性**：C-16 要求 `-fvisibility=hidden`，但 ELF version-script 无法把 hidden 符号提升为导出符号。实测按计划原文写 `void custom_init_jsapis(void)` 时 `nm -D --defined-only` 为 **0 个**，T0.3 判据必失败。已在 `native/bridge/bridge.c` 加 `__attribute__((visibility("default")))` 并注明"勿删"。
+- **D-09 白名单校验须读动态符号表**：`nm -u` 读静态符号表，`strip --strip-unneeded` 后报 `no symbols` 并让脚本以非 0 退出。`tools/build_so.sh` 改用 `nm -D -u`（读动态符号表），并对空输入做了兜底。
+- **D-10 宿主 manifest schema 与计划不同**：设备上一份可正常运行的第三方包（`/userdisk/8001791389478283.1_1_3-rv1106.amr`，"笔上抖音"）显示真实字段是 **`appName`**（不是 `name`）、**`cert` 是对象** `{路径: {size, md5}}`（不是数组）、`icon` 名可自定义、cert 不覆盖 `manifest.json` 与 icon。打包与自检已按此实现；该包同时证明宿主容忍"manifest 非首条 + 非 1980 时间戳"，本工程仍按 C-19 采用更严格的"manifest 首条 + 1980"。**最终以真机 install 结果为准（T0.9）**。
+- **D-11 ZIP 内路径必须 POSIX**：Windows 上 `os.path.join("libs", x)` 会写进反斜杠条目名，导致自检报 `cert 不符`；已统一用 `"libs/" + name`。
+- **D-12 测试骨架的增量**：`CHECK_EQ_INT` 失败时追加实际值 `(a=…, b=…)`、内部按 `long long` 比较；`native/tests/CMakeLists.txt` 增加 `CMAKE_C_STANDARD_REQUIRED ON`。判据文本不变。
+- **D-13 打包来源解析**：T0.3 把 `.so` 放 `out/` 根、图标在工程根，而包内要求 `libs/` 前缀，`pack_amr.py` 做来源解析（`out/libs/*.so` → `out/*.so`；`out/app_icon.png` → 工程根 `app_icon.png`），两种布局都接受。
+- **D-14 支持多 bundle**：宿主真实包含多个 `*.js.bin` 与多个 `libs/*.so`，打包改为全量收集（`app.js.bin` 排最前），自检要求"至少一个 `*.js.bin` + 至少一个 `libs/*.so`"。
 
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
 - [x] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
-- [x] T0.3 原生构建与符号隔离（
-ative/CMakeLists.txt、xports.map、ridge.c 空入口、	ools/build_so.sh、sym_whitelist.txt；产物 5276 B、导出符号 1）
-- [ ] T0.4 前端薄壳骨架与 Node 16 守卫
-- [ ] T0.5 打包与两级防呆自检
-- [ ] T0.6 三方依赖引入与裁剪
-- [x] T0.7 宿主测试骨架（
-ative/common/clamp.h、
-ative/tests/*、	ools/test_host.sh；HOST TESTS: 6 checks, 0 failed）
-- [ ] T0.8 一键构建总控
-- [ ] T0.9 真机部署与抓屏脚本
+- [x] T0.3 原生构建与符号隔离（产物 5276 B、导出符号恰 1 个）
+- [ ] T0.4 前端薄壳骨架与 Node 16 守卫（`out/app.js.bin` 已产出 2845 B，待代理与我完成负向验证）
+- [x] T0.5 打包与两级防呆自检（`4 passed`；真实根 `PACK OK` → `CHECK OK [probe]` → release 仅体积失败）
+- [ ] T0.6 三方依赖引入与裁剪（进行中）
+- [x] T0.7 宿主测试骨架（`HOST TESTS: 6 checks, 0 failed`）
+- [ ] T0.8 一键构建总控（脚本已写，待 T0.4/T0.6 收口后实跑门禁）
+- [ ] T0.9 真机部署与抓屏脚本（脚本已写，待装机验证）
