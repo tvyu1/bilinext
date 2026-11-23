@@ -96,32 +96,38 @@ open("app_icon.png", "wb").write(
 - 提交粒度：一个任务一次提交，commit message 以任务 ID 开头（PLAN.md §0.1），如 `T0.1: 工程目录、图标与仓库约定`。
 - 版本库：**采用仓库根的统一 `.git`**，本目录为子目录，不单独 `git init`（见下方"对计划的偏离与缺陷记录" D-01）。
 
-## 环境现状（执行 T0.2 及以后前必须补齐）
+## 环境现状（T0.2 预检已全绿）
 
-本机实测（T0.1 交付时）：
+实测记录口径见 [`tools/toolchain.lock.md`](tools/toolchain.lock.md)，机器可核对口径为 `tools/preflight.sh`（WSL）与 `tools/preflight.ps1`（Windows）。
 
-| 检查项 | 要求 | 实测 | 影响 |
+| 检查项 | 要求 | 实测 | 状态 |
 | --- | --- | --- | --- |
-| Node | **16.x**（C-25，Node ≥22 移除 `process.binding('http_parser')` 会崩） | v24.22.1 | T0.4 前端构建与 T0.8 会在预检处失败（退出码 2） |
-| WSL | 可达，且装厂商工具链 | `wsl -e true` → `Wsl/E_ACCESSDENIED` | T0.3 无法编译 `.so`，T0.6 无法编 FFmpeg |
-| C 编译器 / CMake | 宿主侧 gcc 或 MSVC + cmake | 均未安装 | T0.7 宿主单测无法编译运行 |
-| Python | 3.x | 3.14.4 | 可用 |
-| adb | 随设备驱动提供 | `C:\platform-tools\adb.exe` | 可用（但无真机连接，T0.9 不可验） |
-
-因此 T0 门禁（PLAN.md §2.3：一条命令产出 `.amr` + probe 自检 + 单导出符号 + 宿主单测）在本机**尚不可执行**，需先配齐 WSL 工具链与 Node 16。
+| Node | **16.x**（C-25，Node ≥22 移除 `process.binding('http_parser')` 会崩） | `C:\tools\node16` → **v16.20.2** + npm 8.19.4（系统 PATH 上是 v24.22.1，脚本按 `NODE16_HOME`→`C:\tools\node16`→PATH 解析） | OK |
+| WSL | 可达 + 厂商工具链 | `wslmanp`（Ubuntu 24.04，WSL2，root），`wsl -e true` → 0 | OK |
+| 交叉工具链 | gcc 8.3.0 + uClibc-ng 1.0.31 sysroot | `/root/a7tc/arm-rockchip830-linux-uclibcgnueabihf`，gcc **8.3.0**，sysroot `arm-rockchip830-linux-uclibcgnueabihf/sysroot` | OK |
+| QuickJS 头 | 2020-07-05、`BC_VERSION=1`、无 BIGNUM | `/root/qjsb`（`quickjs.h` + `quickjs-libc.h`，`VERSION=2020-07-05`） | OK |
+| CMake / make | ≥3.16 / 可用 | cmake **3.28.3**、make 4.3（WSL） | OK |
+| Python | 3.x + pytest | 3.14.4 + pytest 9.2.0 | OK |
+| adb | 随设备驱动提供 | Windows `C:\platform-tools\adb.exe` 与 WSL `/usr/bin/adb` 均可用；**在线设备 `7FC2800009702019`（Y09 / RV1106 V10 Board）** | OK |
+| 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链**缺**这些头与库，`-lz -lcrypto` 实测链接失败；设备侧 `/usr/lib` 七个库齐全 | 缺口，T0.6 处理 |
+| Y09 Pro 真机 | 双机型验收 | 仅 Y09 一台在位 | 缺口，M0 前补齐 |
 
 ## 对计划的偏离与缺陷记录
 
-> 按 PLAN.md §0.6，`gang.txt` 未改而执行中发现的偏差记入 §10 风险登记册，不直接改计划；此处仅记录 T0.1 执行痕迹，待汇总回写。
+> 按 PLAN.md §0.6，执行中发现的偏差不改 `gang.txt`；计划侧改动按 §11.1 登记变更记录，此处记录执行痕迹。
 
 - **D-01 版本库归属**：T0.1 步骤 5 为 `cd bilipen-y09 && git init`（内嵌仓库）。因仓库根已有 `.git` 且需与 `PLAN.md` / `gang.txt` 同库追溯，改按 T0.1 失败退路的等价方案——**纳入根仓库，不单独 `git init`**。
-- **D-02 目录计数预期值有误**：T0.1 步骤 1 的验证写"预期：输出 `12`"，但该命令是 `Get-ChildItem -Recurse -Directory | Measure-Object`，本机实跑为 **17**（`ui`、`ui/src`、`ui/src/pages` 等中间层被计入）。`12` 实际是"计划列出的路径条数"。建议把该验证改为对 `12` 条路径逐条 `Test-Path`（已按此口径核对：全部存在），或改断言为 `17`。
+- **D-02 目录计数预期值有误**：T0.1 步骤 1 的验证写"预期：输出 `12`"，但该命令是 `Get-ChildItem -Recurse -Directory | Measure-Object`，本机实跑为 **17**（`ui`、`ui/src`、`ui/src/pages` 等中间层被计入）。`12` 实际是"计划列出的路径条数"。已把验证改为 `17` 并补"逐条 `Test-Path` 12 条路径"的强口径。
 - **D-03 空目录无法入库**：目录约定要求 12 个目录，但 Git 不跟踪空目录，故对 11 个空目录加 `.gitkeep`（`out/` 除外）。后续任务落文件后可删除对应 `.gitkeep`。
+- **D-04 Node 16 不在 PATH**：系统 PATH 上是 v24.22.1（不满足 C-25），Node 16.20.2 独立装在 `C:\tools\node16`。`preflight.ps1` / `build_ui.ps1` / `build_all.ps1` 统一按 `NODE16_HOME → C:\tools\node16 → PATH` 解析，**不放宽 16.x 判定**（C-25 不松动）。
+- **D-05 交叉前缀不符**：计划写 `arm-linux-gnueabihf-`，实际工具链前缀为 `arm-rockchip830-linux-uclibcgnueabihf-`（前者在工具链内不存在）。脚本改为 `TRIPLET` / `PREFIX` 变量并给默认值。
+- **D-06 sysroot 路径不符**：计划写 `$TC/target`，实际布局为 `$TC/<triplet>/sysroot`（无 `target/` 层）。`preflight.sh` / `build_so.sh` 的 `SYSROOT` 默认值已按实测。
+- **D-07 第三方库缺失**：工具链不提供 zlib / OpenSSL / curl / SQLite / FreeType（头与库都没有），计划 T0.3 的 `-lz -lcrypto` 在本环境**必然链接失败**。处置：T0.3 空壳只链 `pthread/m/dl`，这些库在 T0.6 按 C-17 走"设备动态库 + 补头文件"接入。
 
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
-- [ ] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
+- [x] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
 - [ ] T0.3 原生构建与符号隔离
 - [ ] T0.4 前端薄壳骨架与 Node 16 守卫
 - [ ] T0.5 打包与两级防呆自检
