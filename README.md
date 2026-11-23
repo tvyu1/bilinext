@@ -139,6 +139,10 @@ open("app_icon.png", "wb").write(
 - **D-19 `require('bili')` 字面量会被改写**：`falcon-vue` 插件的 `transformRequireToImport` 把字面量 `require` 改写成**顶层静态 import**（连注释里的也会改），加载期求值会让 `try/catch` 失效。已改为常量传参 `require(BILI_MODULE_NAME)`，实际产物中确认无 `from 'bili'`。
 - **D-20 PowerShell 5.1 的两个坑**：①无 BOM 的 UTF-8 脚本会被按 GBK 误解码导致变量为空 → `build_ui.ps1` 存为 **UTF-8 with BOM**（勿去掉 BOM）；②`$ErrorActionPreference="Stop"` + `Write-Error` 会抛终止性错误（退出码 1），使后面的 `exit 2` 永远执行不到 → 失败路径统一 `Write-Host` + 显式 `exit`。
 
+- **D-21 并发判据与锁设计矛盾**：`deploy.sh` 的设备锁设计是"等待最多 300 s 后串行执行"，因此两个并发 `deploy.sh shot` 会**先后都成功**；计划 T0.9 写的"只有一个成功、另一个打印 `FAIL 设备被占用`"与该设计矛盾。互斥性的正确验证是"持锁期间以短等待调用"：`DEPLOY_LOCK_WAIT=3`（新增可配置项，默认 300）→ 实测 `FAIL 设备被占用: 测试占用者`、退出码 3。
+- **D-22 证据目录需毫秒精度**：秒级 UTC 命名在并发时会撞名并互相覆盖 `shot.png`；已改为 `date -u +%Y%m%dT%H%M%S%3NZ`。
+- **D-23 `start` 后前台未切到本应用（待 M0 查）**：真机 `miniapp_cli start 8000000000000020` 返回 `{"ret":0}`，`memoryApp` 显示本应用 `Page(index) Elm=3`（含 `Component(canvas)`）确实在运行，但 `capture` 抓到的画面是设备上**已存在的另一个 bili 应用**（`App(8080252464522508)` 推荐流 + `/userdisk/secondary/.../9002000869905604` 系统应用）。即"启动成功"但"前台显示权"未落到本应用。这是宿主启动/桌面语义问题，**T0.9 只证到 install/start/内存/卸载闭环**，前台归属须在 M0（T1.1 起）确认。
+
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
@@ -149,4 +153,4 @@ open("app_icon.png", "wb").write(
 - [ ] T0.6 三方依赖引入与裁剪（进行中）
 - [x] T0.7 宿主测试骨架（`HOST TESTS: 6 checks, 0 failed`）
 - [ ] T0.8 一键构建总控（脚本已写，待 T0.4/T0.6 收口后实跑门禁）
-- [ ] T0.9 真机部署与抓屏脚本（脚本已写，待装机验证）
+- [x] T0.9 真机部署与抓屏脚本（`tools/deploy.sh` / `pull_logs.sh` / `device_lock.sh`；真机 `install`/`start`/`capture` 全 `ret=0`，证据落 `evidence/`，卸载后设备复原；前台归属问题见 D-23）
