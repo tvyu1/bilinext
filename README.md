@@ -123,12 +123,20 @@ open("app_icon.png", "wb").write(
 - **D-05 交叉前缀不符**：计划写 `arm-linux-gnueabihf-`，实际工具链前缀为 `arm-rockchip830-linux-uclibcgnueabihf-`（前者在工具链内不存在）。脚本改为 `TRIPLET` / `PREFIX` 变量并给默认值。
 - **D-06 sysroot 路径不符**：计划写 `$TC/target`，实际布局为 `$TC/<triplet>/sysroot`（无 `target/` 层）。`preflight.sh` / `build_so.sh` 的 `SYSROOT` 默认值已按实测。
 - **D-07 第三方库缺失**：工具链不提供 zlib / OpenSSL / curl / SQLite / FreeType（头与库都没有），计划 T0.3 的 `-lz -lcrypto` 在本环境**必然链接失败**。处置：T0.3 空壳只链 `pthread/m/dl`，这些库在 T0.6 按 C-17 走"设备动态库 + 补头文件"接入。
+- **D-08 导出符号必须显式 default 可见性**：C-16 要求 -fvisibility=hidden，但 ELF version-script 无法把 hidden 符号提升为导出符号。实测按计划原文写 oid custom_init_jsapis(void) 时 
+m -D --defined-only 为 **0 个**，T0.3 判据必失败。已在 [bridge.c](native/bridge/bridge.c) 加 __attribute__((visibility("default"))) 并注明"勿删"。
+- **D-09 白名单校验须读动态符号表**：
+m -u 读静态符号表，strip --strip-unneeded 后报 
+o symbols 并让脚本以非 0 退出。	ools/build_so.sh 改用 
+m -D -u（读动态符号表），并对空输入做了兜底。
+
 
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
 - [x] T0.2 环境基线与干净构建预检（`tools/preflight.sh`、`tools/preflight.ps1`、`tools/toolchain.lock.md`）
-- [ ] T0.3 原生构建与符号隔离
+- [x] T0.3 原生构建与符号隔离（
+ative/CMakeLists.txt、xports.map、ridge.c 空入口、	ools/build_so.sh、sym_whitelist.txt；产物 5276 B、导出符号 1）
 - [ ] T0.4 前端薄壳骨架与 Node 16 守卫
 - [ ] T0.5 打包与两级防呆自检
 - [ ] T0.6 三方依赖引入与裁剪
