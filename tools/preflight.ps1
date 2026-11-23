@@ -1,4 +1,4 @@
-# T0.2 环境预检（Windows 侧）：Node 16（C-25）、Python 3、WSL 可达、adb 可选。
+﻿# T0.2 环境预检（Windows 侧）：Node 16（C-25）、Python 3、WSL 可达、adb 可选。
 # 退出码：0 全绿（缺 adb / pytest 仅 WARN）；1 有 FAIL 项。
 # Node 解析顺序：$env:NODE16_HOME\node.exe（本机实测 v16.20.2 装于 C:\tools\node16）→ PATH 上的 node。
 $ErrorActionPreference = "Continue"

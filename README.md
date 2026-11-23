@@ -110,7 +110,7 @@ open("app_icon.png", "wb").write(
 | CMake / make | ≥3.16 / 可用 | cmake **3.28.3**、make 4.3（WSL） | OK |
 | Python | 3.x + pytest | 3.14.4 + pytest 9.2.0 | OK |
 | adb | 随设备驱动提供 | Windows `C:\platform-tools\adb.exe` 与 WSL `/usr/bin/adb` 均可用；**在线设备 `7FC2800009702019`（Y09 / RV1106 V10 Board）** | OK |
-| 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链**缺**这些头与库；设备侧 `/usr/lib` 七个库齐全 | 处理中（T0.6） |
+| 三方库（zlib/OpenSSL/curl/SQLite/FreeType） | 动态复用设备库（C-17） | 工具链缺这些头与库；已用 `device-libs/pull_device_libs.sh` 从设备拉取 7 库 + 生成链接器脚本，头文件按设备实测版本取自上游（242 个 .h）；`readelf -d` 的 NEEDED 已含全部 7 个设备库 | OK |
 | Y09 Pro 真机 | 双机型验收 | 仅 Y09 一台在位 | 缺口，M0 前补齐 |
 
 ## 对计划的偏离与缺陷记录
@@ -143,6 +143,12 @@ open("app_icon.png", "wb").write(
 - **D-22 证据目录需毫秒精度**：秒级 UTC 命名在并发时会撞名并互相覆盖 `shot.png`；已改为 `date -u +%Y%m%dT%H%M%S%3NZ`。
 - **D-23 `start` 后前台未切到本应用（待 M0 查）**：真机 `miniapp_cli start 8000000000000020` 返回 `{"ret":0}`，`memoryApp` 显示本应用 `Page(index) Elm=3`（含 `Component(canvas)`）确实在运行，但 `capture` 抓到的画面是设备上**已存在的另一个 bili 应用**（`App(8080252464522508)` 推荐流 + `/userdisk/secondary/.../9002000869905604` 系统应用）。即"启动成功"但"前台显示权"未落到本应用。这是宿主启动/桌面语义问题，**T0.9 只证到 install/start/内存/卸载闭环**，前台归属须在 M0（T1.1 起）确认。
 
+- **D-24 "Node 换 20 → 退出码 4"实测为 2**：`preflight.ps1` 也校验 Node 16，所以会在**预检阶段**先以退出码 2 拦下（`FAIL Node 16.x required (C-25)`），比"前端步骤失败 → 4"更早；`build_ui.ps1` 单独执行确实是退出码 2。计划该判据应按"任一步失败立即停止"理解。
+- **D-25 FFmpeg 需要 uClibc 兼容头**：uClibc-ng 1.0.31 的 `<assert.h>` 不提供 C11 `static_assert` 宏（gcc 8.3 只有 `_Static_assert`），计划原样的 FFmpeg 裁剪 flag 会在 configure 阶段报 `Compiler lacks support for C11 static assertions` 直接失败。处置：`build_ffmpeg.sh` 在构建目录生成 6 行 `uclibc_compat.h` 并以 `-include` 注入，**裁剪 flag 一字未改**。
+- **D-26 设备库需要链接器脚本**：CMake 3.28 在 `IMPORTED_NO_SONAME TRUE` 下生成 `-L<dir> -lcurl`，而设备只有 `libcurl.so.4`。`device-libs/<triplet>/` 里生成纯文本链接器脚本 `INPUT(libcurl.so.4)`（非副本、非符号链接），DT_NEEDED 仍为运行时名。
+- **D-27 设备库要用 `--no-as-needed` 区间**：空壳无符号引用，默认 `--as-needed` 会把 7 个设备库的 NEEDED 全丢掉，无法验证 C-17；故设备库单独放在 `--no-as-needed` 区间链接，`pthread m dl` 不进该区间。
+- **D-28 全链路只用 pwsh 7**：`build_all.ps1` 及其子脚本统一用 `pwsh` 调用，**禁止 `powershell` 5.1**（5.1 会把无 BOM 的 UTF-8 脚本按 GBK 解码，实测 `preflight.ps1` 在 5.1 下直接 `Missing closing '}'` 解析失败）。三个 `.ps1` 同时存为 UTF-8 with BOM 作为额外防御。
+
 ## 当前进度
 
 - [x] T0.1 仓库与目录初始化（本文件、`.gitignore`、`.gitattributes`、`app_icon.png`、`manifest.template.json`、12 个目录）
@@ -150,7 +156,7 @@ open("app_icon.png", "wb").write(
 - [x] T0.3 原生构建与符号隔离（产物 5276 B、导出符号恰 1 个）
 - [x] T0.4 前端薄壳骨架与 Node 16 守卫（`aiot-vue-cli@1.0.32` 锁版 + lock 入库；`out/app.js.bin` 2845 B、`BC_VERSION=1`；负向 Node 24 → 退出码 2）
 - [x] T0.5 打包与两级防呆自检（`4 passed`；真实根 `PACK OK` → `CHECK OK [probe]` → release 仅体积失败）
-- [ ] T0.6 三方依赖引入与裁剪（进行中）
+- [x] T0.6 三方依赖引入与裁剪（FFmpeg 7.1 `decoders=[aac h264 mp3]`、`protocols=[]`；lvgl/libyuv/libsonic/nanopb 静态库；设备 7 库动态接入；`VERSIONS.md` 15 行 40 位 commit）
 - [x] T0.7 宿主测试骨架（`HOST TESTS: 6 checks, 0 failed`）
-- [ ] T0.8 一键构建总控（脚本已写，待 T0.4/T0.6 收口后实跑门禁）
+- [x] T0.8 一键构建总控（`build_all.ps1 -Clean` 一条命令产出 `out/bilipen_universal.amr` 4436 B、退出码 0；负向 3/2/6 全部命中）
 - [x] T0.9 真机部署与抓屏脚本（`tools/deploy.sh` / `pull_logs.sh` / `device_lock.sh`；真机 `install`/`start`/`capture` 全 `ret=0`，证据落 `evidence/`，卸载后设备复原；前台归属问题见 D-23）

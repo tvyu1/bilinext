@@ -1,0 +1,15 @@
+# T0.6 三方依赖：源码树 / tarball / 构建产物一律不入库。
+# 入库的只有：VERSIONS.md、build_third_party.sh、ffmpeg/build_ffmpeg.sh、
+#             device-libs/*.md|*.sh、headers/**（仅头文件与说明）、.gitignore 自身。
+/dl/
+/src/
+/tp-build/
+/lvgl-build/
+/libyuv-build/
+/libsonic-build/
+/nanopb-build/
+/ffmpeg-build/
+*.a
+*.o
+*.so
+*.so.*
