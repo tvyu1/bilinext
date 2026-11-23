@@ -140,6 +140,8 @@ ative/CMakeLists.txt、xports.map、ridge.c 空入口、	ools/build_so.sh、sy
 - [ ] T0.4 前端薄壳骨架与 Node 16 守卫
 - [ ] T0.5 打包与两级防呆自检
 - [ ] T0.6 三方依赖引入与裁剪
-- [ ] T0.7 宿主测试骨架
+- [x] T0.7 宿主测试骨架（
+ative/common/clamp.h、
+ative/tests/*、	ools/test_host.sh；HOST TESTS: 6 checks, 0 failed）
 - [ ] T0.8 一键构建总控
 - [ ] T0.9 真机部署与抓屏脚本

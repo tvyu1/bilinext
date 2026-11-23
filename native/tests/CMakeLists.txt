@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.16)
+project(bili_host_tests C)
+
+# 宿主单测：用系统 gcc 独立构建，不链接 LVGL / FFmpeg / QuickJS，也不使用 ARM 交叉工具链。
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# 约定：后续任务新增用例时只往 TEST_SRC 追加一行，不重建骨架。
+set(TEST_SRC
+    test_main.c
+    test_clamp.c
+)
+
+add_executable(host_tests ${TEST_SRC})
+
+# native/ 作为 include 根，使 #include "common/clamp.h" 能解析。
+target_include_directories(host_tests PRIVATE ../)
+
+if(NOT WIN32)
+    target_link_libraries(host_tests PRIVATE m)
+endif()
