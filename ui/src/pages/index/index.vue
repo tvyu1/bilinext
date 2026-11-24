@@ -34,7 +34,7 @@
  */
 import bili from 'bili'
 
-import { resolveDisplay } from '../../utils/display.js'
+import probe from '../../utils/display.js'
 
 export default {
   data() {
@@ -56,7 +56,17 @@ export default {
     const info = this._probeDisplay()
     this.screenW = info.w
     this.screenH = info.h
-    this.displaySource = info.source || 'unknown'
+    this.displaySource = info.sourceName || 'unknown'
+    /* 诊断（PLAN T1.2 验证项）：把探测结果写进 storage，之后可拉 preferences.json 核对 */
+    try {
+      if (typeof $falcon !== 'undefined' && $falcon.jsapi && $falcon.jsapi.storage) {
+        $falcon.jsapi.storage
+          .setStorage({ key: 'display_probe', value: JSON.stringify(info) })
+          .catch(() => {})
+      }
+    } catch (e) {
+      /* storage 不可用时忽略 */
+    }
     // 先锁定 (W, H)，再在下一帧把 ready 置真 —— 顺序反了位图就不是 1:1（C-13）
     this.$nextTick(() => {
       this.ready = true
@@ -75,7 +85,7 @@ export default {
     /* 分辨率探测：动态优先、常量兜底（C-06 / C-15），具体分级在 utils/display.js。
        返回 { w, h, bpp, dir, source }，绝不抛异常。 */
     _probeDisplay() {
-      return resolveDisplay(bili)
+      return probe(bili)
     },
 
     /* 校准帧：四边完整红框 + 中心十字 + 实测分辨率文字。
@@ -104,46 +114,51 @@ export default {
         const W = this.screenW
         const H = this.screenH
 
+        /* 背景 */
         ctx.fillStyle = '#0D0E12'
         ctx.fillRect(0, 0, W, H)
 
-        // 1px 贴边红框：若 canvas 被拉伸/裁切，四边必定不齐，一眼可判 1:1
-        ctx.strokeStyle = '#FF3B30'
+        /* 两条绿色对角线（先画，最后被边框压住端点）——
+           非等比拉伸时会变成折线/梯形，一眼可判 */
+        ctx.strokeStyle = '#00FF00'
         ctx.lineWidth = 1
-        ctx.strokeRect(0.5, 0.5, W - 1, H - 1)
-
-        // 四角标记（TL 红 / TR 绿 / BL 蓝 / BR 白）：判读裁切、镜像与旋转
-        const S = 10
-        ctx.fillStyle = '#FF3B30'
-        ctx.fillRect(0, 0, S, S)
-        ctx.fillStyle = '#00FF00'
-        ctx.fillRect(W - S, 0, S, S)
-        ctx.fillStyle = '#0000FF'
-        ctx.fillRect(0, H - S, S, S)
-        ctx.fillStyle = '#FFFFFF'
-        ctx.fillRect(W - S, H - S, S, S)
-
-        // 中心十字
-        const cx = Math.floor(W / 2)
-        const cy = Math.floor(H / 2)
-        ctx.strokeStyle = '#FFCC00'
         ctx.beginPath()
-        ctx.moveTo(cx, cy - 12)
-        ctx.lineTo(cx, cy + 12)
-        ctx.moveTo(cx - 12, cy)
-        ctx.lineTo(cx + 12, cy)
+        ctx.moveTo(0, 0)
+        ctx.lineTo(W - 1, H - 1)
+        ctx.moveTo(W - 1, 0)
+        ctx.lineTo(0, H - 1)
         ctx.stroke()
 
-        // 文字：分辨率 + 来源 + 应用标识
+        /* 中心白十字 */
+        const cx = Math.floor(W / 2)
+        const cy = Math.floor(H / 2)
+        ctx.strokeStyle = '#FFFFFF'
+        ctx.beginPath()
+        ctx.moveTo(0, cy)
+        ctx.lineTo(W - 1, cy)
+        ctx.moveTo(cx, 0)
+        ctx.lineTo(cx, H - 1)
+        ctx.stroke()
+
+        /* 文字（内缩 4px）。必须在边框之前画：字母降部（如 appid 里的 p）
+           否则会压到最后一行的红边，破坏"末行整条为红"的判据 */
         const fs = Math.max(10, Math.min(20, Math.round(H * 0.09)))
         ctx.font = fs + 'px sans-serif'
         ctx.textBaseline = 'top'
         ctx.fillStyle = '#00A1D6'
-        ctx.fillText(W + 'x' + H + ' src=' + this.displaySource + ' bili=' + (bili ? 'ok' : 'null'), S + 6, S + 2)
+        ctx.fillText(W + 'x' + H + ' src=' + this.displaySource + ' bili=' + (bili ? 'ok' : 'null'), 4, 4)
         ctx.fillStyle = '#FB7299'
-        ctx.fillText('BILIPEN T0 CALIBRATION', S + 6, S + fs + 4)
+        ctx.fillText('BILIPEN T0 CALIBRATION', 4, 4 + fs + 2)
         ctx.fillStyle = '#FFFFFF'
-        ctx.fillText('appid ' + this._appidText(), S + 6, H - fs - S - 2)
+        ctx.fillText('appid ' + this._appidText(), 4, H - fs - 10)
+
+        /* 四边贴边 1px 红框（最后画）——PLAN T1.2 的逐像素判据：
+           首行/末行/首列/末列必须整条为红；任何拉伸或裁切都会破坏其中一条 */
+        ctx.fillStyle = '#FF0000'
+        ctx.fillRect(0, 0, W, 1)
+        ctx.fillRect(0, H - 1, W, 1)
+        ctx.fillRect(0, 0, 1, H)
+        ctx.fillRect(W - 1, 0, 1, H)
       } catch (e) {
         /* 宿主不支持 2D 上下文时保持静默，不影响启动 */
       }

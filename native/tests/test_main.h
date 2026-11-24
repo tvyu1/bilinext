@@ -35,5 +35,6 @@ extern int g_fail, g_total;
 void test_clamp(void);
 void test_json_lite(void);
 void test_probe(void);
+void test_calib_frame(void);
 
 #endif /* TESTS_TEST_MAIN_H */

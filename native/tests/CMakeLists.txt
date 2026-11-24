@@ -11,8 +11,10 @@ set(TEST_SRC
     test_clamp.c
     test_json_lite.c
     test_probe.c
+    test_calib_frame.c
     ../common/json_lite.c
     ../bridge/probe.c
+    ../bridge/calib_frame.c
 )
 
 add_executable(host_tests ${TEST_SRC})

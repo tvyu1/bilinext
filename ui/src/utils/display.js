@@ -15,18 +15,21 @@
  * 这只是最后一道保险，正常运行必须由上面 1~3 级探测出真实值。 */
 export const FALLBACK_DISPLAY = { w: 640, h: 172, bpp: 16, dir: 270 }
 
-/* 校验并规范化一个候选值；不合法返回 null。 */
+/* 校验并规范化一个候选值；不合法返回 null。
+ * 注意：原生 JSON 自带 source（0=cfg.json / 1=fb0 / 3=兜底），必须透传，不能丢。 */
 export function normalizeDisplay(info) {
   if (!info) return null
   const w = Math.round(Number(info.w))
   const h = Math.round(Number(info.h))
   if (!(w > 0) || !(h > 0)) return null
-  return {
+  const out = {
     w,
     h,
     bpp: Number(info.bpp) || FALLBACK_DISPLAY.bpp,
     dir: typeof info.dir === 'number' ? info.dir : FALLBACK_DISPLAY.dir
   }
+  if (typeof info.source === 'number') out.source = info.source
+  return out
 }
 
 /* 级别 1：原生探测。bili 缺失 / 返回非 JSON / 字段不全 → null。 */
@@ -86,16 +89,40 @@ export function probeFromViewport() {
   }
 }
 
-/* 统一入口：按等级返回 { w, h, bpp, dir, source }，绝不抛异常。 */
+/* 统一入口：按等级返回 { w, h, bpp, dir, source, sourceName }，绝不抛异常。
+ * source 数值遵循 PLAN T1.2 契约：0=cfg.json 1=fb0/sysfs（均由原生给出）2=$falcon.env 3=兜底。 */
 export function resolveDisplay(bili) {
   let hit = probeFromNative(bili)
-  if (hit) return Object.assign({ source: 'native' }, hit)
+  if (hit) return Object.assign({ sourceName: 'native' }, hit)
 
   hit = probeFromHostEnv()
-  if (hit) return Object.assign({ source: 'host-env' }, hit)
+  if (hit) return Object.assign({ source: 2, sourceName: 'host-env' }, hit)
 
   hit = probeFromViewport()
-  if (hit) return Object.assign({ source: 'viewport' }, hit)
+  if (hit) return Object.assign({ source: 2, sourceName: 'viewport' }, hit)
 
-  return Object.assign({ source: 'fallback' }, FALLBACK_DISPLAY)
+  return Object.assign({ source: 3, sourceName: 'fallback' }, FALLBACK_DISPLAY)
 }
+
+/* T1.2 契约入口：默认导出 probe()。
+ * 原生给了 w/h 就再与 $falcon.env 做一次交叉校验（不一致时仍以原生为准，
+ * 但把差异写进 storage 便于拉 preferences.json 诊断）。 */
+export default function probe(bili) {
+  const info = resolveDisplay(bili)
+  const env = probeFromHostEnv()
+  if (env && info.sourceName === 'native' && (env.w !== info.w || env.h !== info.h)) {
+    try {
+      /* eslint-disable no-undef */
+      if (typeof $falcon !== 'undefined' && $falcon.jsapi && $falcon.jsapi.storage) {
+        $falcon.jsapi.storage
+          .setStorage({ key: 'probe_conflict', value: JSON.stringify({ native: info, env }) })
+          .catch(() => {})
+      }
+      /* eslint-enable no-undef */
+    } catch (e) {
+      /* storage 不可用时忽略：诊断信息弱化不影响主链路 */
+    }
+  }
+  return info
+}
+

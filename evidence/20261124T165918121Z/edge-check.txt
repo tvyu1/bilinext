@@ -1,0 +1,7 @@
+T1.2 逐像素四边核对（shot.png，640x172）
+top     True
+bottom  True
+left    True
+right   True
+主对角线取样 31/32 命中；副对角线 31/32；中心十字 (320,86)
+结论：PASS（1:1 且等比，无拉伸/裁切）
