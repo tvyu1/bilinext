@@ -28,12 +28,24 @@ fputc
 fputs
 mkdir
 vsnprintf
+# T1.3 帧池 / 内存
+calloc
+free
+memcpy
+pthread_mutex_destroy
+pthread_mutex_init
+pthread_mutex_lock
+pthread_mutex_unlock
 
 # ---- T1.1 起：QuickJS C 模块注册 + 探测链 ----
 # 宿主契约（实测反推，见 README D-32）：
 #   libjsapi_proxy.so 导出 registerCModuleLoader(name, JSModuleDef*(*)(JSContext*, const char*))
 #   libquickjs.so 导出标准 QuickJS API（2020-07-05，161 个 JS_* 符号）
-# 注：JS_FreeValue / JS_NewCFunction 是 quickjs.h 的 static inline，实际符号是 __JS_FreeValue / JS_NewCFunction2
+# 注：JS_FreeValue / JS_NewCFunction 是 quickjs.h 的 static inline，实际符号是 __JS_FreeValue
+JS_FreeCString
+JS_GetArrayBuffer
+JS_ToCStringLen2
+JS_ToInt32 / JS_NewCFunction2
 registerCModuleLoader
 JS_NewCModule
 JS_AddModuleExport
@@ -44,3 +56,7 @@ JS_SetPropertyFunctionList
 JS_NewObject
 JS_NewString
 __JS_FreeValue
+JS_FreeCString
+JS_GetArrayBuffer
+JS_ToCStringLen2
+JS_ToInt32

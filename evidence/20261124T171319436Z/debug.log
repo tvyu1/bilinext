@@ -1,0 +1,16 @@
+[T1.3] custom_init_jsapis -> registerCModuleLoader rc=-1359498948
+[T1.3] module_load(bili)
+[T1.3] module_init
+[T1.1] probeDisplay -> {"w":640,"h":172,"bpp":16,"dir":270,"source":0}
+[T1.3] lifecycle(1) 非法迁移，当前 2
+[JS] startPixelChannel: ctx=true createImageData=true init=true pull=true canPull=true
+[T1.3] init ok 640x172 bytes=440320 seq=2
+[JS] init rc=0，帧通道启动 640x172
+[T1.3] pull: argv[0] tag=-1
+[T1.3] pull: 状态 1 不允许渲染
+[T1.3] pull: argv[0] tag=-1
+[T1.3] PULL_COPY count=1 seq=2 skip=0 calls=1
+[JS] gate selftest: lifecycle(0)=0 pull=-3 lifecycle(1)=0 pull=2
+[T1.3] pull: argv[0] tag=-1
+[JS] tick: 上屏 seq=2
+[T1.3] pull: argv[0] tag=-1

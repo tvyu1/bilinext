@@ -151,11 +151,17 @@ open("app_icon.png", "wb").write(
 
 - **D-30 1:1 需要 `setViewPort` + `$falcon.env`**：宿主的 px 会按 `(物理宽 / viewport)` 等比缩放，canvas 想 1:1 必须让 viewport 等于横屏逻辑宽；分辨率来源为官方字段 `$falcon.env.deviceWidth/deviceHeight`（**物理**分辨率，可能是竖屏原始值 172×640，取 `max` 作横屏逻辑宽 = 640）。`ui/src/app.js` 在 `onLaunch` 调 `setViewPort(max(dw,dh))`，`ui/src/utils/display.js` 按 native → `$falcon.env` → 视口 → 常量兜底四级探测，画面自报 `src=host-env` 即证明走的是动态探测而非写死值。
 - **D-31 无 Y09 Pro 真机的验收口径**：本期只有 Y09 一台，**双机型比对改为"运行期动态探测 + 单机验证"**：分辨率、viewport、字号缩放的取值全部来自运行期（`$falcon.env` / 原生 `probeDisplay`），代码中不出现机型判断与写死像素；换 Pro 机型时无需改代码，只需在装好的机器上确认校准帧四边齐全且自报尺寸与物理屏一致。M0 门禁的"双机型"条目相应降级为"单机 + 动态适配机制生效"，待 Pro 到手后按同一脚本复测即可。
-- **D-35 原生校准帧的绘制顺序是判据成败点**：`calib_frame.c` 必须"先画对角线/中心十字、最后画 1px 贴边红框"。若按 PLAN 示例顺序（先边框后图案），对角线端点会覆盖四角，令"首行/末行整条为红"的逐像素判据在四角失败。已修正并由 `native/tests/test_calib_frame.c`（65 条断言）回归。
-- **D-36 JS 校准帧的两个细节**：①边框必须**贴边 1px**（`fillRect(0,0,W,1)` 等），用 `strokeRect(0.5,…)` 会因抗锯齿导致首末行不满红；②文字必须在边框**之前**画并把 `appid` 行上移——否则字母降部（`p`）会压到末行红边，实测只坏 4 个像素却让 `bottom=False`。
 - **D-32 宿主 JSAPI 注册契约（实测反推，覆盖计划原稿的猜测）**：宿主 `libfalcon.so` 用 `dlsym("custom_init_jsapis")` 调用本包 `.so`（其字符串含 `custom_init_jsapis before/after`、`dlsym in custom_init_jsapis`；`cfg.json` 的 `debugger.dlopen_global=true` 佐证 RTLD_GLOBAL）。真正的注册函数是 `libjsapi_proxy.so` 导出的 **`registerCModuleLoader(const char *name, JSModuleDef *(*load_fn)(JSContext*, const char*))`**——标准 QuickJS C 模块模式（`JS_NewCModule` + `JS_AddModuleExportList` + `JS_SetModuleExport`）。计划原稿写的 `(ctx, module, JSCFunctionListEntry*, len)` 与 `host_get_js_context` 都**不存在**，已按实测改写；`libquickjs.so` 为 2020-07-05、导出 161 个 `JS_*`（`JS_FreeValue`/`JS_NewCFunction` 是头文件内联，实际符号为 `__JS_FreeValue`/`JS_NewCFunction2`）。
 - **D-33 必须用 ESM `import` 才能触发 C 模块加载器**：T0.4 的 `require(BILI_MODULE_NAME)` 写法不会崩，但原生的 `module_load` 回调永远不被调用（`/userdisk/bilipen/debug.log` 里只有 `custom_init_jsapis`）。按 `gang.txt` §6.3 改为 `import bili from 'bili'` 后日志立刻出现 `module_load(bili)`；模块内同时导出**具名** `probeDisplay` 与 **`default` 对象**，两种导入写法都可用。
 - **D-34 探测链实为四级**：`cfg.json`（`source=0`）→ `/dev/fb0` 的 `FBIOGET_VSCREENINFO`（`source=1`）→ `/sys/class/graphics/fb0/virtual_size`（`172,640`，物理值按 `dir` 旋转换算，仍记 `source=1`）→ 兜底（`source=3`）。Y09 实测命中第一级 `source=0`，未触发兜底；`probe.c` 中 `640/172` 字面量只出现在兜底分支（C-06）。
+- **D-35 原生校准帧的绘制顺序是判据成败点**：`calib_frame.c` 必须"先画对角线/中心十字、最后画 1px 贴边红框"。若按 PLAN 示例顺序（先边框后图案），对角线端点会覆盖四角，令"首行/末行整条为红"的逐像素判据在四角失败。已修正并由 `native/tests/test_calib_frame.c`（65 条断言）回归。
+- **D-36 JS 校准帧的两个细节**：①边框必须**贴边 1px**（`fillRect(0,0,W,1)` 等），用 `strokeRect(0.5,…)` 会因抗锯齿导致首末行不满红；②文字必须在边框**之前**画并把 `appid` 行上移——否则字母降部（`p`）会压到末行红边，实测只坏 4 个像素却让 `bottom=False`。
+- **D-37 帧池的两处细节**：`seq` 从 1 起（这样 `pull` 返回 0 只表示未 init，语义不歧义）；除 `fp_copy_count` 外补 `fp_skip_count`（去重命中次数）；并发单测改为"线程内累计违规、join 后再断言"，避免多线程写 `g_fail/g_total` 的数据竞争。
+- **D-38 生命周期需要 `ls_boot()`**：状态机拆到 `native/bridge/lifecycle.c`，并新增 `ls_boot()` 作为**DESTROY 下唯一合法重建入口**（只允许 `bili.init` 调用）。否则"`APP_DESTROY` 之后任何迁移都非法"与"init 必须能建立状态"直接冲突。
+- **D-39 M0 诊断设施**：原生加 `bili.debugLog(msg)`（宿主 console 不落盘，JS 异常只能靠它写进 `/userdisk/bilipen/debug.log`）；页面加 `_selfTestGating()`，每次启动做一次 `lifecycle(0)->pull(-3)->lifecycle(1)->pull` 自检并落日志。两者都标注 M4 前移除。
+- **D-40 `createImageData` 可能返回空**：实测宿主该函数存在但产物无 `data`；退到 `getImageData(0,0,W,H)` 取容器又会得到全白画面（`data.set` 不生效）。最终改为**显式 `new ArrayBuffer(W*H*4)` + 懒取容器**双路径。
+- **D-41 `bili.pull` 的入参必须是显式 ArrayBuffer**：不能依赖 `ctx.createImageData(...).data.buffer`。
+- **D-42 自检与 `_tick` 必须共用同一块缓冲**：各自独立时，自检那次 `pull` 会消耗掉"唯一一次帧拷贝"，随后 `_tick` 因 `seq` 未变跳过拷贝 -> 缓冲全零 -> **画面全黑**（已实测踩到）。
 
 ## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
 
@@ -173,7 +179,7 @@ open("app_icon.png", "wb").write(
 
 ## 真机校准帧（T0 证据，Y09 `7FC2800009702019`）
 
-![校准帧](evidence/20261124T165918121Z/shot.png)
+![校准帧](evidence/20261124T171319436Z/shot.png)
 
 判读要点（一张图同时证明三件事）：
 
@@ -204,7 +210,7 @@ open("app_icon.png", "wb").write(
 ative/common/json_lite.*、
 ative/bridge/probe.*、ridge.c 注册 QuickJS C 模块；真机日志 probeDisplay -> {"w":640,"h":172,"bpp":16,"dir":270,"source":0}，画面 src=native bili=ok）
 - [x] T1.2 动态 1:1 canvas 与红框校准帧（`native/bridge/calib_frame.*` + `ui/src/utils/display.js` 的 `probe()`；真机逐像素四边全 True、`65 checks, 0 failed`）
-- [ ] T1.3 像素通道：多缓冲帧池 + 原生 seq 去重
+- [x] T1.3 像素通道：多缓冲帧池 + 原生 seq 去重（`frame_pool.*` / `lifecycle.*` + `bili.init/lifecycle/pull`；真机原生帧上屏、四边 True、`PULL_COPY` 静置不增长、`pull@HIDE=-3`；`129 checks, 0 failed`）
 - [ ] T1.4 触摸 A/B 路径与 evdev 兜底
 - [ ] T1.5 系统输入法联通
 - [ ] T1.6 音频通路判定与延迟实测

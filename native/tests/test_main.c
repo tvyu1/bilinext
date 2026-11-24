@@ -13,6 +13,8 @@ int main(void)
     test_json_lite();
     test_probe();
     test_calib_frame();
+    test_frame_pool();
+    test_lifecycle();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;

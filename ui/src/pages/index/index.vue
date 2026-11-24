@@ -32,6 +32,17 @@
  * 因此按 gang.txt §6.3 的规定写法改为静态 import；T0 阶段"模块不存在也要能启动"的兜底
  * 需求已由 T0.4 的临时实现完成使命，进入 T1 后原生模块随包固定存在。
  */
+
+/* M0 诊断：把 JS 侧关键状态写进原生日志（/userdisk/bilipen/debug.log）。
+ * 宿主 console 不落盘，T1.3 起靠它定位帧通道问题；M4 前随 debugLog 一起移除。 */
+function jlog(msg) {
+  try {
+    if (bili && typeof bili.debugLog === 'function') bili.debugLog(String(msg))
+  } catch (e) {
+    /* 诊断本身不得影响主链路 */
+  }
+}
+
 import bili from 'bili'
 
 import probe from '../../utils/display.js'
@@ -42,7 +53,10 @@ export default {
       ready: false, // 只有 true 时才创建 <canvas>（C-13）
       screenW: 0, // 逻辑宽（px）
       screenH: 0, // 逻辑高（px）
-      displaySource: '' // 分辨率来源：native / host-env / viewport / fallback（自适应判读用）
+      displaySource: '', // 分辨率来源：native / host-env / viewport / fallback（自适应判读用）
+      /* T1.3 帧通道（不进 data 响应式也能工作，这里放 data 便于调试查看） */
+      lastSeq: -1, // 最近一次成功上屏的帧号（原生去重后的返回值）
+      ticking: false // 帧循环开关（生命周期状态机放行时才是 true）
     }
   },
 
@@ -70,15 +84,22 @@ export default {
     // 先锁定 (W, H)，再在下一帧把 ready 置真 —— 顺序反了位图就不是 1:1（C-13）
     this.$nextTick(() => {
       this.ready = true
-      // canvas 此时才存在，再下一帧画校准帧（1:1 与自适应判读的可见证据）
+      // canvas 此时才存在，再下一帧接入像素通道（原生帧优先，失败回落 JS 校准帧）
       this.$nextTick(() => {
-        this._drawCalibration()
+        this._startPixelChannel()
       })
     })
   },
 
   beforeDestroy() {
-    // 占位：T1.3 在此注销 $page.$npage 的 'backpressed' 监听并停掉 tick 循环。
+    /* 停帧循环并通知原生销毁（C-43：销毁态必须全量回收帧池）。
+     * T1.4 起在此注销 $page.$npage 的 'backpressed' 监听。 */
+    this.ticking = false
+    try {
+      if (bili && typeof bili.lifecycle === 'function') bili.lifecycle(2)
+    } catch (e) {
+      /* 宿主未提供时忽略 */
+    }
   },
 
   methods: {
@@ -86,6 +107,68 @@ export default {
        返回 { w, h, bpp, dir, source }，绝不抛异常。 */
     _probeDisplay() {
       return probe(bili)
+    },
+
+    /* 像素通道启动（T1.3）：
+     *   1) 原生可用 -> bili.init 建帧池（原生侧已画好校准图案）+ 建 ImageData + 起 _tick
+     *   2) 原生不可用 -> 回落 JS 侧校准图案（T1.2 行为），保证画面永远有内容可判读
+     * 依赖：canvas 的 width/height 已按 ready 锁定（C-13）。
+     */
+    _startPixelChannel() {
+      const cv = this.$refs.cv
+      if (!cv) return
+
+      /* 宿主取上下文的正规写法（posc-docs/docs/app/ui/canvas.md）：
+         优先全局 createCanvasContext(el)，getContext('2d') 只是后备。 */
+      try {
+        if (typeof createCanvasContext === 'function') {
+          this.ctx = createCanvasContext(cv)
+        }
+        if (!this.ctx && typeof cv.getContext === 'function') {
+          this.ctx = cv.getContext('2d')
+        }
+      } catch (e) {
+        this.ctx = null
+      }
+
+      const canPull = !!(bili && typeof bili.init === 'function' && typeof bili.pull === 'function') && !!this.ctx
+
+      jlog(
+        'startPixelChannel: ctx=' + !!this.ctx +
+          ' createImageData=' + !!(this.ctx && typeof this.ctx.createImageData === 'function') +
+          ' init=' + !!(bili && typeof bili.init === 'function') +
+          ' pull=' + !!(bili && typeof bili.pull === 'function') +
+          ' canPull=' + canPull
+      )
+
+      if (canPull) {
+        try {
+          // 原生 init 只认 {w,h}；w/h 来自 probe()（T1.1/T1.2）
+          const rc = bili.init(JSON.stringify({ w: this.screenW, h: this.screenH }))
+          if (rc === 0) {
+            /* 注意（T1.3 实测）：宿主可能实现了 createImageData 但返回空对象，
+             * 因此这里标记"需要时再取"，并在 _tick 里用 createImageData/getImageData 双路径兜底。 */
+            this.lastSeq = -1
+            this.ticking = true
+            jlog('init rc=0，帧通道启动 ' + this.screenW + 'x' + this.screenH)
+            /* 关键：自检与 _tick 必须共用同一块缓冲。
+             * 若各自 use 独立缓冲，自检那次 pull 会消耗掉"唯一一次帧拷贝"（seq 已更新），
+             * 随后 _tick 因 seq 未变而跳过拷贝，缓冲里是空的 -> 画面全黑。 */
+            const need = this.screenW * this.screenH * 4
+            if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
+            this._selfTestGating()
+            this._tick()
+            return
+          }
+          jlog('init rc=' + rc + '，回落 JS 校准帧')
+        } catch (e) {
+          jlog('init 异常: ' + e)
+        }
+      }
+
+      /* 兜底：JS 侧校准图案（T1.2 行为；此时 seq 通道不可用） */
+      jlog('走 JS 兜底校准帧')
+      this._drawCalibration()
     },
 
     /* 校准帧：四边完整红框 + 中心十字 + 实测分辨率文字。
@@ -176,12 +259,56 @@ export default {
       return '8000000000000020'
     },
 
-    /* 帧上屏驱动骨架。C-12：宿主只证实存在 setTimeout，首行先重挂下一次，
-       且全链路 try/catch，保证单帧异常不断链。
-       T1.3 负责把下面的帧体接上（getImageData → bili.pull(ab) → putImageData，按 seq 去重）。 */
+    /* M0 门控自检（T1.3 完成判据 4）：验证 C-43 的"状态机放行"真的生效——
+     * hide 状态下 pull 必须返回 -3，回到 show 后必须恢复正常取值。
+     * 只改原生侧状态机，不动宿主 UI；结果写原生日志，每次启动都能留证。
+     * M4 前随 calib_frame / debugLog 一起移除。 */
+    _selfTestGating() {
+      try {
+        if (!bili || typeof bili.lifecycle !== 'function' || typeof bili.pull !== 'function') return
+        const need = this.screenW * this.screenH * 4
+        if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
+        const r0 = bili.lifecycle(0) // hide
+        const p0 = bili.pull(this.ab) // 期望 -3（状态不允许渲染）
+        const r1 = bili.lifecycle(1) // show
+        const p1 = bili.pull(this.ab) // 期望 >0（正常取帧，数据留在 this.ab 供首帧上屏）
+        jlog('gate selftest: lifecycle(0)=' + r0 + ' pull=' + p0 + ' lifecycle(1)=' + r1 + ' pull=' + p1)
+      } catch (e) {
+        jlog('gate selftest err: ' + e)
+      }
+    },
+
+    /* 取一个可写的 ImageData 容器。
+     * 实测：宿主的 ctx.createImageData 可能返回空，故退到 ctx.getImageData(0,0,W,H)
+     * （读回一帧黑图作为容器，随后整块覆盖）。两条路都不可用则返回 null。 */
+    _newImageData() {
+      const W = this.screenW
+      const H = this.screenH
+      try {
+        if (this.ctx && typeof this.ctx.createImageData === 'function') {
+          const d = this.ctx.createImageData(W, H)
+          if (d && d.data && typeof d.data.set === 'function') return d
+        }
+      } catch (e) {
+        /* 走 getImageData 兜底 */
+      }
+      try {
+        if (this.ctx && typeof this.ctx.getImageData === 'function') {
+          const d = this.ctx.getImageData(0, 0, W, H)
+          if (d && d.data && typeof d.data.set === 'function') return d
+        }
+      } catch (e) {
+        /* 两条路都不行 */
+      }
+      return null
+    },
+
+    /* 帧上屏驱动（T1.3）。C-12：首行先重挂下一次 setTimeout，全链路 try/catch，
+       单帧异常不断链。原生侧已做 seq 去重（C-31）：seq 未变时 pull 不 memcpy，
+       这里也直接返回，不做 putImageData。 */
     _tick() {
-      if (!this.ready) return
-      if (!bili || typeof bili.pull !== 'function') return // T0：桥接未就绪，空跑不报错
+      if (!this.ticking) return
+
       try {
         setTimeout(() => {
           this._tick()
@@ -189,10 +316,39 @@ export default {
       } catch (e) {
         /* 重挂失败也不抛 */
       }
+
+      this._tickCount = (this._tickCount || 0) + 1
       try {
-        // 帧体占位：T1.3 在此读取 canvas ImageData 并交给原生 pull。
+        if (!bili || typeof bili.pull !== 'function') {
+          if (this._tickCount <= 3) jlog('tick: pull 不存在')
+          return
+        }
+        /* 显式准备 ArrayBuffer（W*H*4，C-14）：不依赖宿主 ImageData 的底层实现 */
+        const need = this.screenW * this.screenH * 4
+        if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
+
+        const seq = bili.pull(this.ab)
+        if (seq < 0) {
+          if (this._tickCount <= 3) jlog('tick: pull 返回 ' + seq + ' (len=' + need + ')')
+          return // -1 无参数 / -2 长度不足 / -3 未 init 或已 hide
+        }
+        if (seq === this.lastSeq) return // 帧未变：跳过 putImageData（省 CPU）
+        this.lastSeq = seq
+
+        if (!this.ctx || typeof this.ctx.putImageData !== 'function') {
+          if (this._tickCount <= 3) jlog('tick: putImageData 不可用')
+          return
+        }
+        if (!this.imgData) this.imgData = this._newImageData()
+        if (!this.imgData || !this.imgData.data) {
+          if (this._tickCount <= 3) jlog('tick: 取不到 ImageData 容器')
+          return
+        }
+        this.imgData.data.set(new Uint8ClampedArray(this.ab))
+        this.ctx.putImageData(this.imgData, 0, 0)
+        if (this.lastSeq <= 3) jlog('tick: 上屏 seq=' + seq)
       } catch (e) {
-        /* 单帧异常继续重挂，不断链 */
+        if ((this._tickCount || 0) <= 5) jlog('tick 异常: ' + e)
       }
     }
   }

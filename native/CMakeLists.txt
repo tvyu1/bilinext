@@ -124,6 +124,8 @@ add_library(jsapi_bili SHARED
     bridge/bridge.c
     bridge/probe.c
     bridge/calib_frame.c
+    bridge/frame_pool.c
+    bridge/lifecycle.c
     common/json_lite.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。

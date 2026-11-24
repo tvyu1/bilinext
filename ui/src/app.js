@@ -1,7 +1,10 @@
+import bili from 'bili'
+
 /*
  * T0.4 前端薄壳：App 生命周期壳。
  *
- * 追溯：C-45（构建契约）、gang.txt §2.2；生命周期状态机本体在 T1.3 接入。
+ * 追溯：C-45（构建契约）、C-43（生命周期五态状态机：音频/渲染/tick 只由状态机放行）；
+ * 生命周期状态机本体在原生 `native/bridge/lifecycle.c`，这里只做"把宿主回调翻译成状态迁移"。
  *
  * 形态说明（实测约束，勿随意改回全局 App({...}) 调用式）：
  * aiot-vue-cli 的 rollup 插件会把 src/app.js 改写成
@@ -10,6 +13,18 @@
  * 然后由宿主 new $falcon.__AppClazz() 实例化。因此本文件**必须** export default
  * 一个类（且继承 $falcon.App，与 vendor 模板一致），否则 App.meta 赋值与实例化都会失败。
  */
+
+/* 原生生命周期迁移：0=hide 1=show 2=destroy（gang.txt §3.5） */
+function notifyLifecycle(state) {
+  try {
+    if (bili && typeof bili.lifecycle === 'function') {
+      return bili.lifecycle(state)
+    }
+  } catch (e) {
+    /* 宿主未提供时忽略：不影响页面自身渲染 */
+  }
+  return null
+}
 
 class App extends $falcon.App {
   constructor() {
@@ -46,19 +61,22 @@ class App extends $falcon.App {
     }
   }
 
-  /* 最小占位：T1.3 在此接入生命周期状态机 resume（恢复帧循环 / 重挂 tick）。 */
+  /* 前台：放行渲染 / 音频 / tick（迁移失败说明尚未 init，由页面 init 负责建状态机） */
   onShow(options) {
     if (typeof super.onShow === 'function') super.onShow(options)
+    notifyLifecycle(1)
   }
 
-  /* 最小占位：T1.3 在此接入生命周期状态机 pause（暂停帧循环，释放 CPU）。 */
+  /* 后台：立即停渲染与音频（C-32 铁律），帧循环由页面停表 */
   onHide() {
     if (typeof super.onHide === 'function') super.onHide()
+    notifyLifecycle(0)
   }
 
-  /* 最小占位：T1.3 在此接入生命周期状态机 destroy（清理桥接句柄与定时器）。 */
+  /* 销毁：原生侧回收帧池，页面侧停 tick */
   onDestroy() {
     if (typeof super.onDestroy === 'function') super.onDestroy()
+    notifyLifecycle(2)
   }
 }
 

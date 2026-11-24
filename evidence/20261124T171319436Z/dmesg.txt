@@ -1,0 +1,50 @@
+[ 1808.521492] [AXS]axs_release_all_finger:release all app point
+[ 1808.521885] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1847.712553] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1847.877511] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1847.877543] [AXS]axs_release_all_finger:release all app point
+[ 1847.877558] [AXS]axs_esd_check_resume: Enter
+[ 1847.877572] [AXS]axs_esd_check_resume: Exit(180)
+[ 1847.877586] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1849.903075] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1850.838792] rk816-bat: changed: dsoc=95, rsoc=95, v=4125, ov=3854 c=289, cap=839, f=887, st=cc cv, hotdie=0
+[ 1850.838820] rk816-bat: dl=70, rl=72, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1882.892088] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1882.892119] [AXS]axs_ts_resume:Already in awake state
+[ 1961.772123] rk816-bat: changed: dsoc=96, rsoc=96, v=4132, ov=3854 c=274, cap=848, f=887, st=cc cv, hotdie=0
+[ 1961.772154] rk816-bat: dl=70, rl=72, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1965.837327] rk816-bat: caltimer: ioffset=0x917, coffset=0x92f
+[ 1975.726961] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1975.726993] [AXS]axs_esd_check_suspend: Enter
+[ 1975.727006] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1975.727019] [AXS]axs_release_all_finger:release all app point
+[ 1975.727412] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 2044.018924] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 2044.183872] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 2044.183905] [AXS]axs_release_all_finger:release all app point
+[ 2044.183921] [AXS]axs_esd_check_resume: Enter
+[ 2044.183935] [AXS]axs_esd_check_resume: Exit(180)
+[ 2044.183948] [AXS]axs_ts_resume:axs_ts_resume end
+[ 2046.223042] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 2089.772077] rk816-bat: changed: dsoc=97, rsoc=97, v=4134, ov=3854 c=230, cap=857, f=887, st=cc cv, hotdie=0
+[ 2089.772107] rk816-bat: dl=70, rl=72, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 2105.193728] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 2105.193761] [AXS]axs_esd_check_suspend: Enter
+[ 2105.193774] [AXS]axs_esd_check_suspend: Exit(169)
+[ 2105.193787] [AXS]axs_release_all_finger:release all app point
+[ 2105.194181] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 2124.431770] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 2124.596773] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 2124.596805] [AXS]axs_release_all_finger:release all app point
+[ 2124.596821] [AXS]axs_esd_check_resume: Enter
+[ 2124.596834] [AXS]axs_esd_check_resume: Exit(180)
+[ 2124.596850] [AXS]axs_ts_resume:axs_ts_resume end
+[ 2126.623024] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 2169.630943] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 2169.630975] [AXS]axs_ts_resume:Already in awake state
+[ 2218.307321] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 2218.307352] [AXS]axs_ts_resume:Already in awake state
+[ 2245.505394] rk816-bat: changed: dsoc=98, rsoc=98, v=4136, ov=3854 c=186, cap=866, f=887, st=cc cv, hotdie=0
+[ 2245.505423] rk816-bat: dl=70, rl=72, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 2311.806861] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 2311.806892] [AXS]axs_ts_resume:Already in awake state

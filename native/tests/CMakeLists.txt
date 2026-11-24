@@ -12,9 +12,13 @@ set(TEST_SRC
     test_json_lite.c
     test_probe.c
     test_calib_frame.c
+    test_frame_pool.c
+    test_lifecycle.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
+    ../bridge/frame_pool.c
+    ../bridge/lifecycle.c
 )
 
 add_executable(host_tests ${TEST_SRC})
@@ -25,3 +29,8 @@ target_include_directories(host_tests PRIVATE ../)
 if(NOT WIN32)
     target_link_libraries(host_tests PRIVATE m)
 endif()
+
+# T1.3：帧池并发单测需要 pthread
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(host_tests PRIVATE Threads::Threads)
