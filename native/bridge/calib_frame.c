@@ -73,3 +73,36 @@ int calib_frame_get_px(const unsigned char *bgra, int w, int h, int x, int y,
     if (r) *r = p[2];
     return 0;
 }
+
+int calib_frame_mark(unsigned char *bgra, int w, int h, int x, int y, int phase)
+{
+    int i;
+    unsigned char r, g, b;
+    const int arm = 7;
+
+    if (!bgra || w <= 0 || h <= 0) return -1;
+    if (x < 0 || y < 0 || x >= w || y >= h) return -1;
+
+    /* down=红 move=黄 up=绿：一眼能看出事件类型 */
+    if (phase == 0)      { r = 255; g = 0;   b = 0; }
+    else if (phase == 1) { r = 255; g = 255; b = 0; }
+    else                 { r = 0;   g = 255; b = 0; }
+
+    for (i = -arm; i <= arm; i++) {
+        int hx = x + i;
+        int hy = y + i;
+        if (hx >= 0 && hx < w) px(bgra, w, hx, y, b, g, r);
+        if (hy >= 0 && hy < h) px(bgra, w, x, hy, b, g, r);
+    }
+    /* 中心 3x3 实心，便于在 640x172 上肉眼定位 */
+    for (i = -1; i <= 1; i++) {
+        int hx, hy;
+        for (hy = -1; hy <= 1; hy++) {
+            hx = x + i;
+            if (hx >= 0 && hx < w && y + hy >= 0 && y + hy < h) {
+                px(bgra, w, hx, y + hy, b, g, r);
+            }
+        }
+    }
+    return 0;
+}

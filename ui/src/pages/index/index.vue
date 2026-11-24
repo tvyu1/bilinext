@@ -2,12 +2,17 @@
   <!-- C-13：canvas 的 width/height 属性创建即锁定，必须先用 v-if="ready" 锁住，
        拿到精确 (screenW, screenH) 之后才实例化，保证底层位图 1:1（gang.txt §3.1） -->
   <div class="root" :style="rootStyle">
+    <!-- A 路径（首选）：裸模板事件，**不加** .stop.prevent（gang.txt §3.2：该修饰符链会报
+         TypeError: not a function）。若真机无事件，自动由原生 evdev B 路径兜底。 -->
     <canvas
       v-if="ready"
       ref="cv"
       :width="screenW"
       :height="screenH"
       :style="rootStyle"
+      @touchstart="onTouch($event, 0)"
+      @touchmove="onTouch($event, 1)"
+      @touchend="onTouch($event, 2)"
     ></canvas>
   </div>
 </template>
@@ -56,6 +61,7 @@ export default {
       displaySource: '', // 分辨率来源：native / host-env / viewport / fallback（自适应判读用）
       /* T1.3 帧通道（不进 data 响应式也能工作，这里放 data 便于调试查看） */
       lastSeq: -1, // 最近一次成功上屏的帧号（原生去重后的返回值）
+      topGuard: false, // 顶部手势避让：起始点在顶部禁区内的滑动放行给系统（C-37）
       ticking: false // 帧循环开关（生命周期状态机放行时才是 true）
     }
   },
@@ -87,6 +93,7 @@ export default {
       // canvas 此时才存在，再下一帧接入像素通道（原生帧优先，失败回落 JS 校准帧）
       this.$nextTick(() => {
         this._startPixelChannel()
+        this._bindBackAndTouch()
       })
     })
   },
@@ -96,6 +103,18 @@ export default {
      * T1.4 起在此注销 $page.$npage 的 'backpressed' 监听。 */
     this.ticking = false
     try {
+      if (this._onBack && this.$page && this.$page.$npage) {
+        this.$page.$npage.off('backpressed', this._onBack)
+      }
+    } catch (e) {
+      /* 宿主未提供 backpressed 时忽略 */
+    }
+    try {
+      if (bili && typeof bili.touchStop === 'function') bili.touchStop()
+    } catch (e) {
+      /* 忽略 */
+    }
+    try {
       if (bili && typeof bili.lifecycle === 'function') bili.lifecycle(2)
     } catch (e) {
       /* 宿主未提供时忽略 */
@@ -103,6 +122,73 @@ export default {
   },
 
   methods: {
+    /* 返回键接管 + evdev 兜底启动（T1.4）。
+     * setSupportBack(false)：关闭系统左滑退出，由 handleBack 决定是否消费；
+     * 原生 evdev 线程在 A 路径活跃时会自动让位（原生按 2s 窗口判定），
+     * 所以这里无条件启动它，作为"裸事件不可用"时的自动兜底。 */
+    _bindBackAndTouch() {
+      try {
+        if (this.$page && this.$page.$npage && typeof this.$page.$npage.setSupportBack === 'function') {
+          this.$page.$npage.setSupportBack(false)
+        }
+        this._onBack = () => {
+          let handled = 0
+          try {
+            handled = bili && typeof bili.handleBack === 'function' ? bili.handleBack() : 0
+          } catch (e) {
+            handled = 0
+          }
+          if (!handled && this.$page && typeof this.$page.finish === 'function') this.$page.finish()
+        }
+        if (this.$page && this.$page.$npage && typeof this.$page.$npage.on === 'function') {
+          this.$page.$npage.on('backpressed', this._onBack)
+        }
+      } catch (e) {
+        jlog('bindBack 失败: ' + e)
+      }
+
+      try {
+        if (bili && typeof bili.touchStart === 'function') {
+          const rc = bili.touchStart()
+          jlog('evdev 兜底启动 rc=' + rc)
+          /* 线程是异步打开设备的：等它读到量程后再取一次统计（T1.4 验证项 B） */
+          setTimeout(() => {
+            try {
+              if (bili && typeof bili.touchStats === 'function') jlog('evdev stats ' + bili.touchStats())
+            } catch (e) {
+              /* 诊断失败不影响主链路 */
+            }
+          }, 800)
+        }
+      } catch (e) {
+        jlog('touchStart 异常: ' + e)
+      }
+    },
+
+    /* A 路径：裸触摸事件（逻辑坐标）。顶部禁区内的起始滑动放行给系统（C-37）。 */
+    onTouch(e, phase) {
+      try {
+        const t = (e && e.touches && e.touches[0]) || (e && e.changedTouches && e.changedTouches[0])
+        if (!t) return
+
+        const x = t.clientX != null ? t.clientX : t.x
+        const y = t.clientY != null ? t.clientY : t.y
+        if (x == null || y == null) return
+
+        if (phase === 0) {
+          /* C-37：起始点落在顶部禁区内（< max(18px, H*0.10)）的滑动必须放行给系统 */
+          this.topGuard = y < Math.max(18, this.screenH * 0.1)
+        }
+        if (this.topGuard) return
+
+        if (bili && typeof bili.feedTouch === 'function') {
+          bili.feedTouch(Math.round(x), Math.round(y), phase)
+        }
+      } catch (err) {
+        /* 单次触摸异常不影响帧循环 */
+      }
+    },
+
     /* 分辨率探测：动态优先、常量兜底（C-06 / C-15），具体分级在 utils/display.js。
        返回 { w, h, bpp, dir, source }，绝不抛异常。 */
     _probeDisplay() {

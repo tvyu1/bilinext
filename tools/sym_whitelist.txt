@@ -36,6 +36,11 @@ pthread_mutex_destroy
 pthread_mutex_init
 pthread_mutex_lock
 pthread_mutex_unlock
+# T1.4 触摸（单调时钟计时，用于 A/B 优先级判定）
+clock_gettime
+poll
+pthread_create
+pthread_join
 
 # ---- T1.1 起：QuickJS C 模块注册 + 探测链 ----
 # 宿主契约（实测反推，见 README D-32）：

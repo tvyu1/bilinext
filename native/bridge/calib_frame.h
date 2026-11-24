@@ -16,6 +16,11 @@
 /* 0=成功；-1=参数非法（bgra 为空或宽高非正） */
 int calib_frame_draw(unsigned char *bgra, int w, int h);
 
+/* T1.4：在已有帧上标一个触摸落点十字（phase: 0=down 1=move 2=up）。
+ * 颜色随 phase 变化，便于真机判读"按下/移动/抬起"是否都收到。
+ * 注意：调用方通常先重画整帧再调用本函数，避免旧标记累积。 */
+int calib_frame_mark(unsigned char *bgra, int w, int h, int x, int y, int phase);
+
 /* 供单测/诊断：查询某个像素的 (b,g,r) 分量；越界返回 -1。 */
 int calib_frame_get_px(const unsigned char *bgra, int w, int h, int x, int y,
                        int *b, int *g, int *r);

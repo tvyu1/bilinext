@@ -22,11 +22,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 
 #include "bridge/calib_frame.h"
 #include "bridge/frame_pool.h"
 #include "bridge/lifecycle.h"
 #include "bridge/probe.h"
+#include "bridge/touch_evdev.h"
 #include "common/json_lite.h"
 
 /* 宿主导出（libjsapi_proxy.so）；本 .so 不链接它，由宿主进程按 RTLD_GLOBAL 解析。 */
@@ -157,6 +159,9 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         bili_log("[T1.3] lifecycle(%d) 非法迁移，当前 %d", state, (int)ls_current());
         return JS_NewInt32(ctx, -2);
     }
+    if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+        touch_stop();                    /* 触摸线程必须随退后台退出（T1.4 判据 3） */
+    }
     if (next == LS_APP_DESTROY && g_fp) {
         fp_destroy(g_fp);
         g_fp = NULL;
@@ -208,6 +213,115 @@ static JSValue js_pull(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     return JS_NewInt32(ctx, rc);
 }
 
+/* ---------------------------------------------------------------- T1.4 触摸 */
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static long long g_last_js_touch_ms;   /* 最近一次 JS 触摸事件时刻（用于 A 优先、B 兜底） */
+static unsigned g_touch_logs;
+
+/* 把"当前帧重画一遍 + 在落点画十字"再提交（M0 用它肉眼判读落点是否准确） */
+static void touch_paint(int x, int y, int phase)
+{
+    unsigned char *back;
+
+    if (!g_fp || g_W <= 0 || g_H <= 0) return;
+    back = fp_begin_write(g_fp);
+    if (!back) return;
+    calib_frame_draw(back, g_W, g_H);
+    calib_frame_mark(back, g_W, g_H, x, y, phase);
+    fp_commit(g_fp);                    /* M0：每次事件都提交，便于真机看到实时落点（D-43） */
+}
+
+/* evdev 回调：若 JS 裸事件在最近 2 秒内出现过，则让位给 A 路径（A 优先原则） */
+static void on_evdev_touch(int lx, int ly, int phase, void *user)
+{
+    long long t = now_ms();
+
+    (void)user;
+    if (g_last_js_touch_ms && (t - g_last_js_touch_ms) < 2000) return;
+    if (g_touch_logs < 12) {
+        bili_log("[T1.4] feedTouch B(%d,%d) phase=%d", lx, ly, phase);
+        g_touch_logs++;
+    }
+    touch_paint(lx, ly, phase);
+}
+
+static JSValue js_feed_touch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int x = 0, y = 0, phase = 0;
+
+    (void)this_val;
+    if (argc < 2) return JS_NewInt32(ctx, -1);
+    JS_ToInt32(ctx, &x, argv[0]);
+    JS_ToInt32(ctx, &y, argv[1]);
+    if (argc >= 3) JS_ToInt32(ctx, &phase, argv[2]);
+
+    if (!g_fp) return JS_NewInt32(ctx, -1);
+    if (x < 0 || y < 0 || x >= g_W || y >= g_H) return JS_NewInt32(ctx, -2);  /* 越界拒绝（C-06） */
+
+    g_last_js_touch_ms = now_ms();
+    touch_paint(x, y, phase);
+
+    if (g_touch_logs < 12) {
+        bili_log("[T1.4] feedTouch A(%d,%d) phase=%d", x, y, phase);
+        g_touch_logs++;
+    }
+    return JS_NewInt32(ctx, 0);
+}
+
+/* B 路径显式启停（M0 诊断用；页面在需要时调用，onHide/DESTROY 由原生自动停） */
+static JSValue js_touch_start(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int rc, mx = 0, my = 0;
+
+    (void)this_val; (void)argc; (void)argv;
+    rc = touch_start(g_W, g_H, on_evdev_touch, NULL);
+    if (rc == 0) {
+        touch_get_abs(&mx, &my);
+        bili_log("[T1.4] touch_start B 路径已启动 abs=(%d,%d) logical=%dx%d", mx, my, g_W, g_H);
+    } else {
+        bili_log("[T1.4] touch_start 失败 rc=%d", rc);
+    }
+    return JS_NewInt32(ctx, rc);
+}
+
+static JSValue js_touch_stop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    touch_stop();
+    bili_log("[T1.4] touch_stop，B 路径事件累计=%u", touch_event_count());
+    return JS_NewInt32(ctx, 0);
+}
+
+/* B 路径诊断：返回 {"status":s,"maxX":..,"maxY":..,"events":n}
+ * M0 用它核对"代码读到的量程"与 getevent 一致（T1.4 验证项 B）。 */
+static JSValue js_touch_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    char buf[160];
+    int mx = 0, my = 0;
+
+    (void)this_val; (void)argc; (void)argv;
+    touch_get_abs(&mx, &my);
+    snprintf(buf, sizeof buf, "{\"status\":%d,\"maxX\":%d,\"maxY\":%d,\"events\":%u}",
+             touch_status(), mx, my, touch_event_count());
+    bili_log("[T1.4] touchStats %s", buf);
+    return JS_NewString(ctx, buf);
+}
+
+/* M0：LVGL 路由栈尚未接入，根页语义 -> 返回 0 让 JS 退出（T3.9 接管） */
+static JSValue js_handle_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    bili_log("[T1.4] handleBack -> 0(根页)");
+    return JS_NewInt32(ctx, 0);
+}
+
 /* ---------------------------------------------------------------- M0 诊断 */
 /* bili.debugLog(msg) -> int
  * 仅用于 M0 阶段把 JS 侧异常/状态写进 /userdisk/bilipen/debug.log（C-40 的统一落点），
@@ -232,6 +346,11 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("init", 1, js_init),
     JS_CFUNC_DEF("lifecycle", 1, js_lifecycle),
     JS_CFUNC_DEF("pull", 1, js_pull),
+    JS_CFUNC_DEF("feedTouch", 3, js_feed_touch),
+    JS_CFUNC_DEF("handleBack", 0, js_handle_back),
+    JS_CFUNC_DEF("touchStart", 0, js_touch_start),
+    JS_CFUNC_DEF("touchStop", 0, js_touch_stop),
+    JS_CFUNC_DEF("touchStats", 0, js_touch_stats),
     JS_CFUNC_DEF("debugLog", 1, js_debug_log),
 };
 #define BILI_FUNC_COUNT ((int)(sizeof bili_funcs / sizeof bili_funcs[0]))

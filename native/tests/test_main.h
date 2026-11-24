@@ -38,5 +38,6 @@ void test_probe(void);
 void test_calib_frame(void);
 void test_frame_pool(void);
 void test_lifecycle(void);
+void test_probe_map_touch(void);
 
 #endif /* TESTS_TEST_MAIN_H */
