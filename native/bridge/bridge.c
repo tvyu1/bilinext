@@ -66,6 +66,8 @@ static int g_W;
 static int g_H;
 static uint32_t g_pull_calls;      /* pull 调用次数（含未拷贝） */
 static uint32_t g_logged_copy;     /* 已落盘的 copy_count 值 */
+static int g_touch_wanted;         /* JS 是否请求过 B 路径（hide/show 据此决定是否重启） */
+static void on_evdev_touch(int lx, int ly, int phase, void *user);   /* 前向声明 */
 
 /* ---------------------------------------------------------------- T1.1 探测 */
 
@@ -162,6 +164,11 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
         touch_stop();                    /* 触摸线程必须随退后台退出（T1.4 判据 3） */
     }
+    if (next == LS_APP_SHOW && g_touch_wanted) {
+        /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
+        int rc2 = touch_start(g_W, g_H, on_evdev_touch, NULL);
+        bili_log("[T1.4] lifecycle show 恢复触摸线程 rc=%d", rc2);
+    }
     if (next == LS_APP_DESTROY && g_fp) {
         fp_destroy(g_fp);
         g_fp = NULL;
@@ -245,7 +252,7 @@ static void on_evdev_touch(int lx, int ly, int phase, void *user)
 
     (void)user;
     if (g_last_js_touch_ms && (t - g_last_js_touch_ms) < 2000) return;
-    if (g_touch_logs < 12) {
+    if (g_touch_logs < 200) {
         bili_log("[T1.4] feedTouch B(%d,%d) phase=%d", lx, ly, phase);
         g_touch_logs++;
     }
@@ -268,7 +275,7 @@ static JSValue js_feed_touch(JSContext *ctx, JSValueConst this_val, int argc, JS
     g_last_js_touch_ms = now_ms();
     touch_paint(x, y, phase);
 
-    if (g_touch_logs < 12) {
+    if (g_touch_logs < 200) {
         bili_log("[T1.4] feedTouch A(%d,%d) phase=%d", x, y, phase);
         g_touch_logs++;
     }
@@ -281,6 +288,7 @@ static JSValue js_touch_start(JSContext *ctx, JSValueConst this_val, int argc, J
     int rc, mx = 0, my = 0;
 
     (void)this_val; (void)argc; (void)argv;
+    g_touch_wanted = 1;
     rc = touch_start(g_W, g_H, on_evdev_touch, NULL);
     if (rc == 0) {
         touch_get_abs(&mx, &my);
@@ -303,13 +311,16 @@ static JSValue js_touch_stop(JSContext *ctx, JSValueConst this_val, int argc, JS
  * M0 用它核对"代码读到的量程"与 getevent 一致（T1.4 验证项 B）。 */
 static JSValue js_touch_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    char buf[160];
-    int mx = 0, my = 0;
+    char buf[256];
+    int mx = 0, my = 0, lx = -1, ly = -1, ph = -1;
 
     (void)this_val; (void)argc; (void)argv;
     touch_get_abs(&mx, &my);
-    snprintf(buf, sizeof buf, "{\"status\":%d,\"maxX\":%d,\"maxY\":%d,\"events\":%u}",
-             touch_status(), mx, my, touch_event_count());
+    touch_last(&lx, &ly, &ph);
+    snprintf(buf, sizeof buf,
+             "{\"status\":%d,\"running\":%d,\"maxX\":%d,\"maxY\":%d,\"events\":%u,"
+             "\"lx\":%d,\"ly\":%d,\"phase\":%d}",
+             touch_status(), touch_running(), mx, my, touch_event_count(), lx, ly, ph);
     bili_log("[T1.4] touchStats %s", buf);
     return JS_NewString(ctx, buf);
 }

@@ -24,6 +24,10 @@ typedef void (*touch_cb_t)(int lx, int ly, int phase, void *user);
 int  touch_start(int W, int H, touch_cb_t cb, void *user);
 void touch_stop(void);
 
+/* 诊断：最后一次触摸（B 路径）的坐标与相位；无事件时返回 0 并置 -1。 */
+int  touch_last(int *lx, int *ly, int *phase);
+/* 诊断：B 路径线程是否在运行。 */
+int  touch_running(void);
 /* 诊断：事件计数（down/move/up 合计），用于真机确认 B 路径是否真有数据。 */
 unsigned touch_event_count(void);
 /* 诊断：线程状态 0=未启动 1=打不开设备 2=取不到量程 3=运行中 */

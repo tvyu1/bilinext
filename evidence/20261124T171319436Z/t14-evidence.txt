@@ -1,0 +1,24 @@
+T1.4 触摸 A/B 路径证据（Y09 7FC2800009702019）
+
+【A 路径：不可用】
+页面已对 <canvas> 绑定 @touchstart/@touchmove/@touchend（无 .stop.prevent）。
+真机点击期间原生日志从未出现 "feedTouch A(...)"，全部为 "feedTouch B(...)"。
+
+【B 路径：可用】
+事件样例（原生日志）：
+  [T1.4] feedTouch B(86,28) phase=1 / phase=2
+  [T1.4] feedTouch B(323,92) phase=1
+  [T1.4] feedTouch B(534,60) phase=2
+touchStats: {"status":3,"running":1,"maxX":640,"maxY":172,"events":N,...}
+
+【映射】
+maxX=640 > maxY=172 → 触摸驱动直接输出逻辑坐标，probe_map_touch 走"同向等比"分支，
+映射为恒等（无需 270° 旋转）。宿主机型无关：量程与 W/H 均由运行期读取。
+
+【线程生命周期（判据 3）】
+[JS] touch gate: before running=1 → lifecycle(0)=0 → during running=0 → lifecycle(1)=0 → after running=1
+
+【红线（C-09）】
+代码级检索 ioctl(...EVIOCGRAB) 零命中；仅注释提及。
+
+【结论】U-02 = 裸事件不可用，触摸统一走 evdev B 路径；C-37 顶部手势避让需在 T3.6 改到原生侧实现。

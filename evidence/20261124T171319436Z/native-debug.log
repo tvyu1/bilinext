@@ -1,3 +1,9 @@
+[T1.4] touch_stop，B 路径事件累计=80
+
+[T1.3] lifecycle destroy 已回收帧池
+
+[T1.3] lifecycle(0) 非法迁移，当前 2
+
 [T1.3] custom_init_jsapis -> registerCModuleLoader rc=-1359498948
 
 [T1.3] module_load(bili)
@@ -28,7 +34,213 @@
 
 [JS] tick: 上屏 seq=2
 
+[T1.4] touch_start B 路径已启动 abs=(0,0) logical=640x172
+
+[JS] evdev 兜底启动 rc=0
+
 [T1.3] pull: argv[0] tag=-1
+
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[JS] evdev stats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] touchStats {"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] lifecycle show 恢复触摸线程 rc=0
+
+[T1.4] touchStats {"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[JS] touch gate: before={"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1} hide=0 during={"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1} show=0 after={"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] feedTouch B(320,49) phase=1
+
+[T1.3] PULL_COPY count=2 seq=3 skip=590 calls=592
+
+[T1.4] feedTouch B(320,49) phase=1
+
+[JS] tick: 上屏 seq=3
+
+[T1.3] PULL_COPY count=3 seq=4 skip=590 calls=593
+
+[T1.4] feedTouch B(320,49) phase=1
+
+[T1.4] feedTouch B(320,49) phase=1
+
+[T1.4] feedTouch B(320,49) phase=1
+
+[T1.4] feedTouch B(320,49) phase=2
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=1
+
+[T1.4] feedTouch B(410,16) phase=2
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=1
+
+[T1.4] feedTouch B(454,171) phase=2
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=1
+
+[T1.4] feedTouch B(383,140) phase=2
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=1
+
+[T1.4] feedTouch B(84,40) phase=2
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=1
+
+[T1.4] feedTouch B(328,89) phase=2
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=1
+
+[T1.4] feedTouch B(579,116) phase=2
+
+[T1.4] feedTouch B(356,106) phase=1
+
+[T1.4] feedTouch B(356,106) phase=1
+
+[T1.4] feedTouch B(356,106) phase=1
+
+[T1.4] feedTouch B(356,106) phase=1
+
+[T1.4] feedTouch B(356,106) phase=1
+
+[T1.4] feedTouch B(356,106) phase=2
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=1
+
+[T1.4] feedTouch B(402,111) phase=2
+
+[T1.4] feedTouch B(450,105) phase=1
+
+[T1.4] feedTouch B(450,105) phase=1
+
+[T1.4] feedTouch B(450,105) phase=1
+
+[T1.4] feedTouch B(450,105) phase=2
+
+[T1.3] PULL_COPY count=63 seq=71 skip=1716 calls=1779
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=1
+
+[T1.4] feedTouch B(468,97) phase=2
+
+[T1.4] feedTouch B(515,74) phase=1
+
+[T1.4] feedTouch B(515,74) phase=1
+
+[T1.4] feedTouch B(515,74) phase=1
+
+[T1.4] feedTouch B(515,74) phase=1
+
+[T1.4] feedTouch B(515,74) phase=1
+
+[T1.4] feedTouch B(515,74) phase=2
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=1
+
+[T1.4] feedTouch B(534,60) phase=2
+
+[T1.4] touch_stop，B 路径事件累计=89
 
 [T1.3] lifecycle destroy 已回收帧池
 
@@ -50,9 +262,57 @@
 
 [JS] init rc=0，帧通道启动 640x172
 
+[T1.3] pull: argv[0] tag=-1
+
 [T1.3] pull: 状态 1 不允许渲染
+
+[T1.3] pull: argv[0] tag=-1
+
+[T1.3] PULL_COPY count=1 seq=2 skip=0 calls=1
 
 [JS] gate selftest: lifecycle(0)=0 pull=-3 lifecycle(1)=0 pull=2
 
+[T1.3] pull: argv[0] tag=-1
+
 [JS] tick: 上屏 seq=2
+
+[T1.4] touch_start B 路径已启动 abs=(0,0) logical=640x172
+
+[JS] evdev 兜底启动 rc=0
+
+[T1.3] pull: argv[0] tag=-1
+
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[JS] evdev stats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] touchStats {"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] lifecycle show 恢复触摸线程 rc=0
+
+[T1.4] touchStats {"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[JS] touch gate: before={"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1} hide=0 during={"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1} show=0 after={"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":-1,"ly":-1,"phase":-1}
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.3] PULL_COPY count=2 seq=3 skip=75 calls=77
+
+[JS] tick: 上屏 seq=3
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.3] PULL_COPY count=3 seq=4 skip=75 calls=78
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.4] feedTouch B(347,63) phase=1
+
+[T1.4] feedTouch B(347,63) phase=2
 

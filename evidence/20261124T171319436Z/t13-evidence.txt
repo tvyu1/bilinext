@@ -1,0 +1,6 @@
+T1.3 判据证据（Y09 7FC2800009702019）
+1) 双缓冲 + 互斥发布：native/bridge/frame_pool.c；host tests 含 10 万次并发段，半帧计数 0
+2) 未提交时不拷贝（C-31）：静置 6 秒 PULL_COPY count=1 两次读数一致（见 native-debug.log）
+3) pull 在 HIDE 返回 -3：gate selftest lifecycle(0)=0 pull=-3 lifecycle(1)=0 pull=2
+4) 画面：原生帧池 -> bili.pull -> putImageData 上屏；tools/check_edges.py 复核 PASS（640x172，四边红框全 True）
+复现：python tools/check_edges.py evidence/20261124T171319436Z/shot.png --expect 640x172

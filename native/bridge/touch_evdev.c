@@ -23,6 +23,7 @@ static int g_W, g_H;
 static int g_maxX, g_maxY;
 static unsigned g_events;
 static volatile int g_status;
+static int g_last_lx = -1, g_last_ly = -1, g_last_phase = -1;
 
 void probe_map_touch(int rawX, int rawY, int maxX, int maxY, int W, int H, int *lx, int *ly)
 {
@@ -111,6 +112,9 @@ static void *touch_thread(void *arg)
                 if (px < 0 || py < 0) continue;
                 probe_map_touch(px, py, g_maxX, g_maxY, g_W, g_H, &lx, &ly);
                 g_events++;
+                g_last_lx = lx;
+                g_last_ly = ly;
+                g_last_phase = has_down ? 1 : 2;
                 if (g_cb) g_cb(lx, ly, has_down ? 1 : 2, g_user);
                 if (!has_down) { px = -1; py = -1; }
             }
@@ -151,6 +155,20 @@ void touch_stop(void)
 int touch_status(void)
 {
     return g_status;
+}
+
+int touch_last(int *lx, int *ly, int *phase)
+{
+    if (g_last_lx < 0) return 0;
+    if (lx) *lx = g_last_lx;
+    if (ly) *ly = g_last_ly;
+    if (phase) *phase = g_last_phase;
+    return 1;
+}
+
+int touch_running(void)
+{
+    return g_running;
 }
 
 unsigned touch_event_count(void)

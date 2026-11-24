@@ -158,6 +158,20 @@ export default {
             } catch (e) {
               /* 诊断失败不影响主链路 */
             }
+            /* T1.4 判据 3：hide 时触摸线程必须退出、show 时必须恢复 */
+            try {
+              if (bili && typeof bili.touchStats === 'function' && typeof bili.lifecycle === 'function') {
+                const before = bili.touchStats()
+                const rcHide = bili.lifecycle(0)
+                const during = bili.touchStats()
+                const rcShow = bili.lifecycle(1)
+                const after = bili.touchStats()
+                jlog('touch gate: before=' + before + ' hide=' + rcHide + ' during=' + during +
+                     ' show=' + rcShow + ' after=' + after)
+              }
+            } catch (e) {
+              jlog('touch gate err: ' + e)
+            }
           }, 800)
         }
       } catch (e) {
