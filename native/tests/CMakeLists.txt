@@ -9,6 +9,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(TEST_SRC
     test_main.c
     test_clamp.c
+    test_json_lite.c
+    test_probe.c
+    ../common/json_lite.c
+    ../bridge/probe.c
 )
 
 add_executable(host_tests ${TEST_SRC})

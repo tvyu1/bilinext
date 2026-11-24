@@ -1,0 +1,50 @@
+[ 1046.842001] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1046.842033] [AXS]axs_release_all_finger:release all app point
+[ 1046.842048] [AXS]axs_esd_check_resume: Enter
+[ 1046.842061] [AXS]axs_esd_check_resume: Exit(180)
+[ 1046.842075] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1048.863519] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1067.017952] rkisp-vir0: tb param module en:0x0 upd:0x0 cfg upd:0x0
+[ 1067.018058] rkisp-vir0: thunderboot info: 1, 1, 0, 0, 288, 360 | 1 0
+[ 1067.018975] Freeing rkisp_thunderboot memory: 6144K
+[ 1067.021688] rkisp_hw ffa00000.rkisp: Get sensor pixel rate = 1000000000
+[ 1067.021813] rkisp_hw ffa00000.rkisp: set isp clk = 198000000Hz
+[ 1067.021908] rkisp rkisp-vir0: can not get first iq setting in stream on
+[ 1067.023869] rkcif-mipi-lvds: stream[0] start streaming
+[ 1067.023900] Force set CROP_SRC_ACT=[200x200]
+[ 1067.023993] rockchip-mipi-csi2 mipi0-csi2: stream on, src_sd: 40041169, sd_name:rockchip-csi2-dphy0
+[ 1067.024014] rockchip-mipi-csi2 mipi0-csi2: stream ON
+[ 1067.024056] rockchip-csi2-dphy0: dphy0, data_rate_mbps 648
+[ 1067.024087] rockchip-csi2-dphy csi2-dphy0: csi2_dphy_s_stream stream on:1, dphy0, ret 0
+[ 1067.024102] sc2356 4-0010: --- sc2356_s_stream 1012
+[ 1067.024121] sc2356 4-0010: Convert window rect for A6/A6P/A7/A7P
+[ 1067.024134] sc2356 4-0010: window map virt_rect: [288x360@312,120]
+[ 1067.024143] sc2356 4-0010: window map phys_rect: [288x360@314,240]
+[ 1067.024153] sc2356 4-0010: --- __sc2356_power_on 1098
+[ 1067.079131] sc2356 4-0010: Streaming mode [288x360]
+[ 1067.079162] sc2356 4-0010: Window unmap phys_rect: [288x360@314,240]
+[ 1067.079173] sc2356 4-0010: Convert window rect for A6/A6P/A7/A7P
+[ 1067.079183] sc2356 4-0010: Window unmap virt_rect: [288x360@312,120]
+[ 1067.079191] sc2356 4-0010: Sync window mode[288x360@312,120]
+[ 1067.083632] sc2356 4-0010: Set vblank: val=35, cur_mode->height=360
+[ 1067.083658] sc2356 4-0010: Set vblank: modify exposure range[1,389]
+[ 1067.083674] sc2356 4-0010: Set vblank val={35, 0x23}
+[ 1067.084030] sc2356 4-0010: Set VTS_H: 0x1
+[ 1067.084185] sc2356 4-0010: Set VTS_L: 0x8b
+[ 1067.084201] sc2356 4-0010: cur_vts=0x18b
+[ 1067.084216] sc2356 4-0010: set exposure 0x3d
+[ 1067.084602] sc2356 4-0010: set gain 0x34
+[ 1067.256593] rkcif-mipi-lvds: stream[0] start stopping, total mode 0x2, cur 0x2
+[ 1067.267045] rockchip-mipi-csi2 mipi0-csi2: stream off, src_sd: 40041169, sd_name:rockchip-csi2-dphy0
+[ 1067.267074] rockchip-mipi-csi2 mipi0-csi2: stream OFF
+[ 1067.269941] rockchip-csi2-dphy csi2-dphy0: csi2_dphy_s_stream_stop stream stop, dphy0
+[ 1067.269978] rockchip-csi2-dphy csi2-dphy0: csi2_dphy_s_stream stream on:0, dphy0, ret 0
+[ 1067.270009] sc2356 4-0010: --- sc2356_s_stream 1012
+[ 1067.273320] rkcif-mipi-lvds: stream[0] stopping finished, dma_en 0x0
+[ 1078.572572] rk816-bat: changed: dsoc=86, rsoc=86, v=4038, ov=3854 c=365, cap=759, f=887, st=cc cv, hotdie=0
+[ 1078.572601] rk816-bat: dl=70, rl=72, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1132.957220] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1132.957253] [AXS]axs_esd_check_suspend: Enter
+[ 1132.957267] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1132.957281] [AXS]axs_release_all_finger:release all app point
+[ 1132.957675] [AXS]axs_ts_suspend:axs_ts_suspend end

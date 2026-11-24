@@ -1,0 +1,4 @@
+[T1.1] custom_init_jsapis -> registerCModuleLoader rc=-1359498948
+[T1.1] module_load(bili)
+[T1.1] module_init
+[T1.1] probeDisplay -> {"w":640,"h":172,"bpp":16,"dir":270,"source":0}

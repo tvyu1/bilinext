@@ -121,7 +121,12 @@ if(TARGET lvgl)
 endif()
 
 add_library(jsapi_bili SHARED
-    bridge/bridge.c)
+    bridge/bridge.c
+    bridge/probe.c
+    common/json_lite.c)
+
+# native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。
+target_include_directories(jsapi_bili PRIVATE "${CMAKE_SOURCE_DIR}")
 
 set_target_properties(jsapi_bili PROPERTIES
     OUTPUT_NAME "jsapi_bili_1001"

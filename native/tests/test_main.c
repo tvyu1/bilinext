@@ -10,6 +10,8 @@ int main(void)
 {
     /* 用例按注册顺序执行；新增用例时在此追加调用（并同步 test_main.h 的声明）。 */
     test_clamp();
+    test_json_lite();
+    test_probe();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;

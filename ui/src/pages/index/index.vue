@@ -23,27 +23,18 @@
  * T0 阶段 bili 原生模块可能不存在（T1.1 才注册），本页必须走兜底分支仍能启动不崩。
  */
 
-/* 原生模块名固定 'bili'（C-21：与 libjsapi_bili_1001.so 一致）。 */
-const BILI_MODULE_NAME = 'bili'
+/*
+ * 原生模块名固定 'bili'（C-21：与 libs/libjsapi_bili_1001.so 及 manifest 模块名一致）。
+ *
+ * 实测结论（D-32，真机取证）：宿主对 **ESM `import`** 才会走 registerCModuleLoader 的
+ * module_load 回调；用 CommonJS 的 require(BILI_MODULE_NAME) 时原生侧永远收不到请求
+ * （/userdisk/bilipen/debug.log 里只有 custom_init_jsapis，没有 module_load）。
+ * 因此按 gang.txt §6.3 的规定写法改为静态 import；T0 阶段"模块不存在也要能启动"的兜底
+ * 需求已由 T0.4 的临时实现完成使命，进入 T1 后原生模块随包固定存在。
+ */
+import bili from 'bili'
 
 import { resolveDisplay } from '../../utils/display.js'
-
-let bili = null
-try {
-  /* 注意（实测坑，勿改成字面量）：aiot-vue-cli 的 falcon-vue 插件会把源码里
-   * 字面量 require(<字符串字面量>) 静态改写成**顶层 ESM import**
-   * （node_modules/aiot-vue-cli/src/rollup-plugins/falcon-vue.js 的 transformRequireToImport；
-   * 连注释里写的字面量也会被改，实测会多出一个 "未找到模块 xxx" 的告警）。
-   * 顶层 import 在模块加载期求值，try/catch 根本抓不到：bili 缺失时整个包会加载失败，
-   * 与"模块不存在也能兜底启动"直接冲突。把模块名放进变量即可避开该改写，
-   * 保持真正的运行时 require + 兜底语义。
-   * 宿主未提供 require 时 typeof 判定为 false，同样安全落到兜底。 */
-  if (typeof require === 'function') {
-    bili = require(BILI_MODULE_NAME)
-  }
-} catch (e) {
-  bili = null
-}
 
 export default {
   data() {
@@ -148,7 +139,7 @@ export default {
         ctx.font = fs + 'px sans-serif'
         ctx.textBaseline = 'top'
         ctx.fillStyle = '#00A1D6'
-        ctx.fillText(W + 'x' + H + ' src=' + this.displaySource, S + 6, S + 2)
+        ctx.fillText(W + 'x' + H + ' src=' + this.displaySource + ' bili=' + (bili ? 'ok' : 'null'), S + 6, S + 2)
         ctx.fillStyle = '#FB7299'
         ctx.fillText('BILIPEN T0 CALIBRATION', S + 6, S + fs + 4)
         ctx.fillStyle = '#FFFFFF'

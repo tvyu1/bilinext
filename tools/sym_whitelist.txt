@@ -1,11 +1,46 @@
-# 未定义符号白名单（C-02 / T0.3）
-# 规则：nm -u 出现在本文件之外即构建失败（tools/build_so.sh 退出码 5）。
-# 每新增一个外部依赖，必须在此显式加行并说明来源；这是拦截 uClibc 1.0.43-only 符号的闸门。
+# 未定义符号白名单（C-02 / T0.3 / T1.1）
+# 规则：`nm -D -u` 出现在本文件之外即构建失败（tools/build_so.sh 退出码 5）。
+# 每新增一个外部依赖，必须在此显式加行并写明来源——这是拦截 uClibc 1.0.43-only 符号的闸门。
 #
-# ---- 当前（T0.3 空壳 .so，仅链 pthread/m/dl）----
-# CRT 与异常帧注册：gcc 8.3.0 + uClibc-ng 1.0.31 的 crtbegin/crtend 自带弱引用
+# ---- CRT 与异常帧注册（gcc 8.3.0 + uClibc-ng 1.0.31 的 crtbegin/crtend 弱引用）----
 _ITM_deregisterTMCloneTable
 _ITM_registerTMCloneTable
 __cxa_finalize
 __deregister_frame_info
 __register_frame_info
+
+# ---- uClibc-ng 1.0.31 基础 libc（均为 1.0.31 已有符号，C-02 安全）----
+# T0.3 空壳阶段未用到；T1.1 的 probe.c / json_lite.c / bridge.c 调试日志开始使用
+close
+ioctl
+memset
+open
+read
+snprintf
+strlen
+strstr
+strtol
+# 文件日志（bridge.c 的 bili_log，落 /userdisk/bilipen/debug.log，C-40）
+__fputc_unlocked
+fclose
+fopen
+fputc
+fputs
+mkdir
+vsnprintf
+
+# ---- T1.1 起：QuickJS C 模块注册 + 探测链 ----
+# 宿主契约（实测反推，见 README D-32）：
+#   libjsapi_proxy.so 导出 registerCModuleLoader(name, JSModuleDef*(*)(JSContext*, const char*))
+#   libquickjs.so 导出标准 QuickJS API（2020-07-05，161 个 JS_* 符号）
+# 注：JS_FreeValue / JS_NewCFunction 是 quickjs.h 的 static inline，实际符号是 __JS_FreeValue / JS_NewCFunction2
+registerCModuleLoader
+JS_NewCModule
+JS_AddModuleExport
+JS_AddModuleExportList
+JS_SetModuleExport
+JS_SetModuleExportList
+JS_SetPropertyFunctionList
+JS_NewObject
+JS_NewString
+__JS_FreeValue

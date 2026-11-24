@@ -33,5 +33,7 @@ extern int g_fail, g_total;
 
 /* 用例声明：新增用例时在此加一行声明，并在 test_main.c 的 main 里调用一次。 */
 void test_clamp(void);
+void test_json_lite(void);
+void test_probe(void);
 
 #endif /* TESTS_TEST_MAIN_H */
