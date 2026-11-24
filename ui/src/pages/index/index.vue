@@ -257,6 +257,7 @@ export default {
             const need = this.screenW * this.screenH * 4
             if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
             this._selfTestGating()
+            this._selfTestTouchMark()
             this._tick()
             return
           }
@@ -375,6 +376,21 @@ export default {
         jlog('gate selftest: lifecycle(0)=' + r0 + ' pull=' + p0 + ' lifecycle(1)=' + r1 + ' pull=' + p1)
       } catch (e) {
         jlog('gate selftest err: ' + e)
+      }
+    },
+
+    /* M0 注入式自检（T1.4 判据 2）：主动调一次 feedTouch 打在画面正中心，
+     * 之后抓屏找十字中心，与 (screenW/2, screenH/2) 比对即可得到"落点误差"，
+     * 不依赖真人点击，且每次启动都可复现。M4 前移除。 */
+    _selfTestTouchMark() {
+      try {
+        if (!bili || typeof bili.feedTouch !== 'function') return
+        const x = Math.floor(this.screenW / 2)
+        const y = Math.floor(this.screenH / 2)
+        const rc = bili.feedTouch(x, y, 2) // phase=2 -> 绿色十字
+        jlog('touch mark selftest: feedTouch(' + x + ',' + y + ',2) rc=' + rc)
+      } catch (e) {
+        jlog('touch mark selftest err: ' + e)
       }
     },
 

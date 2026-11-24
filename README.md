@@ -27,7 +27,7 @@
 | `tools/` | 构建与打包 | T0.2 起 | 预检、`build_so.sh`、`pack_amr.py`、`check_pkg.py`、部署脚本 |
 | `tools/tests/` | 打包逻辑测试 | T0.5 | `pytest`，必须用 `--root`/`--out` 隔离（不触碰真实工程根） |
 | `out/` | 构建产物 | 全部 | `libjsapi_bili_1001.so`、`app.js.bin`、`bilipen_universal.amr`；已 gitignore |
-| `docs/` | 实测与决策归档 | T1.7 / T5.x | `m0-probe-report.md`、`acceptance-m4.md`、U 项决策记录 |
+| `docs/` | 实测与决策归档 | T1.7 / T5.x | [`m0-probe-report.md`](docs/m0-probe-report.md)（M0 已开始归档）、`acceptance-m4.md`、U 项决策记录 |
 
 空目录用 `.gitkeep` 占位入库（`out/` 例外：已被 `.gitignore` 忽略，且不应跟踪）。目录里落了真实文件后，对应的 `.gitkeep` 应删除。
 
@@ -162,6 +162,11 @@ open("app_icon.png", "wb").write(
 - **D-40 `createImageData` 可能返回空**：实测宿主该函数存在但产物无 `data`；退到 `getImageData(0,0,W,H)` 取容器又会得到全白画面（`data.set` 不生效）。最终改为**显式 `new ArrayBuffer(W*H*4)` + 懒取容器**双路径。
 - **D-41 `bili.pull` 的入参必须是显式 ArrayBuffer**：不能依赖 `ctx.createImageData(...).data.buffer`。
 - **D-42 自检与 `_tick` 必须共用同一块缓冲**：各自独立时，自检那次 `pull` 会消耗掉"唯一一次帧拷贝"，随后 `_tick` 因 `seq` 未变跳过拷贝 -> 缓冲全零 -> **画面全黑**（已实测踩到）。
+- **D-43 触摸事件每次提交帧**：PLAN 原写法只在 `phase==2`（抬起）时 `fp_commit`，M0 需要实时看到落点，改为每次事件都重画校准帧 + 画十字 + 提交（多耗一次 440 KB 填充，M0 可接受）。
+- **D-44 `touchStats` 诊断**：evdev 线程异步打开设备，启动瞬间读量程会得到 `(0,0)`；改为线程内填状态（1 打不开 / 2 取不到量程 / 3 运行中）+ `touchStats()` 返回 running/max/last 坐标。
+- **D-45 hide 一次后触摸线程永久失效**：原实现 HIDE 时 `touch_stop()` 就再无人启动它；改为记 `g_touch_wanted`，SHOW 时自动重启（`[T1.4] lifecycle show 恢复触摸线程 rc=0`）。
+- **D-46 A 路径不可用（U-02 判定）**：页面已绑裸触摸事件，但真机全程无 `feedTouch A(...)`，事件一律来自 evdev B 路径。**C-37 的顶部手势避让原在 A 路径 JS 侧，现已失效，必须在 T3.6 手势层用原生实现**。
+- **D-47 注入式落点自检**：启动时调一次 `bili.feedTouch(screenW/2, screenH/2, 2)`，配合 `tools/check_edges.py --cross` 打印画面十字中心，可得**可复现的落点误差测量**（实测日志 `(307,61)` vs 画面 `(307,61)`，误差 **0 像素**）。
 
 ## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
 
@@ -211,7 +216,7 @@ ative/common/json_lite.*、
 ative/bridge/probe.*、ridge.c 注册 QuickJS C 模块；真机日志 probeDisplay -> {"w":640,"h":172,"bpp":16,"dir":270,"source":0}，画面 src=native bili=ok）
 - [x] T1.2 动态 1:1 canvas 与红框校准帧（`native/bridge/calib_frame.*` + `ui/src/utils/display.js` 的 `probe()`；真机逐像素四边全 True、`65 checks, 0 failed`）
 - [x] T1.3 像素通道：多缓冲帧池 + 原生 seq 去重（`frame_pool.*` / `lifecycle.*` + `bili.init/lifecycle/pull`；真机原生帧上屏、四边 True、`PULL_COPY` 静置不增长、`pull@HIDE=-3`；`129 checks, 0 failed`）
-- [ ] T1.4 触摸 A/B 路径与 evdev 兜底
+- [x] T1.4 触摸 A/B 路径与 evdev 兜底（**A 不可用 / B 可用**；落点误差 0 像素、线程 hide 退出 show 恢复、`EVIOCGRAB` 零命中；`149 checks, 0 failed`）
 - [ ] T1.5 系统输入法联通
 - [ ] T1.6 音频通路判定与延迟实测
 - [ ] T1.7 稳定性、帧率与延迟基线归档

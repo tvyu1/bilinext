@@ -94,6 +94,7 @@ def main():
     ap.add_argument("png")
     ap.add_argument("--expect", default=None, help="期望尺寸，如 640x172")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--cross", action="store_true", help="额外定位绿色落点十字中心并打印")
     a = ap.parse_args()
 
     try:
@@ -163,6 +164,40 @@ def main():
         for name, seq in edges.items():
             print("  %-7s %s" % (name, all(is_red(p) for p in seq)))
         print("  center  %s" % (px(cx, cy),))
+
+    if a.cross:
+        # 绿色落点十字：靠"长直臂"识别（对角线是斜的，不会产生 >=9px 的水平/垂直连续段）
+        def gpx(x, y):
+            p = px(x, y)
+            return p[1] > 180 and p[0] < 120 and p[2] < 120
+
+        hy = hx = None
+        for y in range(h):
+            x = 0
+            while x < w:
+                if gpx(x, y):
+                    x0 = x
+                    while x < w and gpx(x, y):
+                        x += 1
+                    if x - x0 >= 9 and hy is None:
+                        hy, hseg = y, (x0, x - 1)
+                else:
+                    x += 1
+        for x in range(w):
+            y = 0
+            while y < h:
+                if gpx(x, y):
+                    y0 = y
+                    while y < h and gpx(x, y):
+                        y += 1
+                    if y - y0 >= 9 and hx is None:
+                        hx, vseg = x, (y0, y - 1)
+                else:
+                    y += 1
+        if hy is None or hx is None:
+            print("CROSS NONE（画面上没有落点十字）")
+        else:
+            print("CROSS (%d,%d)" % ((hseg[0] + hseg[1]) // 2, (vseg[0] + vseg[1]) // 2))
 
     if fails:
         for f in fails:

@@ -1,0 +1,21 @@
+T1.4 落点精度证据（Y09 7FC2800009702019）
+
+【方法】注入式自检 + 真人点击交叉验证，均可复现：
+  1) 启动时页面调 bili.feedTouch(screenW/2, screenH/2, 2)（注入式，无需真人）；
+  2) 真人点击产生 feedTouch B(x,y)（evdev 兜底路径）；
+  3) adb shell 'miniapp_cli capture /tmp/c.png' 后
+     python tools/check_edges.py <png> --cross  输出画面上的十字中心。
+
+【结果】日志末次坐标 (307,61)  vs  画面十字中心 (307,61)  ->  偏差 (0,0) 像素
+  截图复核：EDGE CHECK PASS（640x172 四边红框整条贴边） + CROSS (307,61)
+
+【为什么端到端误差为 0】
+  touchStats 显示 maxX=640 / maxY=172 == 逻辑屏 640x172，
+  说明触摸驱动已输出逻辑坐标，probe_map_touch 走"同向等比"分支 = 恒等映射。
+  代码里没有机型判断，换机型时由运行期量程决定分支（C-06/C-15）。
+
+【A 路径结论】页面已绑裸触摸事件，但真机全程无 feedTouch A(...)；U-02 = 裸事件不可用。
+【C-37】顶部手势避让原设计在 A 路径 JS 侧，A 不可用后该逻辑不会执行；
+        需在 T3.6 手势层改到原生侧实现（已登记为 T3.6 前置约束）。
+【线程生命周期】before running=1 -> lifecycle(0) -> running=0 -> lifecycle(1) -> running=1。
+【红线 C-09】ioctl(...EVIOCGRAB) 代码级零命中。
