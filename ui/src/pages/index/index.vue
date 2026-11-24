@@ -51,6 +51,7 @@ function jlog(msg) {
 import bili from 'bili'
 
 import probe from '../../utils/display.js'
+import * as kb from '../../utils/keyboard.js'
 
 export default {
   data() {
@@ -62,6 +63,7 @@ export default {
       /* T1.3 帧通道（不进 data 响应式也能工作，这里放 data 便于调试查看） */
       lastSeq: -1, // 最近一次成功上屏的帧号（原生去重后的返回值）
       topGuard: false, // 顶部手势避让：起始点在顶部禁区内的滑动放行给系统（C-37）
+      inputEcho: '', // T1.5 输入法探针回显（M2 由搜索页接管）
       ticking: false // 帧循环开关（生命周期状态机放行时才是 true）
     }
   },
@@ -94,6 +96,7 @@ export default {
       this.$nextTick(() => {
         this._startPixelChannel()
         this._bindBackAndTouch()
+        this._selfTestIme()
       })
     })
   },
@@ -111,6 +114,11 @@ export default {
     }
     try {
       if (bili && typeof bili.touchStop === 'function') bili.touchStop()
+    } catch (e) {
+      /* 忽略 */
+    }
+    try {
+      kb.destroy() // 注销 textEditFinished 监听并关闭可能残留的输入会话
     } catch (e) {
       /* 忽略 */
     }
@@ -377,6 +385,47 @@ export default {
       } catch (e) {
         jlog('gate selftest err: ' + e)
       }
+    },
+
+    /* T1.5：系统输入法探针（M0 专用，M2 由 T3.5 搜索页接管）。
+     * 启动 3 秒后自动拉起一次输入会话，方便真机验证三条路径（确认 / 取消 / 亮灭屏）。
+     * 结果同时写原生日志与 storage（storage 侧可用 pull_logs 拉 preferences.json 复核）。
+     * 铁律：回调里只处理结果，close() 放在业务末尾（C-29，回调栈内销毁会闪退）。 */
+    _selfTestIme() {
+      setTimeout(() => {
+        try {
+          const av = kb.available()
+          jlog('ime available: ' + JSON.stringify(av))
+          if (!av.ok) return
+
+          kb.open(
+            { text: this.inputEcho || '', hint: 'M0 探针：随便打点字', inputType: 'ZhCNPreferred', enterButtonText: '确认' },
+            (text, ok) => {
+              /* 注意：此处在宿主回调栈内，只处理数据，不销毁会话 */
+              try {
+                if (bili && typeof bili.debugLog === 'function') {
+                  bili.debugLog('ime result ok=' + ok + ' text=' + JSON.stringify(text))
+                }
+              } catch (e) {
+                /* 忽略 */
+              }
+              try {
+                if (typeof $falcon !== 'undefined' && $falcon.jsapi && $falcon.jsapi.storage) {
+                  $falcon.jsapi.storage
+                    .setStorage({ key: 'ime_result', value: JSON.stringify({ text: text, ok: ok }) })
+                    .catch(() => {})
+                }
+              } catch (e) {
+                /* 忽略 */
+              }
+              this.inputEcho = ok ? text || '' : this.inputEcho
+              kb.close() // 业务方法末尾关闭会话
+            }
+          )
+        } catch (e) {
+          jlog('ime probe err: ' + e)
+        }
+      }, 3000)
     },
 
     /* M0 注入式自检（T1.4 判据 2）：主动调一次 feedTouch 打在画面正中心，

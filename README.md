@@ -167,6 +167,8 @@ open("app_icon.png", "wb").write(
 - **D-45 hide 一次后触摸线程永久失效**：原实现 HIDE 时 `touch_stop()` 就再无人启动它；改为记 `g_touch_wanted`，SHOW 时自动重启（`[T1.4] lifecycle show 恢复触摸线程 rc=0`）。
 - **D-46 A 路径不可用（U-02 判定）**：页面已绑裸触摸事件，但真机全程无 `feedTouch A(...)`，事件一律来自 evdev B 路径。**C-37 的顶部手势避让原在 A 路径 JS 侧，现已失效，必须在 T3.6 手势层用原生实现**。
 - **D-47 注入式落点自检**：启动时调一次 `bili.feedTouch(screenW/2, screenH/2, 2)`，配合 `tools/check_edges.py --cross` 打印画面十字中心，可得**可复现的落点误差测量**（实测日志 `(307,61)` vs 画面 `(307,61)`，误差 **0 像素**）。
+- **D-48 输入法接口形状以官方文档为准**：`posc-docs/docs/app/keyboard.md` 表明 `startTextEdit(config)` **返回 uuid**（不需要我们生成后塞进 config）、`textEditFinished` 回调是 **`(uuid, jsonData)` 两个参数**、占位字段叫 `placeholder`（计划写的 `hint` 仅作兼容别名）。`ui/src/utils/keyboard.js` 按文档实现，并保留计划要求的铁律：回调内不 `closeTextEdit`、只在 `editConfirmed===true` 采纳、`beforeDestroy` 调 `destroy()`。
+- **D-49 输入法弹出会压掉 1:1**：实测弹输入法后宿主把应用窗口从 `640×172` 压到约 `280×164`（非等比），校准帧十字从 `(320,86)` 变到 `(140,82)`、四边各坏 1 像素。**1:1 判据只在无系统浮层时成立**；M2/M3 需在输入法期间暂停像素通道、关闭后按新 `$falcon.env` 重新 `init`（登记为 T3.5 的前置约束）。
 
 ## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
 
