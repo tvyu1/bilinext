@@ -1,0 +1,45 @@
+#ifndef PLAYER_AUDIO_OUT_H
+#define PLAYER_AUDIO_OUT_H
+
+#include <stdint.h>
+
+/*
+ * 音频输出（T1.6 / C-32：ALSA 直出 或 宿主 writePcm，二选一，产品路径只留一条）。
+ *
+ * 实测依据（miniapp_yd_reverse/02_专题报告/REPORT_audio_output_paths_compare.md）：
+ *   - 设备的声音最终都由 libydhal_audio → libtinyalsa → /dev/snd/pcmC0D0p（S16_LE、阻塞写）输出；
+ *   - 视频侧是「进程内算好 PCM 再调 YDALAPI::YAudioModule::writePcm」（libyddal_business.so 里的 C++ 方法）；
+ *   - 下拉菜单走 SoundPlayer 守护进程（跨进程 shm）。
+ *
+ * 取舍：A 路（ALSA，这里用 dlopen("libasound.so.2") 调用，避免引入头文件依赖/额外静态库）
+ * 自包含、无跨 ABI 风险；B 路需要构造宿主的 C++ 对象实例（YAudioModule 有 pimpl + open/init），
+ * 风险高，故本实现只做**符号探测留证**，不作为产品路径。U-05 的最终判定见 docs/m0-probe-report.md。
+ */
+
+enum {
+    AO_BACKEND_NONE = 0,
+    AO_BACKEND_ALSA = 1,   /* ALSA 直出（受系统混音器音量影响） */
+    AO_BACKEND_HOST = 2    /* 宿主 YAudioModule::writePcm（仅探测，本实现不调用） */
+};
+
+/* 依次尝试两条后端，返回 AO_BACKEND_*；结果写日志。 */
+int ao_probe(void);
+
+/* 打开输出；固定 44100/立体声/S16（与设备 HAL 一致）。0 成功。 */
+int ao_open(int rate, int channels);
+
+/* 写入交错 S16 PCM；返回写入帧数，<0 为错误。 */
+int ao_write(const int16_t *pcm, int frames);
+
+/* 暂停 >3s 或切后台必须调用（§3.4）。 */
+void ao_close(void);
+
+/* 当前实际后端与上次错误码（诊断上报用）。 */
+int ao_backend(void);
+int ao_last_error(void);
+
+/* M0 自检音：1 kHz 方波，duration_ms 毫秒，44100/16bit/立体声。
+ * 返回 0 成功；<0 失败（-1 未打开 / -2 打开失败 / -3 写失败）。M4 前移除。 */
+int ao_selftest_tone(int duration_ms);
+
+#endif /* PLAYER_AUDIO_OUT_H */

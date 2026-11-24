@@ -28,6 +28,12 @@ fputc
 fputs
 mkdir
 vsnprintf
+# T1.6 音频（dlopen 动态绑定 libasound.so.2，C-17）
+access
+dlclose
+dlerror
+dlopen
+dlsym
 # T1.3 帧池 / 内存
 calloc
 free

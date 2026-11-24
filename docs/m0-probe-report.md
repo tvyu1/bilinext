@@ -86,16 +86,36 @@
    关闭后按新的 `$falcon.env` 尺寸重新 `init`，避免把被压缩的画面当成正常渲染。
 3. 该行为登记为 U 项（宿主窗口随系统浮层变化），实现细节留给 T3.5。
 
-## 7. 待补项
+## 7. T1.6 音频通路
+
+**定案：A 路（原生直出），后端 = tinyalsa**（`ao_probe() -> 1`）。
+
+| 证据 | 内容 |
+| --- | --- |
+| alsa-lib 失败 | `snd_pcm_open("default")` 打不开（设备音频栈不经 alsa-lib 插件层） |
+| tinyalsa 成功 | `[T1.6] tinyalsa 打开成功 layout=0 flags=0x0 44100Hz/2ch`（`pcm_get_rate/get_channels` 读回自证布局） |
+| 写入成功 | `[T1.6] pcm_writei 首次返回 4410（frames=4410）` |
+| 自检音 | `[T1.6] audioTone(800) -> 0 backend=1` / `[JS] audio tone rc=0` |
+| 句柄释放 | 播完后 `/proc/<miniapp pid>/fd` 中 pcm 计数 **0**；`lifecycle(HIDE/DESTROY)` 自动 `ao_close()` |
+
+依据（逆向资料库，未做设备全盘扫描）：`miniapp_yd_reverse/02_专题报告/REPORT_audio_output_paths_compare.md`
+—— 视频侧 `YAudioModule::writePcm` 进程内直写、下拉菜单走 SoundPlayer 守护进程，两者最终都汇合到
+`libydhal_audio → libtinyalsa → /dev/snd/pcmC0D0p`（S16_LE、阻塞 `pcm_writei`）。
+
+尚未闭环（需人工听测）：
+1. 自检音**是否可闻**，以及下拉系统音量条能否改变响度（若不能 → 按失败退路转 B 路）；
+2. Type-C 耳机插拔的路由切换与是否爆音。
+
+## 8. 待补项
 
 | 项 | 说明 | 阻塞 |
 | --- | --- | --- |
 | T1.5 三条路径 | 确认 / 取消 / 亮灭屏 下不闪退，`ime_result` 可拉回 | 需真人操作 |
-| T1.6 音频通路 | ALSA 直出 vs 宿主 `writePcm`，端到端延迟 | 需可听环境 |
+| T1.6 听测 | 自检音可闻 / 音量条生效 / 耳机路由 | 需真人听测 |
 | T1.7 稳定性/帧率基线 | 连续进出 5 次、静置 CPU、帧耗时 p95 | — |
 | Y09 Pro 分辨率 | 无真机；靠运行期动态探测覆盖 | 硬件 |
 
-## 8. 复核命令
+## 9. 复核命令
 
 ```bash
 # 一键构建 + 装机 + 抓屏（证据落 evidence/<UTC 毫秒>/）

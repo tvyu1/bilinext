@@ -97,6 +97,7 @@ export default {
         this._startPixelChannel()
         this._bindBackAndTouch()
         this._selfTestIme()
+        this._selfTestAudio()
       })
     })
   },
@@ -385,6 +386,29 @@ export default {
       } catch (e) {
         jlog('gate selftest err: ' + e)
       }
+    },
+
+    /* T1.6：音频后端探测 + 自检音（M0 专用）。
+     * 启动时先探一次后端（ALSA 直出 / 宿主 writePcm 仅探测 / 无），
+     * 再播 800 ms 1 kHz 方波——便于真机确认「能不能出声、音量条是否生效」
+     * （音量条与耳机路由需人工听测，属 T1.6 的人工判据）。M4 前移除。 */
+    _selfTestAudio() {
+      setTimeout(() => {
+        try {
+          if (!bili || typeof bili.audioProbe !== 'function') {
+            jlog('audio: 原生未提供 audioProbe')
+            return
+          }
+          const b = bili.audioProbe()
+          jlog('audio backend = ' + b + '（1=ALSA 2=HOST仅探测 0=无）')
+          if (b === 1 && typeof bili.audioTone === 'function') {
+            const rc = bili.audioTone(800)
+            jlog('audio tone rc=' + rc)
+          }
+        } catch (e) {
+          jlog('audio selftest err: ' + e)
+        }
+      }, 6000)
     },
 
     /* T1.5：系统输入法探针（M0 专用，M2 由 T3.5 搜索页接管）。

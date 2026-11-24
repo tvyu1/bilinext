@@ -169,6 +169,8 @@ open("app_icon.png", "wb").write(
 - **D-47 注入式落点自检**：启动时调一次 `bili.feedTouch(screenW/2, screenH/2, 2)`，配合 `tools/check_edges.py --cross` 打印画面十字中心，可得**可复现的落点误差测量**（实测日志 `(307,61)` vs 画面 `(307,61)`，误差 **0 像素**）。
 - **D-48 输入法接口形状以官方文档为准**：`posc-docs/docs/app/keyboard.md` 表明 `startTextEdit(config)` **返回 uuid**（不需要我们生成后塞进 config）、`textEditFinished` 回调是 **`(uuid, jsonData)` 两个参数**、占位字段叫 `placeholder`（计划写的 `hint` 仅作兼容别名）。`ui/src/utils/keyboard.js` 按文档实现，并保留计划要求的铁律：回调内不 `closeTextEdit`、只在 `editConfirmed===true` 采纳、`beforeDestroy` 调 `destroy()`。
 - **D-49 输入法弹出会压掉 1:1**：实测弹输入法后宿主把应用窗口从 `640×172` 压到约 `280×164`（非等比），校准帧十字从 `(320,86)` 变到 `(140,82)`、四边各坏 1 像素。**1:1 判据只在无系统浮层时成立**；M2/M3 需在输入法期间暂停像素通道、关闭后按新 `$falcon.env` 重新 `init`（登记为 T3.5 的前置约束）。
+- **D-50 音频只能走 tinyalsa，alsa-lib 的 `default` 打不开**：实测 `snd_pcm_open("default")` 失败——设备音频栈绕过 alsa-lib 的插件/配置层，直接 `pcm_open(card0,dev0,PCM_OUT)`（与 `libydhal_audio` 同路径）。`audio_out.c` 因此以 **tinyalsa 直出为首选后端**（dlopen `libtinyalsa.so.2`，无需头文件），并用 `pcm_get_rate/pcm_get_channels` **运行期自证 `pcm_config` 布局**（经典布局 layout=0 命中 44100/2ch）。
+- **D-51 `pcm_writei` 成功时返回已写帧数**：本机实测返回 `4410`（= 传入 frames），不是 0；按"<0 才算失败"判定。宿主 `YAudioModule::writePcm` 是 C++ 成员函数（需构造实例、跨 ABI 风险高），仅做符号探测留证，不作产品路径。
 
 ## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
 

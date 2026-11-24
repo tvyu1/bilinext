@@ -29,6 +29,7 @@
 #include "bridge/lifecycle.h"
 #include "bridge/probe.h"
 #include "bridge/touch_evdev.h"
+#include "player/audio_out.h"
 #include "common/json_lite.h"
 
 /* 宿主导出（libjsapi_proxy.so）；本 .so 不链接它，由宿主进程按 RTLD_GLOBAL 解析。 */
@@ -163,6 +164,8 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
     }
     if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
         touch_stop();                    /* 触摸线程必须随退后台退出（T1.4 判据 3） */
+        ao_close();                      /* 音频句柄必须立刻释放（§3.4 / C-32） */
+        bili_log("[T1.6] lifecycle(%d) 已关闭音频", (int)next);
     }
     if (next == LS_APP_SHOW && g_touch_wanted) {
         /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
@@ -333,6 +336,32 @@ static JSValue js_handle_back(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, 0);
 }
 
+/* ---------------------------------------------------------------- T1.6 音频 */
+
+/* bili.audioProbe() -> int  (0=NONE 1=ALSA 2=HOST仅探测) */
+static JSValue js_audio_probe(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int b;
+
+    (void)this_val; (void)argc; (void)argv;
+    b = ao_probe();
+    bili_log("[T1.6] audioProbe -> %d", b);
+    return JS_NewInt32(ctx, b);
+}
+
+/* bili.audioTone(ms) -> int：播 1 kHz 方波自检音（M0 用，M4 前移除） */
+static JSValue js_audio_tone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int ms = 1000;
+    int rc;
+
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &ms, argv[0]);
+    rc = ao_selftest_tone(ms);
+    bili_log("[T1.6] audioTone(%d) -> %d backend=%d", ms, rc, ao_backend());
+    return JS_NewInt32(ctx, rc);
+}
+
 /* ---------------------------------------------------------------- M0 诊断 */
 /* bili.debugLog(msg) -> int
  * 仅用于 M0 阶段把 JS 侧异常/状态写进 /userdisk/bilipen/debug.log（C-40 的统一落点），
@@ -362,6 +391,8 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("touchStart", 0, js_touch_start),
     JS_CFUNC_DEF("touchStop", 0, js_touch_stop),
     JS_CFUNC_DEF("touchStats", 0, js_touch_stats),
+    JS_CFUNC_DEF("audioProbe", 0, js_audio_probe),
+    JS_CFUNC_DEF("audioTone", 1, js_audio_tone),
     JS_CFUNC_DEF("debugLog", 1, js_debug_log),
 };
 #define BILI_FUNC_COUNT ((int)(sizeof bili_funcs / sizeof bili_funcs[0]))
