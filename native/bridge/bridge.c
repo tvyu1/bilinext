@@ -391,6 +391,17 @@ static JSValue js_audio_probe(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, b);
 }
 
+/* bili.systemVolume() -> int：读系统音量（vctl 共享内存，只读），不可用返回 -1 */
+static JSValue js_system_volume(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int v;
+
+    (void)this_val; (void)argc; (void)argv;
+    v = ao_system_volume();
+    bili_log("[T1.6][vol] systemVolume() -> %d", v);
+    return JS_NewInt32(ctx, v);
+}
+
 /* bili.audioToneAuto() -> int：是否允许自检音自动播放。
  * 只有在 /userdisk/bilipen/tone_on 存在时才为 1——避免每次启动都吵到用户（M0 诊断开关）。 */
 static JSValue js_audio_tone_auto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -499,6 +510,7 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("audioProbe", 0, js_audio_probe),
     JS_CFUNC_DEF("setVolumeGain", 1, js_set_volume_gain),
     JS_CFUNC_DEF("audioToneAuto", 0, js_audio_tone_auto),
+    JS_CFUNC_DEF("systemVolume", 0, js_system_volume),
     JS_CFUNC_DEF("benchFrames", 1, js_bench_frames),
     JS_CFUNC_DEF("audioTone", 1, js_audio_tone),
     JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),

@@ -44,6 +44,10 @@ pthread_mutex_destroy
 pthread_mutex_init
 pthread_mutex_lock
 pthread_mutex_unlock
+# T1.6 系统音量：只读附加 vctl 共享内存（volume.go 口径）
+shmget
+shmat
+__errno_location
 # T1.4 触摸（单调时钟计时，用于 A/B 优先级判定）
 clock_gettime
 poll

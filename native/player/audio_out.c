@@ -1,12 +1,15 @@
 #include "player/audio_out.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <unistd.h>
 
 /* ---------------- 日志（C-40 统一落点） ---------------- */
@@ -204,6 +207,144 @@ static int alsa_load(void)
     return 0;
 }
 
+/* ---------------- 宿主后端（B 路，用户定案 ①）：YAudioModule::writePcm ----------------
+ * 依据逆向语料库（miniapp_yd_reverse）里 softvideo 的真实用法：
+ *   ctor -> init -> setRate(44100) -> setChannels(2) -> open -> writePcm(data,bytes) -> quickClose/uninit/dtor
+ * 全部方法是**基本类型参数**（无 std::string），因此从 C 侧通过 dlsym 调用是可行的；
+ * 对象按 512 字节留白分配（writePcm 内部用 this+0xB8 的 pimpl，故实际对象 ≥188 字节）。
+ * 好处（相对 tinyalsa 直出）：走宿主 HAL，**继承系统音量与耳机路由**（C-32 的 B 路属性）。
+ */
+#define SYM_CTOR      "_ZN7YDALAPI12YAudioModuleC1Ev"
+#define SYM_DTOR      "_ZN7YDALAPI12YAudioModuleD1Ev"
+#define SYM_INIT      "_ZN7YDALAPI12YAudioModule4initEv"
+#define SYM_OPEN      "_ZN7YDALAPI12YAudioModule4openEv"
+#define SYM_SETRATE   "_ZN7YDALAPI12YAudioModule7setRateEi"
+#define SYM_SETCH     "_ZN7YDALAPI12YAudioModule11setChannelsEi"
+#define SYM_ISOPEN    "_ZN7YDALAPI12YAudioModule7is_openEv"
+#define SYM_WRITEPCM  "_ZN7YDALAPI12YAudioModule8writePcmEPKhj"
+#define SYM_QUICKCLOSE "_ZN7YDALAPI12YAudioModule10quickCloseEv"
+#define SYM_UNINIT    "_ZN7YDALAPI12YAudioModule6uninitEv"
+
+typedef void (*h_ctor_fn)(void *self);
+typedef void (*h_void_fn)(void *self);
+typedef int  (*h_int_fn)(void *self);
+typedef int  (*h_int_arg_fn)(void *self, int v);
+typedef int  (*h_write_fn)(void *self, const unsigned char *data, unsigned int bytes);
+
+static struct {
+    void *lib;
+    h_ctor_fn ctor;
+    h_void_fn dtor;
+    h_void_fn init;
+    h_void_fn open;
+    h_int_arg_fn set_rate;
+    h_int_arg_fn set_channels;
+    h_int_fn is_open;
+    h_write_fn write_pcm;
+    h_void_fn quick_close;
+    h_void_fn uninit;
+} g_host;
+
+static unsigned char g_host_obj[512] __attribute__((aligned(8)));
+static int g_host_ready;
+
+static void *host_sym(const char *name)
+{
+    void *h = dlopen(NULL, RTLD_NOW);
+    void *p = h ? dlsym(h, name) : NULL;
+    if (h) dlclose(h);
+    return p;
+}
+
+static int host_load(void)
+{
+    static const char *libs[] = { "libyddal_business.so", "libyddal_business.so.0", "/usr/lib/libyddal_business.so" };
+    unsigned i;
+
+    if (g_host.lib) return 0;
+
+    /* 优先从已加载的全局符号表取（宿主进程本身已加载该库） */
+    g_host.ctor = (h_ctor_fn)host_sym(SYM_CTOR);
+    if (g_host.ctor) {
+        g_host.lib = (void *)1;   /* 标记：符号来自 RTLD_DEFAULT */
+    } else {
+        for (i = 0; i < sizeof libs / sizeof libs[0]; i++) {
+            g_host.lib = dlopen(libs[i], RTLD_NOW);
+            if (g_host.lib) break;
+        }
+        if (!g_host.lib) {
+            ao_log("[T1.6][host] 找不到 libyddal_business（YAudioModule）");
+            return -1;
+        }
+        g_host.ctor = (h_ctor_fn)dlsym(g_host.lib, SYM_CTOR);
+    }
+    if (!g_host.ctor) {
+        ao_log("[T1.6][host] dlsym ctor 失败");
+        return -1;
+    }
+
+    g_host.dtor = (h_void_fn)(g_host.lib == (void *)1 ? host_sym(SYM_DTOR) : dlsym(g_host.lib, SYM_DTOR));
+    g_host.init = (h_void_fn)(g_host.lib == (void *)1 ? host_sym(SYM_INIT) : dlsym(g_host.lib, SYM_INIT));
+    g_host.open = (h_void_fn)(g_host.lib == (void *)1 ? host_sym(SYM_OPEN) : dlsym(g_host.lib, SYM_OPEN));
+    g_host.set_rate = (h_int_arg_fn)(g_host.lib == (void *)1 ? host_sym(SYM_SETRATE) : dlsym(g_host.lib, SYM_SETRATE));
+    g_host.set_channels = (h_int_arg_fn)(g_host.lib == (void *)1 ? host_sym(SYM_SETCH) : dlsym(g_host.lib, SYM_SETCH));
+    g_host.is_open = (h_int_fn)(g_host.lib == (void *)1 ? host_sym(SYM_ISOPEN) : dlsym(g_host.lib, SYM_ISOPEN));
+    g_host.write_pcm = (h_write_fn)(g_host.lib == (void *)1 ? host_sym(SYM_WRITEPCM) : dlsym(g_host.lib, SYM_WRITEPCM));
+    g_host.quick_close = (h_void_fn)(g_host.lib == (void *)1 ? host_sym(SYM_QUICKCLOSE) : dlsym(g_host.lib, SYM_QUICKCLOSE));
+    g_host.uninit = (h_void_fn)(g_host.lib == (void *)1 ? host_sym(SYM_UNINIT) : dlsym(g_host.lib, SYM_UNINIT));
+
+    if (!g_host.write_pcm) {
+        ao_log("[T1.6][host] dlsym writePcm 失败");
+        return -1;
+    }
+    ao_log("[T1.6][host] YAudioModule 符号就绪（ctor/init/open/setRate/setChannels/writePcm%s%s）",
+           g_host.quick_close ? "/quickClose" : "", g_host.uninit ? "/uninit" : "");
+    return 0;
+}
+
+static int host_open(int rate, int channels)
+{
+    if (g_host_ready) return 0;
+    if (host_load() != 0) return -1;
+
+    memset(g_host_obj, 0, sizeof g_host_obj);
+    g_host.ctor(g_host_obj);
+    if (g_host.init) g_host.init(g_host_obj);
+    if (g_host.set_rate) g_host.set_rate(g_host_obj, rate);
+    if (g_host.set_channels) g_host.set_channels(g_host_obj, channels);
+    if (g_host.open) g_host.open(g_host_obj);
+
+    {
+        int isopen = (g_host.is_open && g_host.is_open(g_host_obj)) ? 1 : 0;
+        ao_log("[T1.6][host] open 完成 %dHz/%dch is_open=%d", rate, channels, isopen);
+    }
+    g_host_ready = 1;
+    return 0;
+}
+
+static void host_close(void)
+{
+    if (!g_host_ready) return;
+    if (g_host.quick_close) g_host.quick_close(g_host_obj);
+    if (g_host.uninit) g_host.uninit(g_host_obj);
+    if (g_host.dtor) g_host.dtor(g_host_obj);
+    g_host_ready = 0;
+    ao_log("[T1.6][host] 已关闭 YAudioModule");
+}
+
+static int host_write(const int16_t *pcm, int frames)
+{
+    int rc;
+
+    if (!g_host_ready) return -1;
+    rc = g_host.write_pcm(g_host_obj, (const unsigned char *)pcm, (unsigned int)(frames * g_channels * (int)sizeof(int16_t)));
+    if (rc < 0) {
+        ao_log("[T1.6][host] writePcm 失败 rc=%d", rc);
+        return -2;
+    }
+    return frames;
+}
+
 /* ---------------- 宿主后端：仅探测 ----------------
  * 逆向结论：宿主的音频接口是 C++ 方法 YDALAPI::YAudioModule::writePcm
  * （定义在 libyddal_business.so，pimpl；调用需先构造实例，跨 C++ ABI 风险高）。
@@ -398,6 +539,71 @@ static void vol_refresh(void)
 static int16_t g_gain_buf[4410 * 2];
 
 
+/* ---------------- 系统音量：vctl 共享内存（只读） ----------------
+ * 依据参考实现 volume.go：系统音量存放在 SysV 共享内存 key=0x7663746c（'vctl'）里，
+ * 段长 24 字节，喇叭音量是 **偏移 +4 的 uint32（0..100）**。
+ * 这里只做**只读附加**（shmget 不带 IPC_CREAT、shmat 带 SHM_RDONLY），
+ * 绝不写系统状态（C-23 零侵入）；读到后作为软件增益施加到我们自己的 PCM 上。
+ */
+#define VCTL_SHM_KEY   0x7663746c
+#define VCTL_SHM_SIZE  24
+#define VCTL_VOL_OFF   4
+
+static void *g_vctl_ptr;
+static unsigned g_vctl_tries;
+static long long g_vctl_last_ms;
+static int g_vctl_cached = -1;
+
+static int vctl_attach(void)
+{
+    int id;
+    void *p;
+
+    if (g_vctl_ptr) return 0;
+    id = shmget((key_t)VCTL_SHM_KEY, VCTL_SHM_SIZE, 0);   /* 只取已存在的段 */
+    if (id < 0) {
+        if (g_vctl_tries < 3) ao_log("[T1.6][vol] shmget(0x%x) 失败（errno=%d），系统音量不可读", VCTL_SHM_KEY, errno);
+        g_vctl_tries++;
+        return -1;
+    }
+    p = shmat(id, NULL, SHM_RDONLY);
+    if (p == (void *)-1) {
+        g_vctl_tries++;
+        return -1;
+    }
+    g_vctl_ptr = p;
+    ao_log("[T1.6][vol] 已只读附加 vctl 共享内存（shmid=%d）", id);
+    return 0;
+}
+
+/* 读系统音量 0..100；不可用返回 -1。缓存 500ms，避免每帧都读。 */
+static int vctl_volume(void)
+{
+    struct timespec ts;
+    unsigned int v;
+    long long now;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    if (g_vctl_last_ms && now - g_vctl_last_ms < 500) return g_vctl_cached;
+    g_vctl_last_ms = now;
+
+    if (vctl_attach() != 0) {
+        g_vctl_cached = -1;
+        return -1;
+    }
+    memcpy(&v, (unsigned char *)g_vctl_ptr + VCTL_VOL_OFF, sizeof v);
+    if (v > 100) {
+        g_vctl_cached = -1;
+        return -1;
+    }
+    if ((int)v != g_vctl_cached) {
+        g_vctl_cached = (int)v;
+        ao_log("[T1.6][vol] 系统音量 = %u%%（vctl shm）", v);
+    }
+    return (int)v;
+}
+
 /* ---------------- 公开接口 ---------------- */
 
 int ao_probe(void)
@@ -406,7 +612,17 @@ int ao_probe(void)
 
     g_backend = AO_BACKEND_NONE;
 
-    /* A 路（首选）：tinyalsa 直出，与设备 HAL 同路径 */
+    /* 先读一次系统音量（vctl 共享内存），作为"能否联动的证据"落日志 */
+    (void)vctl_volume();
+
+    /* B 路（首选，用户定案 ①）：宿主 YAudioModule::writePcm —— 走 HAL，继承系统音量与耳机路由 */
+    if (host_load() == 0) {
+        g_backend = AO_BACKEND_HOST;
+        ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule::writePcm)");
+        return g_backend;
+    }
+
+    /* A 路（回落）：tinyalsa 直出，与设备 HAL 同路径 */
     if (access("/dev/snd/pcmC0D0p", R_OK | W_OK) == 0 && ta_load() == 0) {
         if (ta_try_open(2, 44100) == 0) {
             g_ta.close(g_ta_pcm);
@@ -446,6 +662,13 @@ int ao_open(int rate, int channels)
     if (channels <= 0) channels = 2;
     if (g_backend == AO_BACKEND_NONE && ao_probe() == AO_BACKEND_NONE) return -1;
 
+    if (g_backend == AO_BACKEND_HOST) {
+        if (host_open(rate, channels) != 0) return -2;
+        g_rate = rate;
+        g_channels = channels;
+        return 0;
+    }
+
     if (g_backend == AO_BACKEND_ALSA) {
         if (g_ta_pcm || g_alsa_pcm) return 0;
         if (ta_load() == 0 && ta_try_open((unsigned)channels, (unsigned)rate) == 0) {
@@ -476,13 +699,41 @@ int ao_write(const int16_t *pcm, int frames)
 {
     if (!pcm || frames <= 0) return -1;
 
+    if (g_backend == AO_BACKEND_HOST && g_host_ready) {
+        int sv = vctl_volume();
+        if (sv >= 0 && sv < 100 && frames <= 4410) {
+            int i, n = frames * g_channels;
+            int gn = sv * 256 / 100;
+            for (i = 0; i < n; i++) {
+                long v = (long)pcm[i] * gn / 256;
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                g_gain_buf[i] = (int16_t)v;
+            }
+            return host_write(g_gain_buf, frames);
+        }
+        return host_write(pcm, frames);
+    }
+
     if (g_ta_pcm) {
         int rc;
         const int16_t *out = pcm;
 
-        /* 软件增益跟随系统音量控件（若其值变化） */
-        vol_bind();
-        vol_refresh();
+        /* 软件增益：优先跟随 vctl 共享内存里的系统音量（volume.go 口径），
+         * 读不到才回落到混音器控件（DAC LINEOUT Volume）。 */
+        {
+            int sv = vctl_volume();
+            if (sv >= 0) {
+                int gn = sv * 256 / 100;
+                if (gn != g_gain_num) {
+                    g_gain_num = gn;
+                    g_gain_den = 256;
+                }
+            } else {
+                vol_bind();
+                vol_refresh();
+            }
+        }
         if (g_gain_num != g_gain_den && frames <= 4410) {
             int i, n = frames * g_channels;
             for (i = 0; i < n; i++) {
@@ -520,6 +771,7 @@ int ao_write(const int16_t *pcm, int frames)
 
 void ao_close(void)
 {
+    if (g_host_ready) host_close();
     if (g_ta_pcm) {
         g_ta.close(g_ta_pcm);
         g_ta_pcm = NULL;
@@ -545,6 +797,11 @@ void ao_set_volume_percent(int percent)
 int ao_backend(void)
 {
     return g_backend;
+}
+
+int ao_system_volume(void)
+{
+    return vctl_volume();
 }
 
 int ao_last_error(void)

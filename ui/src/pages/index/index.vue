@@ -481,7 +481,7 @@ export default {
           if (typeof bili.audioProbeDevices === 'function') bili.audioProbeDevices()
           const b = bili.audioProbe()
           jlog('audio backend = ' + b + '（1=ALSA 2=HOST仅探测 0=无）')
-          if (b === 1 && typeof bili.audioToneAsync === 'function') {
+          if ((b === 1 || b === 2) && typeof bili.audioToneAsync === 'function') {
             /* 音量归因诊断：先 dump 一次，再异步播 8 秒，播放期间每 2 秒 dump 一次，
              * 用户在这段时间里调下拉音量条，日志里哪个控件的值变了就是"系统音量"的真实落点。 */
             try {

@@ -1,0 +1,5 @@
+[T1.4] touch_stop，B 路径事件累计=53
+[T1.6] lifecycle(2) 已关闭音频
+[T1.3] lifecycle destroy 已回收帧池
+[T1.3] lifecycle(0) 非法迁移，当前 2
+[T1.6] lifecycle(2) 已关闭音频

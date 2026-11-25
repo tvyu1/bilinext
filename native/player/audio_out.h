@@ -41,6 +41,9 @@ int ao_backend(void);
 void ao_set_volume_percent(int percent);
 int ao_last_error(void);
 
+/* 读系统音量（0..100，来自 vctl 共享内存）；不可用返回 -1。 */
+int ao_system_volume(void);
+
 /* M0 自检音：1 kHz 方波，duration_ms 毫秒，44100/16bit/立体声。
  * 返回 0 成功；<0 失败（-1 未打开 / -2 打开失败 / -3 写失败）。M4 前移除。 */
 int ao_selftest_tone(int duration_ms);
