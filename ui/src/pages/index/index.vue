@@ -98,6 +98,7 @@ export default {
         this._bindBackAndTouch()
         this._selfTestIme()
         this._selfTestAudio()
+        this._selfTestFrameBench()
       })
     })
   },
@@ -388,6 +389,77 @@ export default {
       }
     },
 
+    /* T1.6：系统音量读取探测（M0 专用）。
+     * 宿主有 volumeness JSAPI（JSVolumenessProxy::getVolume），但模块名/构造方式需实测确认；
+     * 这里把可达的形态逐个试一遍并打日志，成功则把音量下推给原生软件增益。 */
+    _probeVolumeModule() {
+      const VOL_MOD = 'volume'
+      try {
+        let mod = null
+        try {
+          if (typeof require === 'function') mod = require(VOL_MOD)
+        } catch (e) {
+          jlog('volume require err: ' + e)
+        }
+        if (!mod) {
+          jlog('volume module: 不可达（require 返回空）')
+          return null
+        }
+        const keys = Object.keys(mod || {})
+        jlog('volume module keys: [' + keys.join(',') + ']')
+        return mod
+      } catch (e) {
+        jlog('volume probe err: ' + e)
+        return null
+      }
+    },
+
+    /* 读取一次系统音量（0..100），成功返回数字，失败返回 null。 */
+    _readSystemVolume(mod) {
+      try {
+        if (!mod) return null
+        const instances = []
+        if (typeof mod === 'function') {
+          try {
+            instances.push(new mod())
+          } catch (e) {}
+        }
+        if (mod.Volume && typeof mod.Volume === 'function') {
+          try {
+            instances.push(new mod.Volume())
+          } catch (e) {}
+        }
+        instances.push(mod)
+        for (let i = 0; i < instances.length; i++) {
+          const inst = instances[i]
+          if (inst && typeof inst.getVolume === 'function') {
+            const r = inst.getVolume()
+            let v = r
+            if (r && typeof r === 'object') v = r.volume != null ? r.volume : r.value
+            if (typeof v === 'number' && v >= 0 && v <= 100) return v
+          }
+        }
+      } catch (e) {
+        jlog('readSystemVolume err: ' + e)
+      }
+      return null
+    },
+
+    /* T1.7：帧率基线采样（M0 专用）。
+     * 调 bili.benchFrames(N) 连续渲染 N 帧，原生逐帧打 FRAME_MS，
+     * 之后用 tools/frame_stat.c 算 p50/p95/p99（要求样本 >= 300）。 */
+    _selfTestFrameBench() {
+      setTimeout(() => {
+        try {
+          if (!bili || typeof bili.benchFrames !== 'function') return
+          const n = bili.benchFrames(400)
+          jlog('benchFrames = ' + n)
+        } catch (e) {
+          jlog('benchFrames err: ' + e)
+        }
+      }, 10000)
+    },
+
     /* T1.6：音频后端探测 + 自检音（M0 专用）。
      * 启动时先探一次后端（ALSA 直出 / 宿主 writePcm 仅探测 / 无），
      * 再播 800 ms 1 kHz 方波——便于真机确认「能不能出声、音量条是否生效」
@@ -399,6 +471,13 @@ export default {
             jlog('audio: 原生未提供 audioProbe')
             return
           }
+          /* 默认不自动播音（避免每次启动都响）：只有设备上存在 /userdisk/bilipen/tone_on 才播 */
+          const auto = typeof bili.audioToneAuto === 'function' ? bili.audioToneAuto() : 0
+          if (!auto) {
+            jlog('audio: 自动自检音未开启（tone_on 不存在），仅探测后端')
+            if (typeof bili.audioProbe === 'function') bili.audioProbe()
+            return
+          }
           if (typeof bili.audioProbeDevices === 'function') bili.audioProbeDevices()
           const b = bili.audioProbe()
           jlog('audio backend = ' + b + '（1=ALSA 2=HOST仅探测 0=无）')
@@ -408,9 +487,20 @@ export default {
             try {
               if (typeof bili.audioVolumeDump === 'function') bili.audioVolumeDump('pre')
             } catch (e) {}
-            const rc = bili.audioToneAsync(20000)
+            const volMod = this._probeVolumeModule()
+            const pushVol = () => {
+              const v = this._readSystemVolume(volMod)
+              if (v != null && typeof bili.setVolumeGain === 'function') {
+                bili.setVolumeGain(v)
+                jlog('system volume = ' + v + '% -> 下推原生增益')
+              }
+            }
+            pushVol()
+            const volTimer = setInterval(pushVol, 2000)
+            setTimeout(() => clearInterval(volTimer), 16000)
+            const rc = bili.audioToneAsync(12000)
             jlog('audio toneAsync rc=' + rc)
-            const marks = ['t2','t4','t6','t8','t10','t12','t14','t16','t18','t20']
+            const marks = ['t2','t4','t6','t8','t10','t12']
             marks.forEach((tag, i) => {
               setTimeout(() => {
                 try {

@@ -28,6 +28,8 @@ fputc
 fputs
 mkdir
 vsnprintf
+# T1.7 帧率打点：clock_gettime 的 printf 路径会牵引 libc 的 raise（不是信号处理器注册，C-23 只禁 signal/sigaction）
+raise
 # T1.6 音频（dlopen 动态绑定 libasound.so.2，C-17）
 access
 dlclose

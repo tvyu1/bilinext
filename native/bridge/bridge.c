@@ -336,6 +336,48 @@ static JSValue js_handle_back(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, 0);
 }
 
+/* ---------------------------------------------------------------- T1.7 帧率基线 */
+
+static unsigned long long now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000ull + (unsigned long long)(ts.tv_nsec / 1000L);
+}
+
+/* bili.benchFrames(n) -> int：连续渲染 n 帧并逐帧打 FRAME_MS（M0 基线采样，M4 前移除）。
+ * 每帧内容不同（移动标记），因此必然提交新帧；统计的是"画一帧 + 提交"的节拍。 */
+static JSValue js_bench_frames(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int n = 300, i;
+    unsigned long long last;
+
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &n, argv[0]);
+    if (n <= 0) n = 300;
+    if (n > 5000) n = 5000;
+    if (!g_fp || g_W <= 0) return JS_NewInt32(ctx, -3);
+
+    last = now_us();
+    for (i = 0; i < n; i++) {
+        unsigned char *b = fp_begin_write(g_fp);
+        unsigned long long now;
+        unsigned long long dt_ms;
+
+        if (!b) break;
+        calib_frame_draw(b, g_W, g_H);
+        calib_frame_mark(b, g_W, g_H, (i * 7) % g_W, (i * 3) % g_H, 1);
+        fp_commit(g_fp);
+
+        now = now_us();
+        dt_ms = (now - last) / 1000ull;
+        last = now;
+        bili_log("[T1.7] FRAME_MS %llu", dt_ms);
+    }
+    bili_log("[T1.7] benchFrames 完成 n=%d", i);
+    return JS_NewInt32(ctx, i);
+}
+
 /* ---------------------------------------------------------------- T1.6 音频 */
 
 /* bili.audioProbe() -> int  (0=NONE 1=ALSA 2=HOST仅探测) */
@@ -347,6 +389,32 @@ static JSValue js_audio_probe(JSContext *ctx, JSValueConst this_val, int argc, J
     b = ao_probe();
     bili_log("[T1.6] audioProbe -> %d", b);
     return JS_NewInt32(ctx, b);
+}
+
+/* bili.audioToneAuto() -> int：是否允许自检音自动播放。
+ * 只有在 /userdisk/bilipen/tone_on 存在时才为 1——避免每次启动都吵到用户（M0 诊断开关）。 */
+static JSValue js_audio_tone_auto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    FILE *f;
+
+    (void)this_val; (void)argc; (void)argv;
+    f = fopen("/userdisk/bilipen/tone_on", "rb");
+    if (f) {
+        fclose(f);
+        return JS_NewInt32(ctx, 1);
+    }
+    return JS_NewInt32(ctx, 0);
+}
+
+/* bili.setVolumeGain(percent) -> int：把 JS 读到的系统音量下推为软件增益 */
+static JSValue js_set_volume_gain(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int pct = 100;
+
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &pct, argv[0]);
+    ao_set_volume_percent(pct);
+    return JS_NewInt32(ctx, 0);
 }
 
 /* bili.audioProbeDevices() -> int：逐个尝试 PCM 设备名（M0 诊断） */
@@ -429,6 +497,9 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("touchStop", 0, js_touch_stop),
     JS_CFUNC_DEF("touchStats", 0, js_touch_stats),
     JS_CFUNC_DEF("audioProbe", 0, js_audio_probe),
+    JS_CFUNC_DEF("setVolumeGain", 1, js_set_volume_gain),
+    JS_CFUNC_DEF("audioToneAuto", 0, js_audio_tone_auto),
+    JS_CFUNC_DEF("benchFrames", 1, js_bench_frames),
     JS_CFUNC_DEF("audioTone", 1, js_audio_tone),
     JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),
     JS_CFUNC_DEF("audioVolumeDump", 1, js_audio_volume_dump),

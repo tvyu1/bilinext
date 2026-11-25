@@ -117,20 +117,63 @@
 **已做的缓解**：`audio_out.c` 加软件增益，跟随混音器控件 `DAC LINEOUT Volume`（0..30）：
 `[T1.6][vol] 绑定控件 DAC LINEOUT Volume range 0..30` / `音量 v=26 -> gain=221/256`。
 
-**未闭环**（U-05 后续）：
-1. 系统音量完全联动需走宿主/HAL 路径（`YAudioModule::writePcm` 或 `libydhal_audio` 的 vtable），属 C++/不透明 ABI；
-2. Type-C 耳机插拔路由（`DAC HPMIX Volume` 与 codec 的 Playback Path）尚未实测。
+**已做的取证（比计划更细）**：
 
-## 8. 待补项
+| 实验 | 结果 |
+| --- | --- |
+| 逐设备名 `snd_pcm_open` | `default/speaker/spk_softvol/plughw:1,0/hw:1,0` 全部 `rc=-2`；仅 `hw:0,0`/`plughw:0,0` 可开 → **card 1 不存在**，`/etc/asound.conf` 的 softvol 链路对本机无效 |
+| 枚举混音器 volume 控件 | 共 12 个，播放侧只有 `DAC LINEOUT Volume`(0..30) 与 `DAC HPMIX Volume`(0..2)；**无 `Master Playback Volume`/`SoftVolume`** |
+| 播放期间按音量键 + 每 2 秒采样 `DAC LINEOUT Volume` | 值恒为 **26**，不随系统音量变化 → **系统音量不在混音器上** |
+| 查找可读音量的 JSAPI | POSC 文档只有 `mpp` 的 `setvol`（设置），无 getter；宿主 `JSVolumenessProxy` 存在但未作为 JS 模块暴露（`require('volume')` 返回空） |
+
+**结论（U-05 现状）**：A 路（tinyalsa 直出）**可出声、可控制、无残留句柄**，但**无法继承系统音量**——
+系统音量由 HAL 在软件层施加（`yd_pcm_softvol_volume_set`），直写 PCM 必然绕过。
+
+**可选后续路径**（待定，见 §9 待补项）：
+1. 宿主 `YAudioModule::writePcm`（C++ 成员函数，需构造实例，ABI 风险高）；
+2. 厂商播放器 JSAPI（`mpp` 的 `audio` 模块，按文件播放，天然继承音量/路由，但需要把音频落盘）；
+3. 保持 A 路 + 应用内音量（软件增益已就绪，`bili.setVolumeGain(percent)` 可对接将来的 UI 音量条）。
+
+**当前缓解**：软件增益跟随 `DAC LINEOUT Volume`，并支持 JS 下推（`bili.setVolumeGain`）；
+自检音默认关闭（设备上存在 `/userdisk/bilipen/tone_on` 才播），避免每次启动吵闹。
+
+## 8. T1.7 稳定性、帧率与延迟基线
+
+### 8.1 固定基线表（后续机型只追加行）
+
+| 机型 | 逻辑分辨率 | probe.source | 裸触摸 | evdev 量程 | 音频后端 | 端到端延迟 p50/p95 | 帧耗时 p50/p95/p99 | 进出 5 次 VmRSS 增量 | 线程数回归 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Y09 `7FC2800009702019` | 640×172 | 0（cfg.json） | **不可用** | 640×172（恒等映射） | tinyalsa 直出（`ao_probe`=1） | 未测得（见 §8.3） | 0 / 0 / 1 ms（max 3，n=400） | +720 KB（极差，<8 MB 判据） | 退出轮 36~38 对基线 37，差 ≤1 |
+
+### 8.2 帧耗时（`bili.benchFrames(400)`，原生逐帧 `FRAME_MS`）
+
+```
+n=400 p50=0 p95=0 p99=1 max=3 min=0
+```
+
+- 工具：`tools/frame_stat.c`（宿主编译；**要求 ≥300 样本排序取分位**，不用"遇大值即更新"的伪 p95）。
+- 口径说明：该值是"画一帧校准图案 + 提交"的**节拍**（整数毫秒分辨率），
+  不含解码/缩放/弹幕——M1 的 22 ms 预算要用 T2.x 的端到端统计（届时改微秒分辨率，
+  现在的整数毫秒只能证明渲染提交远低于预算）。
+- 采集：`adb shell 'grep FRAME_MS /userdisk/bilipen/debug.log' | awk '{print $3}' > frames.txt`。
+
+### 8.3 尚未测得的项
+
+| 项 | 原因 | 后续 |
+| --- | --- | --- |
+| 音频端到端延迟（p50/p95） | 需声学回环或人工听测对齐，本机无采集通道 | T1.6 遗留；dev 侧已按 100 ms 缓冲（`set_params` latency 参数）运行，M1 用真实播放统计 |
+| 双机型对比 | 无 Y09 Pro（D-31） | Pro 到手后同脚本复测 |
+
+## 9. 待补项
 
 | 项 | 说明 | 阻塞 |
 | --- | --- | --- |
 | T1.5 三条路径 | 确认 / 取消 / 亮灭屏 下不闪退，`ime_result` 可拉回 | 需真人操作 |
-| T1.6 听测 | 自检音可闻 / 音量条生效 / 耳机路由 | 需真人听测 |
-| T1.7 稳定性/帧率基线 | 连续进出 5 次、静置 CPU、帧耗时 p95 | — |
+| T1.6 剩余 | 耳机路由（插拔）实测；系统音量联动需在三条后续路径中定案 | 需真人听测 + 架构决策 |
+
 | Y09 Pro 分辨率 | 无真机；靠运行期动态探测覆盖 | 硬件 |
 
-## 9. 复核命令
+## 10. 复核命令
 
 ```bash
 # 一键构建 + 装机 + 抓屏（证据落 evidence/<UTC 毫秒>/）

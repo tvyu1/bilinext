@@ -36,6 +36,9 @@ void ao_close(void);
 
 /* 当前实际后端与上次错误码（诊断上报用）。 */
 int ao_backend(void);
+
+/* 软件增益（0..100%），供 JS 侧把系统音量下推给原生（T1.6）。 */
+void ao_set_volume_percent(int percent);
 int ao_last_error(void);
 
 /* M0 自检音：1 kHz 方波，duration_ms 毫秒，44100/16bit/立体声。

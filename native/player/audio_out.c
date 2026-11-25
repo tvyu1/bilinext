@@ -532,6 +532,16 @@ void ao_close(void)
     }
 }
 
+/* 直接设置软件增益（percent 0..100）。供 JS 侧读取系统音量后下推（T1.6 / C-32）。 */
+void ao_set_volume_percent(int percent)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    g_gain_num = percent * 256 / 100;
+    g_gain_den = 256;
+    ao_log("[T1.6][vol] JS 下推音量 %d%% -> gain=%d/256", percent, g_gain_num);
+}
+
 int ao_backend(void)
 {
     return g_backend;
@@ -551,7 +561,7 @@ int ao_selftest_tone(int duration_ms)
     if (ao_open(44100, 2) != 0) return -1;
 
     for (i = 0; i < 4410; i++) {
-        int16_t v = ((i % 44) < 22) ? (int16_t)12000 : (int16_t)-12000;
+        int16_t v = ((i % 44) < 22) ? (int16_t)3000 : (int16_t)-3000;  /* 约 -12 dB，避免自检音过响 */
         buf[i * 2 + 0] = v;
         buf[i * 2 + 1] = v;
     }

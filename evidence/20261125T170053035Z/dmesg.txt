@@ -1,0 +1,50 @@
+[   14.877738] android_work: sent uevent USB_STATE=CONNECTED
+[   15.092466] android_work: sent uevent USB_STATE=CONFIGURED
+[   19.180515] [SKWIFI DBG] skw_work_process: SKW_WORK_SETUP_TXBA, iface: 0, peer: 4, tid: 6
+[   19.182053] [SKWIFI DBG] skw_event_ba_action: ADD_TX_BA, peer: 4, tid: 6, status: 0, win start: 0, win size: 64
+[   32.167863] ldo6: disabling
+[   37.401709] android_work: sent uevent USB_STATE=DISCONNECTED
+[   37.405818] mtp_release
+[   38.903767] read descriptors
+[   38.903852] read strings
+[   39.629210] dwc3 ffb00000.usb: device reset
+[   39.652966] mtp_open
+[   39.731565] android_work: sent uevent USB_STATE=CONNECTED
+[   39.753043] android_work: sent uevent USB_STATE=CONFIGURED
+[   43.903769] rk816-bat: CTRL REG = 0xa5
+[   43.903879] rk816-bat: temperature = 21'C[21~45'C], chrg current = 1000 stop_charge = 0 restart_charge_temp = 50
+[   50.748210] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[   50.748239] [AXS]axs_esd_check_suspend: Enter
+[   50.748252] [AXS]axs_esd_check_suspend: Exit(169)
+[   50.748265] [AXS]axs_release_all_finger:release all app point
+[   50.748660] [AXS]axs_ts_suspend:axs_ts_suspend end
+[   66.214836] adbd (2272): /proc/2272/oom_adj is deprecated, please use /proc/2272/oom_score_adj instead.
+[   75.903873] rk816-bat: changed: dsoc=76, rsoc=78, v=3975, ov=3894 c=420, cap=689, f=887, st=cc cv, hotdie=0
+[   75.903901] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  110.497897] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[  110.497926] [AXS]axs_ts_suspend:Already in suspend state
+[  134.606905] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[  134.771887] [AXS]axs_ts_resume:axs_ts_resume begin
+[  134.771919] [AXS]axs_release_all_finger:release all app point
+[  134.771935] [AXS]axs_esd_check_resume: Enter
+[  134.771947] [AXS]axs_esd_check_resume: Exit(180)
+[  134.771962] [AXS]axs_ts_resume:axs_ts_resume end
+[  136.808127] [AXS]esd_check_func:axs_esd_firmware_enable success
+[  137.770526] rk816-bat: changed: dsoc=77, rsoc=78, v=3967, ov=3894 c=310, cap=696, f=887, st=cc cv, hotdie=0
+[  137.770554] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  193.237162] rk816-bat: changed: dsoc=78, rsoc=79, v=3988, ov=3894 c=399, cap=702, f=887, st=cc cv, hotdie=0
+[  193.237192] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  194.869862] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[  194.869896] [AXS]axs_esd_check_suspend: Enter
+[  194.869906] [AXS]axs_esd_check_suspend: Exit(169)
+[  194.869920] [AXS]axs_release_all_finger:release all app point
+[  194.870312] [AXS]axs_ts_suspend:axs_ts_suspend end
+[  252.970517] rk816-bat: changed: dsoc=79, rsoc=80, v=3999, ov=3894 c=418, cap=709, f=887, st=cc cv, hotdie=0
+[  252.970547] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  277.820780] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[  277.985765] [AXS]axs_ts_resume:axs_ts_resume begin
+[  277.985799] [AXS]axs_release_all_finger:release all app point
+[  277.985814] [AXS]axs_esd_check_resume: Enter
+[  277.985827] [AXS]axs_esd_check_resume: Exit(180)
+[  277.985843] [AXS]axs_ts_resume:axs_ts_resume end
+[  280.008111] [AXS]esd_check_func:axs_esd_firmware_enable success

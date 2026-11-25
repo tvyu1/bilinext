@@ -1,0 +1,50 @@
+[  252.970547] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  277.820780] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[  277.985765] [AXS]axs_ts_resume:axs_ts_resume begin
+[  277.985799] [AXS]axs_release_all_finger:release all app point
+[  277.985814] [AXS]axs_esd_check_resume: Enter
+[  277.985827] [AXS]axs_esd_check_resume: Exit(180)
+[  277.985843] [AXS]axs_ts_resume:axs_ts_resume end
+[  280.008111] [AXS]esd_check_func:axs_esd_firmware_enable success
+[  291.622465] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[  338.303825] rk816-bat: changed: dsoc=80, rsoc=81, v=3975, ov=3894 c=292, cap=716, f=887, st=cc cv, hotdie=0
+[  338.303855] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  344.478997] [AXS]axs_ts_resume:axs_ts_resume begin
+[  344.479027] [AXS]axs_ts_resume:Already in awake state
+[  367.310831] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[  367.310863] [AXS]axs_esd_check_suspend: Enter
+[  367.310876] [AXS]axs_esd_check_suspend: Exit(169)
+[  367.310890] [AXS]axs_release_all_finger:release all app point
+[  367.311967] [AXS]axs_ts_suspend:axs_ts_suspend end
+[  395.903808] rk816-bat: changed: dsoc=81, rsoc=81, v=4006, ov=3894 c=420, cap=722, f=887, st=cc cv, hotdie=0
+[  395.903838] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  423.445584] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[  423.445615] [AXS]axs_ts_suspend:Already in suspend state
+[  455.637134] rk816-bat: changed: dsoc=82, rsoc=82, v=4016, ov=3894 c=419, cap=729, f=887, st=cc cv, hotdie=0
+[  455.637162] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  482.574414] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[  482.739364] [AXS]axs_ts_resume:axs_ts_resume begin
+[  482.739395] [AXS]axs_release_all_finger:release all app point
+[  482.739410] [AXS]axs_esd_check_resume: Enter
+[  482.739425] [AXS]axs_esd_check_resume: Exit(180)
+[  482.739440] [AXS]axs_ts_resume:axs_ts_resume end
+[  484.754731] [AXS]esd_check_func:axs_esd_firmware_enable success
+[  491.275696] rk816-bat: caltimer: ioffset=0x916, coffset=0x92e
+[  491.905795] rk816-bat: changed: dsoc=83, rsoc=83, v=4004, ov=3894 c=383, cap=733, f=887, st=cc cv, hotdie=0
+[  491.905824] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  524.919094] [AXS]axs_ts_resume:axs_ts_resume begin
+[  524.919125] [AXS]axs_ts_resume:Already in awake state
+[  529.403836] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[  559.380303] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[  566.934568] [AXS]axs_ts_resume:axs_ts_resume begin
+[  566.934599] [AXS]axs_ts_resume:Already in awake state
+[  582.626932] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[  585.771966] rk816-bat: changed: dsoc=84, rsoc=84, v=3998, ov=3894 c=234, cap=742, f=887, st=cc cv, hotdie=0
+[  585.771996] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  621.883427] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[  650.552235] [AXS]axs_ts_resume:axs_ts_resume begin
+[  650.552265] [AXS]axs_ts_resume:Already in awake state
+[  664.704991] rk816-bat: changed: dsoc=85, rsoc=85, v=4022, ov=3894 c=341, cap=750, f=887, st=cc cv, hotdie=0
+[  664.705019] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[  701.807679] [AXS]axs_ts_resume:axs_ts_resume begin
+[  701.807712] [AXS]axs_ts_resume:Already in awake state
