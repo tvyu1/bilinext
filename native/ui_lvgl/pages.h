@@ -14,6 +14,7 @@ enum {
     PAGE_PLAYER,
     PAGE_CINEMA,
     PAGE_SEARCH,
+    PAGE_PODCAST,
     PAGE_COUNT
 };
 

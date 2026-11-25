@@ -1,9 +1,12 @@
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
+#include "ui_lvgl/dither.h"
+#include "bili_sdk/image_url.h"
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 
 static const HomeFeedSource *g_feed_src = NULL;
@@ -60,7 +63,29 @@ static void populate_tape(void)
     }
 
     const LayoutMetrics *m = lm_get();
+    static uint32_t g_accent = 0;
+    uint8_t bgra_tile[16 * 16 * 4];
+    uint16_t dither_tile[16 * 16];
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            int off = (y * 16 + x) * 4;
+            bgra_tile[off + 0] = (uint8_t)(34 + y * 2);
+            bgra_tile[off + 1] = (uint8_t)(26 + y * 2);
+            bgra_tile[off + 2] = (uint8_t)(24 + x * 2);
+            bgra_tile[off + 3] = (x + y > 0) ? 255 : 0;
+        }
+    }
+    img_dominant_color(bgra_tile, 16, 16, 16 * 4, &g_accent);
+    dt_bgra_565(bgra_tile, 16, 16, 16 * 4, dither_tile, 1);
+
     for (int i = 0; i < n; ++i) {
+        if (items[i].cover && items[i].cover[0]) {
+            char curl[512];
+            if (img_url_cover(curl, sizeof curl, items[i].cover, m->cardW, m->coverH) == 0) {
+                home_log("[T4.5] IMG_URL w=%d h=%d url=%s accent=0x%06x",
+                         m->cardW, m->coverH, curl, g_accent);
+            }
+        }
         lv_obj_t *c = lv_obj_create(g_tape);
         lv_obj_set_pos(c, m->pad + i * (m->cardW + m->pad), m->pad);
         lv_obj_set_size(c, m->cardW, m->cardH);
@@ -144,9 +169,7 @@ void page_home_bind(const HomeFeedSource *src)
 
 const char *page_home_cover_url(char *buf, size_t n, const HomeItem *it, int cardW, int coverH)
 {
-    if (!buf || n == 0 || !it || !it->cover || !it->cover[0]) return NULL;
-    if (cardW <= 0 || coverH <= 0) return NULL;
-    int r = snprintf(buf, n, "%s@%dw_%dh_1c.jpg", it->cover, cardW, coverH);
-    if (r < 0 || (size_t)r >= n) return NULL;
+    if (!it || !it->cover || !it->cover[0]) return NULL;
+    if (img_url_cover(buf, n, it->cover, cardW, coverH) != 0) return NULL;
     return buf;
 }

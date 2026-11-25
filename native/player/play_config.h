@@ -14,6 +14,8 @@ typedef struct {
     char    video_url[PC_URL_MAX], video_backup[PC_URL_MAX];
     char    audio_url[PC_URL_MAX], audio_backup[PC_URL_MAX];
     int64_t video_size, audio_size;     /* 供 Range 预读与 seek */
+    int     muxed;                      /* 1 = 单路复用流（FLV/TS，T4.1 用） */
+    int     src_kind;                   /* 0 = HTTP(range)，1 = 本地文件（T4.2 用） */
 } PlayConfig;
 
 /* 纯函数：playurl JSON + 期望清晰度 -> PlayConfig。

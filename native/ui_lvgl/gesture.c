@@ -1,6 +1,7 @@
 #include "ui_lvgl/gesture.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
+#include "ui_lvgl/sprite_preview.h"
 #include "common/clamp.h"
 
 #include <math.h>
@@ -113,6 +114,22 @@ static int gs_right(const LayoutMetrics *m, int phase, int dx, int dy, int64_t t
         out->action = GS_SEEK;
         out->delta_ms = (int)(((int64_t)dx * total_ms) / (int64_t)w);
         gs_log("[T3.6] GS_SEEK delta=%d", out->delta_ms);
+#ifndef HOST_TEST
+        static int s_seek_drag = 0;
+        if (phase == 1) {
+            if (!s_seek_drag) {
+                sp_begin();
+                s_seek_drag = 1;
+            }
+            int64_t t = (total_ms / 2) + (int64_t)out->delta_ms;
+            if (t < 0) t = 0;
+            if (t > total_ms) t = total_ms;
+            sp_update(t, total_ms);
+        } else if (phase == 2 && s_seek_drag) {
+            sp_end();
+            s_seek_drag = 0;
+        }
+#endif
         return 0;
     }
 

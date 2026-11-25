@@ -12,5 +12,7 @@ void avio_http_abort(void *opaque);
 int  avio_http_open_format(void **fmt_out, const char *url, const char *backup, int64_t size,
                            void **avio_out, void **op_out);
 void avio_http_close_format(void **fmt_out, void **avio_out, void **op_out);
+int  avio_open_custom_format(void **fmt_out, void *avio_ctx);
+void avio_close_custom_format(void **fmt_out);
 
 #endif /* PLAYER_AVIO_HTTP_H */

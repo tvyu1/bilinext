@@ -194,6 +194,9 @@ static const void *fa_get_glyph_bitmap(lv_font_glyph_dsc_t *g_dsc, lv_draw_buf_t
     return draw_buf;
 }
 
+static int fa_font_init_dummy = 0;
+extern const lv_font_t bili_default_font;
+
 const lv_font_t *fa_get(int px)
 {
     if (px < 8) px = 8;
@@ -208,7 +211,7 @@ const lv_font_t *fa_get(int px)
     }
     if (g_font_cnt >= FA_MAX_FONTS) {
         pthread_mutex_unlock(&g_fa_mu);
-        return &lv_font_montserrat_14;
+        return &bili_default_font;
     }
 
     FaFontInst *inst = &g_fonts[g_font_cnt++];
@@ -219,9 +222,18 @@ const lv_font_t *fa_get(int px)
     inst->font.line_height = (int32_t)(px + (px / 4));
     inst->font.base_line = (int32_t)(px / 5);
     inst->font.dsc = (const void *)(intptr_t)px;
-    inst->font.fallback = &lv_font_montserrat_14;
+    inst->font.fallback = NULL;
     pthread_mutex_unlock(&g_fa_mu);
     return &inst->font;
 }
+
+const lv_font_t bili_default_font = {
+    .get_glyph_dsc = fa_get_glyph_dsc,
+    .get_glyph_bitmap = fa_get_glyph_bitmap,
+    .line_height = 15,
+    .base_line = 3,
+    .dsc = (const void *)(intptr_t)12,
+    .fallback = NULL,
+};
 
 #endif /* HOST_TEST */

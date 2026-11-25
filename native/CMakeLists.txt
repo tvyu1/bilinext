@@ -114,7 +114,7 @@ endif()
 if(TARGET lvgl)
     target_compile_definitions(lvgl INTERFACE LV_LVGL_H_INCLUDE_SIMPLE)
     if(EXISTS "${TP}/lvgl/lv_conf.h")
-        target_compile_definitions(lvgl INTERFACE "LV_CONF_PATH=\"${TP}/lvgl/lv_conf.h\"")
+        target_compile_definitions(lvgl INTERFACE LV_CONF_INCLUDE_SIMPLE=1)
         target_include_directories(lvgl INTERFACE "${TP}/lvgl")
     else()
         target_compile_definitions(lvgl INTERFACE LV_CONF_SKIP=1)
@@ -139,6 +139,7 @@ add_library(jsapi_bili SHARED
     player/dm_seg.pb.c
     player/play_config.c
     player/avio_http.c
+    player/avio_file.c
     player/demux.c
     ui_lvgl/layout_metrics.c
     ui_lvgl/theme.c
@@ -149,6 +150,8 @@ add_library(jsapi_bili SHARED
     ui_lvgl/page_player.c
     ui_lvgl/page_cinema.c
     ui_lvgl/page_search.c
+    ui_lvgl/sprite_preview.c
+    ui_lvgl/page_podcast.c
     ui_lvgl/gesture.c
     bili_sdk/http.c
     bili_sdk/auth_qr.c
@@ -157,6 +160,9 @@ add_library(jsapi_bili SHARED
     bili_sdk/api_feed.c
     bili_sdk/api_interact.c
     bili_sdk/api_search.c
+    bili_sdk/image_url.c
+    bili_sdk/cache_store.c
+    bili_sdk/cache_play.c
     common/json_lite.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。

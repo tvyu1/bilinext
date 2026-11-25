@@ -1,0 +1,23 @@
+#ifndef LV_CONF_H
+#define LV_CONF_H
+
+#define LV_COLOR_DEPTH 16
+
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
+#define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
+
+#define LV_USE_LOG 1
+#define LV_LOG_LEVEL LV_LOG_LEVEL_USER
+#define LV_LOG_PRINTF 0
+
+#define LV_DEF_REFR_PERIOD 22
+#define LV_USE_OS LV_OS_NONE
+
+#define LV_FONT_MONTSERRAT_14 0
+#define LV_USE_FS_STDIO 0
+
+#define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(bili_default_font)
+#define LV_FONT_DEFAULT &bili_default_font
+
+#endif /* LV_CONF_H */

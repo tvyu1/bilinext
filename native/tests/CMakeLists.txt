@@ -28,6 +28,10 @@ set(TEST_SRC
     test_gesture_map.c
     test_wbi.c
     test_api_convert.c
+    test_image_url.c
+    test_sprite_preview.c
+    test_podcast_layout.c
+    test_cache_store.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
@@ -49,9 +53,13 @@ set(TEST_SRC
     ../ui_lvgl/page_home.c
     ../ui_lvgl/page_player.c
     ../ui_lvgl/page_search.c
+    ../ui_lvgl/sprite_preview.c
+    ../ui_lvgl/page_podcast.c
     ../ui_lvgl/gesture.c
     ../bili_sdk/wbi.c
     ../bili_sdk/api_player.c
+    ../bili_sdk/image_url.c
+    ../bili_sdk/cache_store.c
     ../third_party/src/nanopb-0.4.9.3/pb_common.c
     ../third_party/src/nanopb-0.4.9.3/pb_decode.c
 )
@@ -60,10 +68,11 @@ add_executable(host_tests ${TEST_SRC})
 target_compile_definitions(host_tests PRIVATE HOST_TEST=1)
 
 # native/ 作为 include 根，使 #include "common/clamp.h" 能解析。
-target_include_directories(host_tests PRIVATE ../ ../third_party/src/nanopb-0.4.9.3)
+target_include_directories(host_tests PRIVATE ../ ../third_party/src/nanopb-0.4.9.3 ../third_party/headers/sqlite3 ../third_party/headers/openssl)
 
 if(NOT WIN32)
-    target_link_libraries(host_tests PRIVATE m crypto)
+    find_library(SQLITE3_HOST_LIB NAMES sqlite3 libsqlite3.so.0 PATHS /usr/lib/x86_64-linux-gnu /usr/lib REQUIRED)
+    target_link_libraries(host_tests PRIVATE m crypto "${SQLITE3_HOST_LIB}")
 endif()
 
 # T1.3：帧池并发单测需要 pthread

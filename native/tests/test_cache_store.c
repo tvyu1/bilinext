@@ -1,0 +1,68 @@
+#include "test_main.h"
+#include "bili_sdk/cache_store.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void test_cache_store(void)
+{
+    char dir[] = "/tmp/bilipen_cache_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+
+    CHECK_EQ_INT(cs_open(dir), 0);
+
+    /* 1. 缺清单时 cs_build_play_config 返回 -1 */
+    PlayConfig cfg;
+    CHECK_EQ_INT(cs_build_play_config("BV1TEST00001", 101, 0, &cfg), -1);
+
+    /* 2. 写分片 + 清单 + cs_verify + cs_build_play_config(src_kind==1) */
+    const uint8_t aud[128] = { 0x49, 0x44, 0x33, 0x03, 0xAA, 0xBB };
+    const uint8_t vid[64]  = { 0x00, 0x00, 0x00, 0x18, 0x66, 0x74 };
+    CHECK_EQ_INT(cs_write_segment("BV1TEST00001", 101, 0, 0, aud, sizeof aud), 0);
+    CHECK_EQ_INT(cs_write_segment("BV1TEST00001", 101, 1, 0, vid, sizeof vid), 0);
+
+    char ap[512], vp[512], amd5[33], vmd5[33];
+    int64_t asz = 0, vsz = 0;
+    CHECK_EQ_INT(cs_segment_path("BV1TEST00001", 101, 0, ap, sizeof ap), 0);
+    CHECK_EQ_INT(cs_segment_path("BV1TEST00001", 101, 1, vp, sizeof vp), 0);
+    CHECK_EQ_INT(cs_compute_md5_file(ap, amd5, &asz), 0);
+    CHECK_EQ_INT(cs_compute_md5_file(vp, vmd5, &vsz), 0);
+    CHECK_EQ_INT(asz, sizeof aud);
+    CHECK_EQ_INT(vsz, sizeof vid);
+
+    char man[2048];
+    snprintf(man, sizeof man,
+             "{\"bvid\":\"BV1TEST00001\",\"cid\":101,\"dur_ms\":90000,"
+             "\"audio\":{\"path\":\"%s\",\"size\":128,\"md5\":\"%s\"},"
+             "\"video\":{\"path\":\"%s\",\"size\":64,\"md5\":\"%s\"},"
+             "\"danmaku\":null}",
+             ap, amd5, vp, vmd5);
+    CHECK_EQ_INT(cs_manifest_write("BV1TEST00001", 101, man), 0);
+    CHECK_EQ_INT(cs_task_upsert("BV1TEST00001", 101, 1, 192), 0);
+    CHECK_EQ_INT(cs_verify("BV1TEST00001", 101), 0);
+
+    CHECK_EQ_INT(cs_build_play_config("BV1TEST00001", 101, 5000, &cfg), 0);
+    CHECK_EQ_INT(cfg.src_kind, 1);
+    CHECK_EQ_INT(cfg.has_video, 1);
+    CHECK_EQ_INT(cfg.dur_ms, 90000);
+    CHECK_EQ_INT(cfg.start_ms, 5000);
+    CHECK_EQ_INT(strcmp(cfg.audio_url, ap), 0);
+    CHECK_EQ_INT(strcmp(cfg.video_url, vp), 0);
+
+    /* 3. 篡改分片后 cs_verify 返回 -1 */
+    const uint8_t bad[4] = { 0x12, 0x34, 0x56, 0x78 };
+    CHECK_EQ_INT(cs_write_segment("BV1TEST00001", 101, 0, 10, bad, 4), 0);
+    CHECK_EQ_INT(cs_verify("BV1TEST00001", 101), -1);
+
+    /* 4. LRU 超限淘汰最旧任务 */
+    CHECK_EQ_INT(cs_task_upsert("BV1TEST00002", 102, 1, 300), 0);
+    CHECK_EQ_INT(cs_lru_evict(350), 0); /* 192 + 300 = 492 > 350 -> 淘汰最旧 101 */
+    int st = 0; int64_t b = 0;
+    CHECK_EQ_INT(cs_task_get("BV1TEST00001", 101, &st, &b), -1);
+    CHECK_EQ_INT(cs_task_get("BV1TEST00002", 102, &st, &b), 0);
+    CHECK_EQ_INT(b, 300);
+
+    CHECK_EQ_INT(cs_close(), 0);
+}

@@ -52,5 +52,9 @@ void test_search_layout(void);
 void test_gesture_map(void);
 void test_wbi(void);
 void test_api_convert(void);
+void test_image_url(void);
+void test_sprite_preview(void);
+void test_podcast_layout(void);
+void test_cache_store(void);
 
 #endif /* TESTS_TEST_MAIN_H */

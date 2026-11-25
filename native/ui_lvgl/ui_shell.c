@@ -1,6 +1,7 @@
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/page_player.h"
 #include "ui_lvgl/page_search.h"
+#include "ui_lvgl/page_podcast.h"
 #include "ui_lvgl/gesture.h"
 #include "ui_lvgl/layout_metrics.h"
 
@@ -82,6 +83,19 @@ void ui_dbg_rect(const char *tag, lv_obj_t *o)
            (int)lv_obj_get_height(o));
 }
 
+static void llog_lvgl_cb(lv_log_level_t level, const char *buf)
+{
+    (void)level;
+    if (!buf) return;
+    char msg[240];
+    snprintf(msg, sizeof msg, "%s", buf);
+    size_t len = strlen(msg);
+    while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r')) {
+        msg[--len] = '\0';
+    }
+    ui_log("LVGL %s", msg);
+}
+
 int ui_init(FramePool *fp, int w, int h)
 {
     if (!fp || w <= 0 || h <= 0) return -1;
@@ -91,6 +105,7 @@ int ui_init(FramePool *fp, int w, int h)
     }
 
     lv_init();
+    lv_log_register_print_cb(llog_lvgl_cb);
     lv_tick_set_cb(lv_mono_tick);
 
     size_t bytes = (size_t)w * (size_t)h * 4u;
@@ -128,6 +143,7 @@ void ui_deinit(void)
     else if (g_cur == PAGE_PLAYER) pg_player_destroy();
     else if (g_cur == PAGE_CINEMA) page_cinema_destroy();
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
+    else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
 
     memset(g_page, 0, sizeof g_page);
     g_cur = -1;
@@ -167,14 +183,16 @@ void ui_show(int id)
     else if (g_cur == PAGE_PLAYER) pg_player_destroy();
     else if (g_cur == PAGE_CINEMA) page_cinema_destroy();
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
+    else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
 
     lv_obj_t *scr = lv_obj_create(NULL);
     switch (id) {
-    case PAGE_HOME:   g_page[id] = page_home_create(scr); break;
-    case PAGE_PLAYER: g_page[id] = page_player_create(scr); break;
-    case PAGE_CINEMA: g_page[id] = page_cinema_create(scr); break;
-    case PAGE_SEARCH: g_page[id] = page_search_create(scr); break;
-    default:          lv_obj_delete(scr); return;
+    case PAGE_HOME:    g_page[id] = page_home_create(scr); break;
+    case PAGE_PLAYER:  g_page[id] = page_player_create(scr); break;
+    case PAGE_CINEMA:  g_page[id] = page_cinema_create(scr); break;
+    case PAGE_SEARCH:  g_page[id] = page_search_create(scr); break;
+    case PAGE_PODCAST: g_page[id] = page_podcast_create(scr); break;
+    default:           lv_obj_delete(scr); return;
     }
 
     lv_screen_load(g_page[id]);
@@ -207,7 +225,7 @@ int ui_current(void)
 
 int ui_handle_back(void)
 {
-    if (g_cur == PAGE_CINEMA) {
+    if (g_cur == PAGE_PODCAST || g_cur == PAGE_CINEMA) {
         ui_show(PAGE_PLAYER);
         return 1;
     }

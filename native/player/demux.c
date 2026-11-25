@@ -2,6 +2,7 @@
 #include "player/audio_clock.h"
 #include "player/audio_out.h"
 #include "player/avio_http.h"
+#include "player/avio_file.h"
 #include "player/perf_stat.h"
 #include "player/video_decode.h"
 
@@ -105,6 +106,7 @@ typedef struct {
     pthread_t video_th;
     void *audio_op;
     void *video_op;
+    int is_file_src;
     uint32_t a_pkts;
     uint32_t v_pkts;
     PacketQueue audio_q;
@@ -283,9 +285,21 @@ static void *net_thread_fn(void *arg)
 
     void *a_fmt_v = NULL, *a_avio = NULL, *a_op = NULL;
     void *v_fmt_v = NULL, *v_avio = NULL, *v_op = NULL;
+    int open_rc = -1;
+    if (cfg.src_kind == 1) {
+        if (pl_avio_file_open(a_url, cfg.audio_size, &a_avio, &a_op) == 0) {
+            open_rc = avio_open_custom_format(&a_fmt_v, a_avio);
+            if (open_rc != 0) {
+                pl_avio_file_close(a_avio, a_op);
+                a_avio = NULL; a_op = NULL;
+            }
+        }
+    } else {
+        open_rc = avio_http_open_format(&a_fmt_v, a_url, a_bak, a_size, &a_avio, &a_op);
+    }
 
-    if (avio_http_open_format(&a_fmt_v, a_url, a_bak, a_size, &a_avio, &a_op) != 0) {
-        pl_log("[T2.1] DEMUX_OPEN_FAIL audio");
+    if (open_rc != 0) {
+        pl_log("[T2.1] DEMUX_OPEN_FAIL audio src_kind=%d", cfg.src_kind);
         pthread_mutex_lock(&g_pl.mu);
         g_pl.streams_err = 1;
         g_pl.streams_ready = 1;
@@ -315,7 +329,19 @@ static void *net_thread_fn(void *arg)
         const char *v_url = NULL, *v_bak = NULL;
         int64_t v_size = 0;
         pc_first_url(&cfg, 1, &v_url, &v_bak, &v_size);
-        if (avio_http_open_format(&v_fmt_v, v_url, v_bak, v_size, &v_avio, &v_op) == 0) {
+        int vopen = -1;
+        if (cfg.src_kind == 1) {
+            if (pl_avio_file_open(v_url, cfg.video_size, &v_avio, &v_op) == 0) {
+                vopen = avio_open_custom_format(&v_fmt_v, v_avio);
+                if (vopen != 0) {
+                    pl_avio_file_close(v_avio, v_op);
+                    v_avio = NULL; v_op = NULL;
+                }
+            }
+        } else {
+            vopen = avio_http_open_format(&v_fmt_v, v_url, v_bak, v_size, &v_avio, &v_op);
+        }
+        if (vopen == 0) {
             pthread_mutex_lock(&g_pl.mu);
             g_pl.video_op = v_op;
             aborted = g_pl.quit;
@@ -327,7 +353,7 @@ static void *net_thread_fn(void *arg)
                 v_idx = av_find_best_stream(v_fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
             }
         } else {
-            pl_log("[T2.1] DEMUX_OPEN_FAIL video");
+            pl_log("[T2.1] DEMUX_OPEN_FAIL video src_kind=%d", cfg.src_kind);
         }
     }
 
@@ -472,8 +498,17 @@ cleanup:
     g_pl.video_op = NULL;
     pthread_mutex_unlock(&g_pl.mu);
 
-    avio_http_close_format(&v_fmt_v, &v_avio, &v_op);
-    avio_http_close_format(&a_fmt_v, &a_avio, &a_op);
+    if (cfg.src_kind == 1) {
+        if (v_op) avio_file_abort(v_op);
+        if (a_op) avio_file_abort(a_op);
+        avio_close_custom_format(&v_fmt_v);
+        pl_avio_file_close(v_avio, v_op);
+        avio_close_custom_format(&a_fmt_v);
+        pl_avio_file_close(a_avio, a_op);
+    } else {
+        avio_http_close_format(&v_fmt_v, &v_avio, &v_op);
+        avio_http_close_format(&a_fmt_v, &a_avio, &a_op);
+    }
     return NULL;
 
 fail_streams:
@@ -729,6 +764,7 @@ int pl_start(const PlayConfig *cfg)
     g_pl.target_speed = 1.0f;
     g_pl.audio_op = NULL;
     g_pl.video_op = NULL;
+    g_pl.is_file_src = (cfg->src_kind == 1) ? 1 : 0;
     __atomic_store_n(&g_pl.a_pkts, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pl.v_pkts, 0, __ATOMIC_RELAXED);
     g_pl.net_started = 0;
@@ -740,8 +776,8 @@ int pl_start(const PlayConfig *cfg)
     perf_reset();
 
     int tc = cfg->has_video ? 3 : 2;
-    pl_log("[T2.1] PL_START video=%d qn=%d dur_ms=%" PRId64 " threads=%d",
-           cfg->has_video ? 1 : 0, cfg->prefer_qn, cfg->dur_ms, tc);
+    pl_log("[T2.1] PL_START video=%d qn=%d dur_ms=%" PRId64 " threads=%d src_kind=%d",
+           cfg->has_video ? 1 : 0, cfg->prefer_qn, cfg->dur_ms, tc, cfg->src_kind);
 
     if (pthread_create(&g_pl.net_th, NULL, net_thread_fn, NULL) != 0) goto fail;
     g_pl.net_started = 1;
@@ -798,8 +834,13 @@ int pl_stop(void)
     }
 
     g_pl.quit = 1;
-    if (g_pl.audio_op) avio_http_abort(g_pl.audio_op);
-    if (g_pl.video_op) avio_http_abort(g_pl.video_op);
+    if (g_pl.is_file_src) {
+        if (g_pl.audio_op) avio_file_abort(g_pl.audio_op);
+        if (g_pl.video_op) avio_file_abort(g_pl.video_op);
+    } else {
+        if (g_pl.audio_op) avio_http_abort(g_pl.audio_op);
+        if (g_pl.video_op) avio_http_abort(g_pl.video_op);
+    }
     pthread_cond_broadcast(&g_pl.net_cv);
     pthread_cond_broadcast(&g_pl.streams_cv);
     pq_abort(&g_pl.audio_q);

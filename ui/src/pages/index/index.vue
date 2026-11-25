@@ -279,7 +279,10 @@ export default {
              * 随后 _tick 因 seq 未变而跳过拷贝，缓冲里是空的 -> 画面全黑。 */
             const need = this.screenW * this.screenH * 4
             if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
-            if (typeof bili.m2TestRun === 'function' && bili.m2TestRun() === 1) {
+            if (typeof bili.m3TestRun === 'function' && bili.m3TestRun() === 1) {
+              this._m2TestActive = true
+              jlog('[M3] m3TestRun -> 1')
+            } else if (typeof bili.m2TestRun === 'function' && bili.m2TestRun() === 1) {
               this._m2TestActive = true
               jlog('[M2] m2TestRun -> 1')
             } else {

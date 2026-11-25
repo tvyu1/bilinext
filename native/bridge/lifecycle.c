@@ -50,6 +50,11 @@ void ls_set_podcast_mode(int on)
     g_podcast = on ? 1 : 0;
 }
 
+int ls_is_podcast_mode(void)
+{
+    return g_podcast;
+}
+
 int ls_transition(LifecycleState next)
 {
     LifecycleState cur = g_state;

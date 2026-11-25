@@ -2,6 +2,7 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/theme.h"
+#include "ui_lvgl/sprite_preview.h"
 
 #include <stdio.h>
 
@@ -152,7 +153,9 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_set_size(g_bar, rw - 2 * m->pad, m->barH / 2 > 4 ? m->barH / 2 : 4);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_BORDER), LV_PART_MAIN);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_ACCENT), LV_PART_INDICATOR);
+    ui_dbg_rect("PLAYER_BAR", g_bar);
 
+    sp_attach(root);
     return root;
 }
 #endif
@@ -168,6 +171,7 @@ int pg_player_build(void)
 void pg_player_destroy(void)
 {
 #ifndef HOST_TEST
+    sp_end();
     g_bar = NULL;
     g_time_lbl = NULL;
     g_player_root = NULL;

@@ -388,3 +388,29 @@ void avio_http_close_format(void **fmt_out, void **avio_out, void **op_out)
     if (avio_out) *avio_out = NULL;
     if (op_out) *op_out = NULL;
 }
+
+int avio_open_custom_format(void **fmt_out, void *avio_ctx)
+{
+    if (!fmt_out || !avio_ctx) return -1;
+    *fmt_out = NULL;
+    AVFormatContext *fmt = avformat_alloc_context();
+    if (!fmt) return -1;
+    fmt->pb = (AVIOContext *)avio_ctx;
+    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    int rc = avformat_open_input(&fmt, NULL, NULL, NULL);
+    if (rc < 0) {
+        pl_log("[T4.2] AVIO_FILE_OPEN_FAIL rc=%d", rc);
+        return rc;
+    }
+    *fmt_out = fmt;
+    return 0;
+}
+
+void avio_close_custom_format(void **fmt_out)
+{
+    if (fmt_out && *fmt_out) {
+        AVFormatContext *fmt = (AVFormatContext *)(*fmt_out);
+        avformat_close_input(&fmt);
+        *fmt_out = NULL;
+    }
+}
