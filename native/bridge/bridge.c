@@ -391,6 +391,17 @@ static JSValue js_audio_probe(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, b);
 }
 
+/* bili.imeAuto() -> int：是否允许启动时自动弹输入法探针（M0 专用开关） */
+static JSValue js_ime_auto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    FILE *f;
+
+    (void)this_val; (void)argc; (void)argv;
+    f = fopen("/userdisk/bilipen/ime_on", "rb");
+    if (f) { fclose(f); return JS_NewInt32(ctx, 1); }
+    return JS_NewInt32(ctx, 0);
+}
+
 /* bili.systemVolume() -> int：读系统音量（vctl 共享内存，只读），不可用返回 -1 */
 static JSValue js_system_volume(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -511,6 +522,7 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("setVolumeGain", 1, js_set_volume_gain),
     JS_CFUNC_DEF("audioToneAuto", 0, js_audio_tone_auto),
     JS_CFUNC_DEF("systemVolume", 0, js_system_volume),
+    JS_CFUNC_DEF("imeAuto", 0, js_ime_auto),
     JS_CFUNC_DEF("benchFrames", 1, js_bench_frames),
     JS_CFUNC_DEF("audioTone", 1, js_audio_tone),
     JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),

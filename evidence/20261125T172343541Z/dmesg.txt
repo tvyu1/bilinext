@@ -1,0 +1,50 @@
+[ 1371.750820] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1371.750850] [AXS]axs_ts_resume:Already in awake state
+[ 1397.985551] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[ 1427.999199] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[ 1435.077473] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1435.077505] [AXS]axs_ts_resume:Already in awake state
+[ 1447.515323] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[ 1458.307050] rk816-bat: changed: dsoc=94, rsoc=94, v=4123, ov=3894 c=373, cap=830, f=887, st=cc cv, hotdie=0
+[ 1458.307080] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1469.868929] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1469.868961] [AXS]axs_esd_check_suspend: Enter
+[ 1469.868973] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1469.868987] [AXS]axs_release_all_finger:release all app point
+[ 1469.869380] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1474.317718] rk816-bat: caltimer: ioffset=0x916, coffset=0x92e
+[ 1529.159776] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1529.159808] [AXS]axs_ts_suspend:Already in suspend state
+[ 1550.039138] rk816-bat: changed: dsoc=95, rsoc=95, v=4130, ov=3894 c=324, cap=839, f=887, st=cc cv, hotdie=0
+[ 1550.039167] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1575.011016] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1575.175990] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1575.176023] [AXS]axs_release_all_finger:release all app point
+[ 1575.176036] [AXS]axs_esd_check_resume: Enter
+[ 1575.176049] [AXS]axs_esd_check_resume: Exit(180)
+[ 1575.176064] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1577.210131] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1601.307252] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1601.307283] [AXS]axs_esd_check_suspend: Enter
+[ 1601.307294] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1601.307309] [AXS]axs_release_all_finger:release all app point
+[ 1601.307704] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1602.327143] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1602.492089] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1602.492121] [AXS]axs_release_all_finger:release all app point
+[ 1602.492136] [AXS]axs_esd_check_resume: Enter
+[ 1602.492150] [AXS]axs_esd_check_resume: Exit(180)
+[ 1602.492164] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1604.516862] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1605.775417] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1605.775448] [AXS]axs_esd_check_suspend: Enter
+[ 1605.775461] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1605.775475] [AXS]axs_release_all_finger:release all app point
+[ 1605.775869] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1606.328722] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1606.493700] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1606.493732] [AXS]axs_release_all_finger:release all app point
+[ 1606.493747] [AXS]axs_esd_check_resume: Enter
+[ 1606.493761] [AXS]axs_esd_check_resume: Exit(180)
+[ 1606.493776] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1608.516794] [AXS]esd_check_func:axs_esd_firmware_enable success

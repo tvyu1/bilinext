@@ -1,0 +1,50 @@
+[ 1605.775461] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1605.775475] [AXS]axs_release_all_finger:release all app point
+[ 1605.775869] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1606.328722] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1606.493700] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1606.493732] [AXS]axs_release_all_finger:release all app point
+[ 1606.493747] [AXS]axs_esd_check_resume: Enter
+[ 1606.493761] [AXS]axs_esd_check_resume: Exit(180)
+[ 1606.493776] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1608.516794] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1654.021639] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1654.021669] [AXS]axs_ts_resume:Already in awake state
+[ 1660.972460] rk816-bat: changed: dsoc=96, rsoc=96, v=4132, ov=3894 c=273, cap=848, f=887, st=cc cv, hotdie=0
+[ 1660.972490] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1707.427823] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1707.427854] [AXS]axs_esd_check_suspend: Enter
+[ 1707.427867] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1707.427881] [AXS]axs_release_all_finger:release all app point
+[ 1707.428275] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1708.195847] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1708.360800] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1708.360833] [AXS]axs_release_all_finger:release all app point
+[ 1708.360847] [AXS]axs_esd_check_resume: Enter
+[ 1708.360860] [AXS]axs_esd_check_resume: Exit(180)
+[ 1708.360874] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1710.383384] [AXS]esd_check_func:axs_esd_firmware_enable success
+[ 1711.638178] before miniapp
+[ 1711.832489] [test_start_up_time] show logo start
+[ 1712.525985] [test_start_up_time] primaryStartup->initial
+[ 1712.597024] [test_start_up_time] primaryStartup->startup
+[ 1712.607450] [test_start_up_time] startup==preload==start
+[ 1713.106863] [test_start_up_time] startup==preload==finish
+[ 1713.119189] [test_start_up_time] startup==home==start
+[ 1713.347611] [test_start_up_time] startup==home==finish
+[ 1713.377195] [test_start_up_time] bootComplete
+[ 1714.518462] [SKWIFI DBG] skw_dump_survey: wlan0, idx: 0
+[ 1770.411467] [AXS]axs_ts_suspend:axs_ts_suspend begin
+[ 1770.411499] [AXS]axs_esd_check_suspend: Enter
+[ 1770.411512] [AXS]axs_esd_check_suspend: Exit(169)
+[ 1770.411526] [AXS]axs_release_all_finger:release all app point
+[ 1770.411918] [AXS]axs_ts_suspend:axs_ts_suspend end
+[ 1789.544453] rockchip-vop ff990000.vop: [drm:vop_crtc_atomic_enable] Update mode to 172x640p61, type: 17
+[ 1789.709443] [AXS]axs_ts_resume:axs_ts_resume begin
+[ 1789.709476] [AXS]axs_release_all_finger:release all app point
+[ 1789.709493] [AXS]axs_esd_check_resume: Enter
+[ 1789.709507] [AXS]axs_esd_check_resume: Exit(180)
+[ 1789.709523] [AXS]axs_ts_resume:axs_ts_resume end
+[ 1791.105803] rk816-bat: changed: dsoc=97, rsoc=97, v=4132, ov=3894 c=206, cap=857, f=887, st=cc cv, hotdie=0
+[ 1791.105833] rk816-bat: dl=75, rl=76, v=26, halt=0, halt_n=0, max=0, init=0, sw=0, calib=1, below0=0, force=0
+[ 1791.743370] [AXS]esd_check_func:axs_esd_firmware_enable success

@@ -70,7 +70,18 @@
 - 占位提示字段名是 `placeholder`（计划写的 `hint` 仅作为兼容别名保留）；
 - 铁律：回调内不 `closeTextEdit`（会闪退）、只在 `editConfirmed === true` 时采纳、`beforeDestroy` 必须 `destroy()`。
 
-### 6.1 关键发现：输入法弹出会破坏 1:1
+### 6.1 三条路径实测结果
+
+| 路径 | 操作 | 结果 |
+| --- | --- | --- |
+| 1 确认 | 输入 `bili` 后点确认 | `[JS] ime result ok=true text="bili"` |
+| 2 取消 | 不输入直接取消/返回 | `[JS] ime result ok=false text=null`，无闪退 |
+| 3 亮灭屏 | 键盘弹出期间按电源键息屏再唤醒 | `dmesg` 无 segfault；生命周期只有 HIDE/SHOW；我们的 destroy 未被触发 |
+
+路径 2 暴露并修复了一个真实缺陷（D-55）：取消键盘时返回键会同时到达页面，`handleBack() -> 0` 会让
+`$page.finish()` 把应用关掉；现已用 `kb.isPending()` 守卫吞掉该按键。
+
+### 6.2 关键发现：输入法弹出会破坏 1:1
 
 | 状态 | 十字位置（注入式自检打在 `(320,86)`） | 四边红框 |
 | --- | --- | --- |

@@ -154,9 +154,9 @@ open("app_icon.png", "wb").write(
 - **D-32 宿主 JSAPI 注册契约（实测反推，覆盖计划原稿的猜测）**：宿主 `libfalcon.so` 用 `dlsym("custom_init_jsapis")` 调用本包 `.so`（其字符串含 `custom_init_jsapis before/after`、`dlsym in custom_init_jsapis`；`cfg.json` 的 `debugger.dlopen_global=true` 佐证 RTLD_GLOBAL）。真正的注册函数是 `libjsapi_proxy.so` 导出的 **`registerCModuleLoader(const char *name, JSModuleDef *(*load_fn)(JSContext*, const char*))`**——标准 QuickJS C 模块模式（`JS_NewCModule` + `JS_AddModuleExportList` + `JS_SetModuleExport`）。计划原稿写的 `(ctx, module, JSCFunctionListEntry*, len)` 与 `host_get_js_context` 都**不存在**，已按实测改写；`libquickjs.so` 为 2020-07-05、导出 161 个 `JS_*`（`JS_FreeValue`/`JS_NewCFunction` 是头文件内联，实际符号为 `__JS_FreeValue`/`JS_NewCFunction2`）。
 - **D-33 必须用 ESM `import` 才能触发 C 模块加载器**：T0.4 的 `require(BILI_MODULE_NAME)` 写法不会崩，但原生的 `module_load` 回调永远不被调用（`/userdisk/bilipen/debug.log` 里只有 `custom_init_jsapis`）。按 `gang.txt` §6.3 改为 `import bili from 'bili'` 后日志立刻出现 `module_load(bili)`；模块内同时导出**具名** `probeDisplay` 与 **`default` 对象**，两种导入写法都可用。
 - **D-34 探测链实为四级**：`cfg.json`（`source=0`）→ `/dev/fb0` 的 `FBIOGET_VSCREENINFO`（`source=1`）→ `/sys/class/graphics/fb0/virtual_size`（`172,640`，物理值按 `dir` 旋转换算，仍记 `source=1`）→ 兜底（`source=3`）。Y09 实测命中第一级 `source=0`，未触发兜底；`probe.c` 中 `640/172` 字面量只出现在兜底分支（C-06）。
-  处置：`audio_out.c` 仍以 tinyalsa 直出为产品路径（可出声、无残留句柄），并加**软件增益跟随**混音器控件 `DAC LINEOUT Volume`（0..30，实测读回 26 → gain 221/256）；若系统音量条改的正是该控件，增益会自动跟随。系统音量完全联动需走宿主/HAL（C++/vtable ABI），列为 U-05 的后续路径与 §10 风险。
 - **D-35 原生校准帧的绘制顺序是判据成败点**：`calib_frame.c` 必须"先画对角线/中心十字、最后画 1px 贴边红框"。若按 PLAN 示例顺序（先边框后图案），对角线端点会覆盖四角，令"首行/末行整条为红"的逐像素判据在四角失败。已修正并由 `native/tests/test_calib_frame.c`（65 条断言）回归。
 - **D-36 JS 校准帧的两个细节**：①边框必须**贴边 1px**（`fillRect(0,0,W,1)` 等），用 `strokeRect(0.5,…)` 会因抗锯齿导致首末行不满红；②文字必须在边框**之前**画并把 `appid` 行上移——否则字母降部（`p`）会压到末行红边，实测只坏 4 个像素却让 `bottom=False`。
+  处置：`audio_out.c` 仍以 tinyalsa 直出为产品路径（可出声、无残留句柄），并加**软件增益跟随**混音器控件 `DAC LINEOUT Volume`（0..30，实测读回 26 → gain 221/256）；若系统音量条改的正是该控件，增益会自动跟随。系统音量完全联动需走宿主/HAL（C++/vtable ABI），列为 U-05 的后续路径与 §10 风险。
 - **D-37 帧池的两处细节**：`seq` 从 1 起（这样 `pull` 返回 0 只表示未 init，语义不歧义）；除 `fp_copy_count` 外补 `fp_skip_count`（去重命中次数）；并发单测改为"线程内累计违规、join 后再断言"，避免多线程写 `g_fail/g_total` 的数据竞争。
 - **D-38 生命周期需要 `ls_boot()`**：状态机拆到 `native/bridge/lifecycle.c`，并新增 `ls_boot()` 作为**DESTROY 下唯一合法重建入口**（只允许 `bili.init` 调用）。否则"`APP_DESTROY` 之后任何迁移都非法"与"init 必须能建立状态"直接冲突。
 - **D-39 M0 诊断设施**：原生加 `bili.debugLog(msg)`（宿主 console 不落盘，JS 异常只能靠它写进 `/userdisk/bilipen/debug.log`）；页面加 `_selfTestGating()`，每次启动做一次 `lifecycle(0)->pull(-3)->lifecycle(1)->pull` 自检并落日志。两者都标注 M4 前移除。
@@ -175,6 +175,8 @@ open("app_icon.png", "wb").write(
 - **D-52 系统音量条不作用于直出 PCM（已定案为已知限制）**：`/etc/asound.conf` 定义的播放链（`default → speaker → spk_softvol → plughw:1,0`，softvol 控件 `Master Playback Volume`）在本机**失效**——实测 `default/speaker/spk_softvol/plughw:1,0/hw:1,0` 全部 `snd_pcm_open rc=-2`（card 1 不存在），只有 `hw:0,0`/`plughw:0,0` 能开。系统音频由 HAL（`libydhal_audio`）直连 card0 并在**软件层**做音量（`yd_pcm_softvol_volume_set`），因此任何直写 `/dev/snd/pcmC0D0p` 的实现都拿不到系统音量。
 - **D-53 系统音量的真实来源是 vctl 共享内存（据参考实现 `volume.go`）**：系统音量不在 ALSA 混音器上，而是存放在 **SysV 共享内存 `key=0x7663746c`（'vctl'，段长 24 字节）的偏移 +4 处（uint32，0..100）**。`audio_out.c` 已按此**只读附加**（`shmget(key,24,0)` + `shmat(..., SHM_RDONLY)`，绝不写系统状态，守 C-23），读到后作为**软件增益**施加到我们自己的 PCM（B 路与 A 路都生效），并暴露 `bili.systemVolume()` 供诊断。实测日志：`已只读附加 vctl 共享内存（shmid=5）`、`系统音量 = 70%`，随后按键实时变化 `13%→69%→61%→27%…`。
 - **D-54 音频后端按用户定案改为 B 路（宿主 `YAudioModule::writePcm`）**：符号取自逆向语料库（softvideo 的 PLT），调用序列 `ctor → init → setRate(44100) → setChannels(2) → open → writePcm(data,bytes) → quickClose/uninit/dtor`，对象 512 字节留白（内部 pimpl 在 `this+0xB8`）。真机 `open 完成 44100Hz/2ch is_open=1`；tinyalsa 直出保留为回落路径（`ao_probe` 顺序：HOST → DIRECT → NONE）。
+- **D-55 取消输入法会把应用关掉（已修）**：键盘处于弹出状态时按返回键，事件会同时到达页面，而 `bili.handleBack()` 在根页返回 `0` 导致 `$page.finish()` 直接退出应用。已在页面返回键处理里加守卫：`kb.isPending()` 为真时吞掉返回键（`[JS] back: 输入法会话进行中，吞掉返回键`）。
+- **D-56 启动探针默认关闭**：自检音与输入法探针都改为**标记文件触发**（`/userdisk/bilipen/tone_on`、`/userdisk/bilipen/ime_on`），日常启动安静，需要取证时放文件即可复现。
 
 ## T0 门禁结果（2026-11-24 实测，`-Clean` 从零复跑）
 
@@ -225,7 +227,7 @@ ative/bridge/probe.*、ridge.c 注册 QuickJS C 模块；真机日志 probeDisp
 - [x] T1.2 动态 1:1 canvas 与红框校准帧（`native/bridge/calib_frame.*` + `ui/src/utils/display.js` 的 `probe()`；真机逐像素四边全 True、`65 checks, 0 failed`）
 - [x] T1.3 像素通道：多缓冲帧池 + 原生 seq 去重（`frame_pool.*` / `lifecycle.*` + `bili.init/lifecycle/pull`；真机原生帧上屏、四边 True、`PULL_COPY` 静置不增长、`pull@HIDE=-3`；`129 checks, 0 failed`）
 - [x] T1.4 触摸 A/B 路径与 evdev 兜底（**A 不可用 / B 可用**；落点误差 0 像素、线程 hide 退出 show 恢复、`EVIOCGRAB` 零命中；`149 checks, 0 failed`）
-- [ ] T1.5 系统输入法联通
+- [x] T1.5 系统输入法联通（`global` 模块可用；三条路径均不闪退，`ime_result` 两态取到；新增返回键守卫 D-55，探针默认关闭 D-56）
 - [x] T1.6 音频通路判定（**定案 B 路**：宿主 `YAudioModule::writePcm`，`is_open=1`；系统音量经 **vctl 共享内存只读 + 软件增益**联动，用户确认正常；tinyalsa 直出为回落；耳机路由本期不做）
 - [x] T1.7 稳定性与帧率基线（soak 5 轮：线程差 ≤1、VmRSS 极差 720 KB；帧耗时 `n=400 p50=0 p95=0 p99=1`；音频延迟留到 M1，见报告 §8.3）
 

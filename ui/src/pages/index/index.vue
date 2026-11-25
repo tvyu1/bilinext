@@ -142,6 +142,16 @@ export default {
           this.$page.$npage.setSupportBack(false)
         }
         this._onBack = () => {
+          /* 输入法会话进行中时，返回键应由输入法消化（取消输入），
+           * 不能让它继续走到"根页退出"——否则取消键盘会把整个应用关掉（T1.5 实测发现）。 */
+          try {
+            if (kb.isPending()) {
+              jlog('back: 输入法会话进行中，吞掉返回键')
+              return
+            }
+          } catch (e) {
+            /* 忽略 */
+          }
           let handled = 0
           try {
             handled = bili && typeof bili.handleBack === 'function' ? bili.handleBack() : 0
@@ -522,6 +532,12 @@ export default {
     _selfTestIme() {
       setTimeout(() => {
         try {
+          /* 默认不自动弹键盘（日常启动不该被打扰）：仅当设备存在 /userdisk/bilipen/ime_on 才做探针 */
+          const auto = bili && typeof bili.imeAuto === 'function' ? bili.imeAuto() : 0
+          if (!auto) {
+            jlog('ime: 自动探针未开启（ime_on 不存在）')
+            return
+          }
           const av = kb.available()
           jlog('ime available: ' + JSON.stringify(av))
           if (!av.ok) return

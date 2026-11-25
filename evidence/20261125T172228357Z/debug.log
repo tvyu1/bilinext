@@ -1,0 +1,26 @@
+[T1.3] custom_init_jsapis -> registerCModuleLoader rc=-1360060100
+[T1.3] module_load(bili)
+[T1.3] module_init
+[T1.1] probeDisplay -> {"w":640,"h":172,"bpp":16,"dir":270,"source":0}
+[JS] startPixelChannel: ctx=true createImageData=true init=true pull=true canPull=true
+[T1.3] init ok 640x172 bytes=440320 seq=2
+[JS] init rc=0，帧通道启动 640x172
+[T1.6] lifecycle(1) 已关闭音频
+[T1.3] pull: 状态 1 不允许渲染
+[T1.4] lifecycle show 恢复触摸线程 rc=0
+[T1.3] PULL_COPY count=1 seq=2 skip=0 calls=1645
+[JS] gate selftest: lifecycle(0)=0 pull=-3 lifecycle(1)=0 pull=2
+[JS] touch mark selftest: feedTouch(320,86,2) rc=0
+[T1.3] PULL_COPY count=2 seq=3 skip=0 calls=1646
+[JS] tick: 上屏 seq=3
+[T1.4] touch_start B 路径已启动 abs=(640,172) logical=640x172
+[JS] evdev 兜底启动 rc=0
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[JS] evdev stats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[T1.4] touchStats {"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[T1.6] lifecycle(1) 已关闭音频
+[T1.4] touchStats {"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[T1.4] lifecycle show 恢复触摸线程 rc=0
+[T1.4] touchStats {"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[JS] touch gate: before={"status":3,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2} hide=0 during={"status":0,"running":0,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2} show=0 after={"status":0,"running":1,"maxX":640,"maxY":172,"events":0,"lx":196,"ly":157,"phase":2}
+[JS] ime available: {"ok":true,"reason":""}

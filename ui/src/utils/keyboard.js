@@ -120,6 +120,11 @@ export function open(opts, onDone) {
   }
 }
 
+/* 是否有正在进行的输入会话（供页面在返回键处理时判断是否应吞掉按键）。 */
+export function isPending() {
+  return !!pending
+}
+
 /* 关闭当前会话（业务方处理完结果后调用；不要在回调栈内调）。 */
 export function close() {
   try {
