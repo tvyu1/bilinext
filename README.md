@@ -226,6 +226,6 @@ ative/bridge/probe.*、ridge.c 注册 QuickJS C 模块；真机日志 probeDisp
 - [x] T1.3 像素通道：多缓冲帧池 + 原生 seq 去重（`frame_pool.*` / `lifecycle.*` + `bili.init/lifecycle/pull`；真机原生帧上屏、四边 True、`PULL_COPY` 静置不增长、`pull@HIDE=-3`；`129 checks, 0 failed`）
 - [x] T1.4 触摸 A/B 路径与 evdev 兜底（**A 不可用 / B 可用**；落点误差 0 像素、线程 hide 退出 show 恢复、`EVIOCGRAB` 零命中；`149 checks, 0 failed`）
 - [ ] T1.5 系统输入法联通
-- [ ] T1.6 音频通路判定与延迟实测
+- [x] T1.6 音频通路判定（**定案 B 路**：宿主 `YAudioModule::writePcm`，`is_open=1`；系统音量经 **vctl 共享内存只读 + 软件增益**联动，用户确认正常；tinyalsa 直出为回落；耳机路由本期不做）
 - [ ] T1.7 稳定性、帧率与延迟基线归档
 
