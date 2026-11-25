@@ -96,6 +96,7 @@ export default {
       this.$nextTick(() => {
         this._startPixelChannel()
         this._bindBackAndTouch()
+        this._startActionPoll()
         this._selfTestIme()
         this._selfTestAudio()
         this._selfTestPlay()
@@ -108,6 +109,7 @@ export default {
     /* 停帧循环并通知原生销毁（C-43：销毁态必须全量回收帧池）。
      * T1.4 起在此注销 $page.$npage 的 'backpressed' 监听。 */
     this.ticking = false
+    if (this._actTimer) clearInterval(this._actTimer)
     try {
       if (this._onBack && this.$page && this.$page.$npage) {
         this.$page.$npage.off('backpressed', this._onBack)
@@ -277,8 +279,13 @@ export default {
              * 随后 _tick 因 seq 未变而跳过拷贝，缓冲里是空的 -> 画面全黑。 */
             const need = this.screenW * this.screenH * 4
             if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
-            this._selfTestGating()
-            this._selfTestTouchMark()
+            if (typeof bili.m2TestRun === 'function' && bili.m2TestRun() === 1) {
+              this._m2TestActive = true
+              jlog('[M2] m2TestRun -> 1')
+            } else {
+              this._selfTestGating()
+              this._selfTestTouchMark()
+            }
             this._tick()
             return
           }
@@ -514,13 +521,24 @@ export default {
       }, 1500)
     },
 
+    _startActionPoll() {
+      this._actTimer = setInterval(() => {
+        try {
+          if (!bili || typeof bili.pollAction !== 'function') return
+          const raw = bili.pollAction()
+          if (!raw) return
+          jlog('[T3.9] pollAction -> ' + raw)
+        } catch (e) {}
+      }, 500)
+    },
+
     /* T1.7：帧率基线采样（M0 专用）。
      * 调 bili.benchFrames(N) 连续渲染 N 帧，原生逐帧打 FRAME_MS，
      * 之后用 tools/frame_stat.c 算 p50/p95/p99（要求样本 >= 300）。 */
     _selfTestFrameBench() {
       setTimeout(() => {
         try {
-          if (this._playTestActive) return
+          if (this._playTestActive || this._m2TestActive) return
           if (!bili || typeof bili.benchFrames !== 'function') return
           const n = bili.benchFrames(400)
           jlog('benchFrames = ' + n)

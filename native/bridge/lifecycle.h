@@ -25,5 +25,9 @@ int  ls_render_allowed(void);              /* 1 允许渲染与 pull */
 void ls_set_podcast_mode(int on);          /* T4.4 听播客模式开关；默认关 */
 void ls_reset(void);                       /* 仅供单测：回到 DESTROY 初态 */
 int  ls_boot(void);                        /* **唯一合法重建入口**：DESTROY -> SHOW，只允许 bili.init 调用 */
+int  ls_release_keep_screen_on(void);      /* HIDE/DESTROY 时由状态机内部同步调用（T3.9） */
+void ls_set_hooks(int (*keep_screen_cb)(int on),
+                  void (*on_audio_stop)(void),
+                  void (*on_touch_stop)(void));
 
 #endif /* BRIDGE_LIFECYCLE_H */

@@ -26,11 +26,14 @@ set(TEST_SRC
     test_player_bar.c
     test_search_layout.c
     test_gesture_map.c
+    test_wbi.c
+    test_api_convert.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
     ../bridge/frame_pool.c
     ../bridge/lifecycle.c
+    ../bridge/action_queue.c
     ../bridge/touch_evdev.c
     ../player/play_config.c
     ../player/audio_clock.c
@@ -47,6 +50,8 @@ set(TEST_SRC
     ../ui_lvgl/page_player.c
     ../ui_lvgl/page_search.c
     ../ui_lvgl/gesture.c
+    ../bili_sdk/wbi.c
+    ../bili_sdk/api_player.c
     ../third_party/src/nanopb-0.4.9.3/pb_common.c
     ../third_party/src/nanopb-0.4.9.3/pb_decode.c
 )
@@ -58,7 +63,7 @@ target_compile_definitions(host_tests PRIVATE HOST_TEST=1)
 target_include_directories(host_tests PRIVATE ../ ../third_party/src/nanopb-0.4.9.3)
 
 if(NOT WIN32)
-    target_link_libraries(host_tests PRIVATE m)
+    target_link_libraries(host_tests PRIVATE m crypto)
 endif()
 
 # T1.3：帧池并发单测需要 pthread

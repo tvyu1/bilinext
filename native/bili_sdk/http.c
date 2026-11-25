@@ -1,0 +1,140 @@
+#include "bili_sdk/http.h"
+#include "bili_sdk/api_endpoints.h"
+#include "bili_sdk/auth_qr.h"
+
+#include <curl/curl.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BS_HTTP_TIMEOUT_S  10L
+#define BS_HTTP_CONNECT_MS 3000L
+#define BS_HTTP_MAX_BODY   (4 * 1024 * 1024)
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    int oom;
+} MemBuf;
+
+static pthread_once_t g_http_once = PTHREAD_ONCE_INIT;
+
+static void init_curl(void)
+{
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    MemBuf *m = (MemBuf *)userdata;
+    size_t add = size * nmemb;
+    if (!m || add == 0) return 0;
+    if (m->len + add + 1 > BS_HTTP_MAX_BODY) {
+        m->oom = 1;
+        return 0;
+    }
+    if (m->len + add + 1 > m->cap) {
+        size_t ncap = m->cap ? m->cap * 2 : 4096;
+        while (ncap < m->len + add + 1) ncap *= 2;
+        char *nb = (char *)realloc(m->buf, ncap);
+        if (!nb) {
+            m->oom = 1;
+            return 0;
+        }
+        m->buf = nb;
+        m->cap = ncap;
+    }
+    memcpy(m->buf + m->len, ptr, add);
+    m->len += add;
+    m->buf[m->len] = '\0';
+    return add;
+}
+
+static int is_json_body(const char *s, size_t len)
+{
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+    if (i >= len) return 0;
+    return (s[i] == '{' || s[i] == '[');
+}
+
+static int perform_req(const char *url, const char *referer, const char *post_form, char **out)
+{
+    if (!url || !url[0] || !out) return -1;
+    *out = NULL;
+    pthread_once(&g_http_once, init_curl);
+
+    CURL *curl = curl_easy_init();
+    if (!curl) return -5;
+
+    MemBuf mem = { NULL, 0, 0, 0 };
+    struct curl_slist *hdr = NULL;
+    char ref_hdr[512];
+    snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
+    hdr = curl_slist_append(hdr, ref_hdr);
+    hdr = curl_slist_append(hdr, "User-Agent: " BS_USER_AGENT);
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, BS_HTTP_TIMEOUT_S);
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
+
+    const char *ck = bs_auth_cookie();
+    if (ck && ck[0]) {
+        curl_easy_setopt(curl, CURLOPT_COOKIE, ck);
+    }
+    if (post_form) {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_form);
+    }
+
+    CURLcode rc = curl_easy_perform(curl);
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(curl);
+
+    if (mem.oom) {
+        free(mem.buf);
+        return -5;
+    }
+    if (rc != CURLE_OK) {
+        free(mem.buf);
+        return -2;
+    }
+    if (code >= 400) {
+        free(mem.buf);
+        return -3;
+    }
+    if (!mem.buf || !is_json_body(mem.buf, mem.len)) {
+        free(mem.buf);
+        return -4;
+    }
+
+    *out = mem.buf;
+    return 0;
+}
+
+int bs_http_get_json(const char *url, const char *referer, char **out)
+{
+    return perform_req(url, referer, NULL, out);
+}
+
+int bs_http_post_json(const char *url, const char *referer, const char *form, char **out)
+{
+    if (!form) return -1;
+    return perform_req(url, referer, form, out);
+}
+
+void bs_http_free(char *p)
+{
+    free(p);
+}

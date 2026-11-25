@@ -127,6 +127,7 @@ add_library(jsapi_bili SHARED
     bridge/calib_frame.c
     bridge/frame_pool.c
     bridge/lifecycle.c
+    bridge/action_queue.c
     bridge/touch_evdev.c
     player/audio_out.c
     player/audio_clock.c
@@ -149,6 +150,13 @@ add_library(jsapi_bili SHARED
     ui_lvgl/page_cinema.c
     ui_lvgl/page_search.c
     ui_lvgl/gesture.c
+    bili_sdk/http.c
+    bili_sdk/auth_qr.c
+    bili_sdk/wbi.c
+    bili_sdk/api_player.c
+    bili_sdk/api_feed.c
+    bili_sdk/api_interact.c
+    bili_sdk/api_search.c
     common/json_lite.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。

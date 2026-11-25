@@ -50,5 +50,7 @@ void test_card_fit(void);
 void test_player_bar(void);
 void test_search_layout(void);
 void test_gesture_map(void);
+void test_wbi(void);
+void test_api_convert(void);
 
 #endif /* TESTS_TEST_MAIN_H */

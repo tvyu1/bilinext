@@ -3,6 +3,24 @@
 /* 当前状态：初值为 DESTROY（等价于"尚未 init"），只能由 ls_reset()/init 重建 */
 static LifecycleState g_state = LS_APP_DESTROY;
 static int g_podcast = 0;
+static int (*g_keep_screen_cb)(int on) = 0;
+static void (*g_audio_stop_cb)(void) = 0;
+static void (*g_touch_stop_cb)(void) = 0;
+
+void ls_set_hooks(int (*keep_screen_cb)(int on),
+                  void (*on_audio_stop)(void),
+                  void (*on_touch_stop)(void))
+{
+    g_keep_screen_cb = keep_screen_cb;
+    g_audio_stop_cb = on_audio_stop;
+    g_touch_stop_cb = on_touch_stop;
+}
+
+int ls_release_keep_screen_on(void)
+{
+    if (g_keep_screen_cb) return g_keep_screen_cb(0);
+    return 0;
+}
 
 LifecycleState ls_current(void)
 {
@@ -13,6 +31,9 @@ void ls_reset(void)
 {
     g_state = LS_APP_DESTROY;
     g_podcast = 0;
+    g_keep_screen_cb = 0;
+    g_audio_stop_cb = 0;
+    g_touch_stop_cb = 0;
 }
 
 int ls_boot(void)
@@ -43,7 +64,17 @@ int ls_transition(LifecycleState next)
 
     switch (cur) {
     case LS_APP_SHOW:
-        if (next == LS_APP_HIDE || next == LS_APP_DESTROY || next == LS_PAUSED) { g_state = next; return 0; }
+        if (next == LS_APP_HIDE || next == LS_APP_DESTROY || next == LS_PAUSED) {
+            if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+                ls_release_keep_screen_on();
+                if (g_audio_stop_cb) g_audio_stop_cb();
+                if (g_touch_stop_cb) g_touch_stop_cb();
+            } else if (next == LS_PAUSED) {
+                if (g_audio_stop_cb) g_audio_stop_cb();
+            }
+            g_state = next;
+            return 0;
+        }
         if (next == LS_SCREEN_OFF_AUDIO) {
             if (!g_podcast) return -1;                /* 非播客模式禁止"前台直接息屏续播" */
             g_state = next;
@@ -52,11 +83,27 @@ int ls_transition(LifecycleState next)
         return -1;
 
     case LS_APP_HIDE:
-        if (next == LS_APP_SHOW || next == LS_APP_DESTROY) { g_state = next; return 0; }
+        if (next == LS_APP_SHOW || next == LS_APP_DESTROY) {
+            if (next == LS_APP_DESTROY) {
+                ls_release_keep_screen_on();
+                if (g_audio_stop_cb) g_audio_stop_cb();
+                if (g_touch_stop_cb) g_touch_stop_cb();
+            }
+            g_state = next;
+            return 0;
+        }
         return -1;
 
     case LS_PAUSED:
-        if (next == LS_APP_SHOW || next == LS_APP_HIDE || next == LS_APP_DESTROY) { g_state = next; return 0; }
+        if (next == LS_APP_SHOW || next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+            if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+                ls_release_keep_screen_on();
+                if (g_audio_stop_cb) g_audio_stop_cb();
+                if (g_touch_stop_cb) g_touch_stop_cb();
+            }
+            g_state = next;
+            return 0;
+        }
         if (next == LS_SCREEN_OFF_AUDIO) {
             if (!g_podcast) return -1;
             g_state = next;
@@ -66,6 +113,13 @@ int ls_transition(LifecycleState next)
 
     case LS_SCREEN_OFF_AUDIO:
         if (next == LS_PAUSED || next == LS_APP_SHOW || next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+            if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+                ls_release_keep_screen_on();
+                if (g_audio_stop_cb) g_audio_stop_cb();
+                if (g_touch_stop_cb) g_touch_stop_cb();
+            } else if (next == LS_PAUSED) {
+                if (g_audio_stop_cb) g_audio_stop_cb();
+            }
             g_state = next;
             return 0;
         }

@@ -27,6 +27,7 @@
 #include "bridge/calib_frame.h"
 #include "bridge/frame_pool.h"
 #include "bridge/lifecycle.h"
+#include "bridge/action_queue.h"
 #include "bridge/probe.h"
 #include "bridge/touch_evdev.h"
 #include "player/audio_out.h"
@@ -38,11 +39,21 @@
 #include "player/video_decode.h"
 #include "player/viewport.h"
 #include "ui_lvgl/layout_metrics.h"
+#include "ui_lvgl/pages.h"
+#include "ui_lvgl/page_player.h"
+#include "ui_lvgl/page_search.h"
+#include "bili_sdk/auth_qr.h"
+#include "bili_sdk/wbi.h"
+#include "bili_sdk/http.h"
+#include "bili_sdk/api_feed.h"
+#include "bili_sdk/api_player.h"
+#include "bili_sdk/api_search.h"
 #include "common/json_lite.h"
 
 #include <inttypes.h>
 #include <libavcodec/avcodec.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 /* 宿主导出（libjsapi_proxy.so）；本 .so 不链接它，由宿主进程按 RTLD_GLOBAL 解析。 */
 extern int registerCModuleLoader(const char *name,
@@ -104,6 +115,25 @@ static JSValue js_probe_display(JSContext *ctx, JSValueConst this_val, int argc,
 
 /* ---------------------------------------------------------------- T1.3 帧通道 */
 
+static int g_ui_ready;
+
+static int hook_keep_screen(int on)
+{
+    bili_log("[T3.9] KEEPSCREEN %s", on ? "on" : "off");
+    return 0;
+}
+
+static void hook_audio_stop(void)
+{
+    ao_close();
+    bili_log("[T3.9] AO_CLOSE");
+}
+
+static void hook_touch_stop(void)
+{
+    touch_stop();
+}
+
 /* 幂等初始化（C-22）：同尺寸重复调用直接复用；尺寸变化才重建。 */
 static int bili_init_impl(const char *cfg_json)
 {
@@ -115,6 +145,8 @@ static int bili_init_impl(const char *cfg_json)
     if (w <= 0 || h <= 0) return -1;
 
     if (g_fp && (g_W != w || g_H != h)) {
+        ui_deinit();
+        g_ui_ready = 0;
         fp_destroy(g_fp);
         g_fp = NULL;
         bili_log("[T1.3] init 尺寸变化 %dx%d -> %dx%d，重建帧池", g_W, g_H, w, h);
@@ -131,6 +163,7 @@ static int bili_init_impl(const char *cfg_json)
     lm_update(w, h);
     pl_set_viewport(lm_get()->videoW, lm_get()->videoH, 0);
     vdec_set_frame_pool(g_fp);
+    ls_set_hooks(hook_keep_screen, hook_audio_stop, hook_touch_stop);
 
     /* 状态机：只有从 DESTROY 出发才走重建入口 ls_boot（C-43）；
      * 其它状态重复 init 视为幂等（C-22），保持原状态。 */
@@ -190,6 +223,8 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
     }
     if (next == LS_APP_DESTROY && g_fp) {
         vdec_set_frame_pool(NULL);
+        ui_deinit();
+        g_ui_ready = 0;
         fp_destroy(g_fp);
         g_fp = NULL;
         g_W = g_H = 0;
@@ -345,12 +380,12 @@ static JSValue js_touch_stats(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewString(ctx, buf);
 }
 
-/* M0：LVGL 路由栈尚未接入，根页语义 -> 返回 0 让 JS 退出（T3.9 接管） */
 static JSValue js_handle_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val; (void)argc; (void)argv;
-    bili_log("[T1.4] handleBack -> 0(根页)");
-    return JS_NewInt32(ctx, 0);
+    int handled = g_ui_ready ? ui_handle_back() : 0;
+    bili_log("[T1.4] handleBack -> %d", handled);
+    return JS_NewInt32(ctx, handled);
 }
 
 /* ---------------------------------------------------------------- T1.7 帧率基线 */
@@ -580,9 +615,130 @@ static JSValue js_notify_sys(JSContext *ctx, JSValueConst this_val, int argc, JS
             perf_record(PERF_PAINT, paint_ms);
             perf_mark(PERF_PAINT);
         }
+    } else if (strcmp(type, "play") == 0) {
+        char st[32] = { 0 };
+        if (json_lite_get_str(s, "state", st, sizeof st) == 0) {
+            if (strcmp(st, "paused") == 0) ls_transition(LS_PAUSED);
+            else if (strcmp(st, "playing") == 0) ls_transition(LS_APP_SHOW);
+        }
+    } else if (strcmp(type, "volume") == 0) {
+        int v = -1;
+        if (json_lite_get_int(s, "value", &v) == 0 && v >= 0) {
+            ao_set_volume_percent(v);
+        }
+    } else if (strcmp(type, "ime") == 0) {
+        char txt[256] = { 0 };
+        json_lite_get_str(s, "text", txt, sizeof txt);
+        bili_log("[T3.9] IME_NOTIFY text=%s", txt);
     }
     JS_FreeCString(ctx, s);
     return JS_NewInt32(ctx, 0);
+}
+
+static JSValue js_poll_action(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    char buf[512];
+    (void)this_val; (void)argc; (void)argv;
+    if (aq_pop(buf, sizeof buf) == 1) {
+        return JS_NewString(ctx, buf);
+    }
+    return JS_NewString(ctx, "");
+}
+
+/* ---------------------------------------------------------------- M2 门禁自检（m2_test 门控，M4 前移除） */
+static int mock_feed_cb(int tab, int page, HomeItem **out, int *n)
+{
+    (void)page;
+    static HomeItem k_items[3] = {
+        { 101, "BV1GJ411x7h7", "BiliPen Y09 360P Demo", "http://i0.hdslb.com/a.jpg", "Bili", 212, 0 },
+        { 102, "BV1xx411c7mD", "HarmonyOS Sans SC UI", "http://i0.hdslb.com/b.jpg", "Test", 120, 0 },
+        { 103, "BV1uv411q7eE", "Tape Stream Card 3", "http://i0.hdslb.com/c.jpg", "Dev", 95, 0 }
+    };
+    for (int i = 0; i < 3; ++i) k_items[i].tab = tab;
+    *out = k_items;
+    *n = 3;
+    return 0;
+}
+
+static JSValue js_m2_test_run(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    FILE *f;
+    (void)this_val; (void)argc; (void)argv;
+    f = fopen("/userdisk/bilipen/m2_test", "rb");
+    if (!f) return JS_NewInt32(ctx, 0);
+    fclose(f);
+
+    if (!g_fp || g_W <= 0 || g_H <= 0) return JS_NewInt32(ctx, -3);
+    if (ui_init(g_fp, g_W, g_H) != 0) return JS_NewInt32(ctx, -3);
+    g_ui_ready = 1;
+
+    static const HomeFeedSource k_src = { mock_feed_cb, NULL };
+    page_home_bind(NULL);
+    ui_show(PAGE_HOME);
+    ui_tick(); /* 触发 HOME_EMPTY tab=0 */
+    page_home_bind(&k_src);
+    ui_tick(); /* 触发 5 HOME_NAV + 3 HOME_CARD */
+
+    ui_show(PAGE_PLAYER);
+    ui_tick(); /* 触发 PL_PLAYER */
+    pg_player_set_progress(30000, 120000);
+
+    ui_show(PAGE_CINEMA);
+    ui_tick(); /* 触发 CINEMA_TOP/BOT/MODE m=0/GLOW */
+    page_cinema_set_mode(1);
+    int hb1 = ui_handle_back();
+    ui_tick();
+    bili_log("[T3.4] cinema back=%d cur=%d", hb1, ui_current());
+
+    ui_show(PAGE_SEARCH);
+    ui_tick();
+    const char *hots[2] = { "Bilibili", "Y09" };
+    pg_search_set_hot(hots, 2);
+    int hb2 = ui_handle_back();
+    ui_tick();
+    bili_log("[T3.5] search back=%d cur=%d", hb2, ui_current());
+
+    /* T3.7 + T3.8 真机接口联调 */
+    bs_auth_init("/userdisk/bilipen");
+    int wrc = bs_wbi_refresh_keys(1);
+    char *rcmd = NULL;
+    int frc = bs_feed_recommend(1, &rcmd);
+    int fcode = -999;
+    if (rcmd) {
+        json_lite_get_int(rcmd, "code", &fcode);
+        bs_http_free(rcmd);
+    }
+    bili_log("[T3.7] RCMD wbi=%d rc=%d code=%d", wrc, frc, fcode);
+
+    char *sres = NULL;
+    int src = bs_search("bilibili", 1, &sres);
+    int scode = -999;
+    if (sres) {
+        json_lite_get_int(sres, "code", &scode);
+        bs_http_free(sres);
+    }
+    bili_log("[T3.8] SEARCH rc=%d code=%d", src, scode);
+
+    int prc = bs_play_begin("BV1GJ411x7h7", 137649199LL, 16, 0);
+    uint32_t ap = 0, vp = 0;
+    for (int i = 0; i < 30 && prc == 0; ++i) {
+        struct timespec ts = { 0, 100000000L };
+        nanosleep(&ts, NULL);
+        pl_get_stats(&ap, &vp);
+        if (ap > 0 && vp > 0) break;
+    }
+    pl_stop();
+    bili_log("[T3.8] PLAY_BEGIN rc=%d a_pkts=%u v_pkts=%u", prc, (unsigned)ap, (unsigned)vp);
+
+    /* T3.9 动作队列与状态机同步钩子 */
+    aq_push(AQ_SET_VOLUME, "{\"value\":42}");
+    ls_transition(LS_APP_HIDE);
+    bili_log("[T3.9] LS 0 -> 1 audio=%d", ls_audio_allowed());
+    ls_transition(LS_APP_SHOW);
+
+    /* 恢复首页画面用于抓屏 */
+    ui_tick();
+    return JS_NewInt32(ctx, 1);
 }
 
 static JSValue js_play_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -736,6 +892,8 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("audioVolumeDump", 1, js_audio_volume_dump),
     JS_CFUNC_DEF("audioProbeDevices", 0, js_audio_probe_devices),
     JS_CFUNC_DEF("notifySys", 1, js_notify_sys),
+    JS_CFUNC_DEF("pollAction", 0, js_poll_action),
+    JS_CFUNC_DEF("m2TestRun", 0, js_m2_test_run),
     JS_CFUNC_DEF("playTestAuto", 0, js_play_test_auto),
     JS_CFUNC_DEF("playStop", 0, js_play_stop),
     JS_CFUNC_DEF("playSeek", 1, js_play_seek),

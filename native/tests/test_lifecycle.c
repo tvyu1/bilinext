@@ -1,6 +1,21 @@
-/* T1.3：生命周期状态机单测（C-43 迁移表回归）。 */
+/* T1.3 / T3.9：生命周期状态机与动作队列单测（C-43 迁移表回归）。 */
 #include "test_main.h"
 #include "bridge/lifecycle.h"
+#include "bridge/action_queue.h"
+
+#include <string.h>
+
+static int g_ks_release_cnt = 0;
+static int g_ao_stop_cnt = 0;
+static int g_to_stop_cnt = 0;
+
+static int mock_keep_screen(int on)
+{
+    if (!on) g_ks_release_cnt++;
+    return 0;
+}
+static void mock_ao_stop(void) { g_ao_stop_cnt++; }
+static void mock_to_stop(void) { g_to_stop_cnt++; }
 
 void test_lifecycle(void)
 {
@@ -75,6 +90,31 @@ void test_lifecycle(void)
     ls_transition(LS_APP_SHOW);
     CHECK_EQ_INT(ls_transition((LifecycleState)99), -1);
     CHECK_EQ_INT(ls_transition((LifecycleState)-1), -1);
+
+    /* 12) T3.9: HIDE 同步调用 keepScreenOn 释放钩子 + 动作队列 */
+    g_ks_release_cnt = 0;
+    g_ao_stop_cnt = 0;
+    g_to_stop_cnt = 0;
+    ls_reset();
+    ls_set_hooks(mock_keep_screen, mock_ao_stop, mock_to_stop);
+    CHECK_EQ_INT(ls_boot(), 0);
+    CHECK_EQ_INT(ls_transition(LS_APP_HIDE), 0);
+    CHECK_EQ_INT(ls_audio_allowed(), 0);
+    CHECK_EQ_INT(g_ks_release_cnt, 1);
+    CHECK_EQ_INT(g_ao_stop_cnt, 1);
+    CHECK_EQ_INT(g_to_stop_cnt, 1);
+
+    aq_clear();
+    CHECK_EQ_INT(aq_push(AQ_OPEN_KEYBOARD, "{\"uuid\":\"kb_1\"}"), 0);
+    CHECK_EQ_INT(aq_push(AQ_SET_VOLUME, "{\"value\":42}"), 0);
+    CHECK_EQ_INT(aq_push(AQ_SET_BRIGHTNESS, "{\"value\":70}"), 0);
+    CHECK_EQ_INT(aq_push(3, "{\"value\":1}"), -1); /* 非法 kind 拒绝 */
+    CHECK_EQ_INT(aq_size(), 3);
+    char aq_buf[256];
+    CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 1);
+    CHECK(strstr(aq_buf, "\"kind\":0") != NULL);
+    aq_clear();
+    CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 0);
 
     /* 收尾：回到 DESTROY，避免影响其它用例 */
     ls_reset();

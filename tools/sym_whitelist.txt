@@ -194,6 +194,14 @@ exit
 floorf
 lroundf
 rint
+
+# ---- M2 T3.1-T3.9: LVGL / OpenSSL EVP_md5 / libc (均已核对设备库) ----
+EVP_Digest
+EVP_md5
+chmod
+roundf
+sleep
+time
 # ---- T2.1 FFmpeg (libavformat/libavcodec/libavutil) + libcurl（实测均存在于设备 libc.so.0 / libcurl.so.4）----
 # 注：abort 仅源自静态 libavutil/libavcodec 的 av_assert0，业务代码禁用 abort（C-23）
 __finite
@@ -311,3 +319,11 @@ exit
 floorf
 lroundf
 rint
+
+# ---- M2 T3.1-T3.9: LVGL / OpenSSL EVP_md5 / libc (均已核对设备库) ----
+EVP_Digest
+EVP_md5
+chmod
+roundf
+sleep
+time
