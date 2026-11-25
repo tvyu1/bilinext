@@ -16,7 +16,7 @@
 | `native/bridge/calib_frame.c/.h` | 校准帧 + 落点十字（M0 探针，M4 前移除） |
 | `native/player/audio_out.c/.h` | 音频输出：**B 路 YAudioModule::writePcm** 优先、tinyalsa 回落；vctl 音量联动 |
 | `native/common/json_lite.c/.h`、`clamp.h` | 无依赖 JSON 取值；数值 clamp |
-| `native/tests/` | 9 个测试源 + `CMakeLists.txt`；**HOST TESTS: 149 checks, 0 failed** |
+| `native/tests/` | 8 个测试源（含 `test_main` 骨架）+ `CMakeLists.txt`；**HOST TESTS: 149 checks, 0 failed** |
 | `native/CMakeLists.txt`、`exports.map` | 交叉构建与符号隔离（仅导出 1 个符号） |
 | `native/third_party/` | FFmpeg n7.1（`decoders=aac,h264,mp3`、`protocols=[]`）、lvgl 9.2.2、libyuv、libsonic、nanopb + `device-libs/`(不入库) + `headers/` |
 | `tools/` | `build_so.sh` `build_ui.ps1` `build_all.ps1` `pack_amr.py` `check_pkg.py` `check_edges.py` `frame_stat.c` `soak.sh` `deploy.sh` `pull_logs.sh` `device_lock.sh` `preflight.sh/.ps1` `test_host.sh` `sym_whitelist.txt` `expect_atoms.txt` `tests/test_pack.py` `toolchain.lock.md` |
