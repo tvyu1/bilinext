@@ -40,5 +40,10 @@ void test_frame_pool(void);
 void test_lifecycle(void);
 void test_probe_map_touch(void);
 void test_play_config(void);
+void test_audio_clock(void);
+void test_av_sync(void);
+void test_perf_stat(void);
+void test_layout_metrics(void);
+void test_danmaku(void);
 
 #endif /* TESTS_TEST_MAIN_H */

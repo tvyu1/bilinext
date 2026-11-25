@@ -456,7 +456,7 @@ export default {
       return null
     },
 
-    /* M1 T2.1 诊断：存在 /userdisk/bilipen/play_test.json 时触发拉流解复用、seek 与 stop */
+    /* M1 T2.1~T2.6 诊断：存在 /userdisk/bilipen/play_test.json 时触发 M1 全链路真机实测 */
     _selfTestPlay() {
       setTimeout(() => {
         try {
@@ -464,25 +464,50 @@ export default {
           const started = bili.playTestAuto()
           jlog('[T2.1] playTestAuto -> ' + started)
           if (started !== 1) return
+          this._playTestActive = true
 
           setTimeout(() => {
             try {
-              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@3s ' + bili.playStats())
+              if (typeof bili.playStats === 'function') jlog('[M1] stats@5s ' + bili.playStats())
+              if (typeof bili.playVdecStats === 'function') jlog('[T2.3] vdec_dm0 ' + bili.playVdecStats())
+              if (typeof bili.playDmToggle === 'function') bili.playDmToggle(1)
+            } catch (e) {}
+          }, 5000)
+
+          setTimeout(() => {
+            try {
+              if (typeof bili.playVdecStats === 'function') jlog('[T2.6] vdec_dm1 ' + bili.playVdecStats())
+              if (typeof bili.playDmToggle === 'function') bili.playDmToggle(0)
+              if (typeof bili.playSetSpeed === 'function') jlog('[T2.2] speed(2.0) -> ' + bili.playSetSpeed(2.0))
+            } catch (e) {}
+          }, 9000)
+
+          setTimeout(() => {
+            try {
+              if (typeof bili.playStats === 'function') jlog('[M1] stats@11s ' + bili.playStats())
+              if (typeof bili.playSetSpeed === 'function') jlog('[T2.2] speed(0.5) -> ' + bili.playSetSpeed(0.5))
+            } catch (e) {}
+          }, 11000)
+
+          setTimeout(() => {
+            try {
+              if (typeof bili.playStats === 'function') jlog('[M1] stats@13s ' + bili.playStats())
+              if (typeof bili.playSetSpeed === 'function') jlog('[T2.2] speed(1.0) -> ' + bili.playSetSpeed(1.0))
               if (typeof bili.playSeek === 'function') jlog('[T2.1] playSeek(30000) -> ' + bili.playSeek(30000))
-            } catch (e) {
-              jlog('[T2.1] seek err: ' + e)
-            }
-          }, 3000)
+            } catch (e) {}
+          }, 13000)
 
           setTimeout(() => {
             try {
-              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@6s ' + bili.playStats())
+              if (typeof bili.playVpBench === 'function') jlog('[T2.5] vpBench(200) -> ' + bili.playVpBench(200))
               if (typeof bili.playStop === 'function') jlog('[T2.1] playStop -> ' + bili.playStop())
-              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@stop ' + bili.playStats())
+              if (typeof bili.playTestHevc === 'function') jlog('[T2.3] testHevc -> ' + bili.playTestHevc())
+              if (typeof bili.playStats === 'function') jlog('[M1] stats@stop ' + bili.playStats())
+              this._playTestActive = false
             } catch (e) {
-              jlog('[T2.1] stop err: ' + e)
+              jlog('[M1] stop err: ' + e)
             }
-          }, 6000)
+          }, 15500)
         } catch (e) {
           jlog('[T2.1] selfTestPlay err: ' + e)
         }
@@ -495,6 +520,7 @@ export default {
     _selfTestFrameBench() {
       setTimeout(() => {
         try {
+          if (this._playTestActive) return
           if (!bili || typeof bili.benchFrames !== 'function') return
           const n = bili.benchFrames(400)
           jlog('benchFrames = ' + n)
@@ -655,7 +681,7 @@ export default {
       try {
         setTimeout(() => {
           this._tick()
-        }, 16)
+        }, 10)
       } catch (e) {
         /* 重挂失败也不抛 */
       }
@@ -670,7 +696,9 @@ export default {
         const need = this.screenW * this.screenH * 4
         if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
 
+        const t0 = Date.now()
         const seq = bili.pull(this.ab)
+        const t1 = Date.now()
         if (seq < 0) {
           if (this._tickCount <= 3) jlog('tick: pull 返回 ' + seq + ' (len=' + need + ')')
           return // -1 无参数 / -2 长度不足 / -3 未 init 或已 hide
@@ -689,6 +717,10 @@ export default {
         }
         this.imgData.data.set(new Uint8ClampedArray(this.ab))
         this.ctx.putImageData(this.imgData, 0, 0)
+        const t2 = Date.now()
+        if (this._playTestActive && typeof bili.notifySys === 'function') {
+          bili.notifySys(JSON.stringify({ type: 'perf', pull_ms: t1 - t0, paint_ms: t2 - t1 }))
+        }
         if (this.lastSeq <= 3) jlog('tick: 上屏 seq=' + seq)
       } catch (e) {
         if ((this._tickCount || 0) <= 5) jlog('tick 异常: ' + e)

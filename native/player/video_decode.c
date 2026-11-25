@@ -1,0 +1,390 @@
+#include "player/video_decode.h"
+#include "player/audio_clock.h"
+#include "player/av_sync.h"
+#include "player/danmaku.h"
+#include "player/perf_stat.h"
+#include "player/viewport.h"
+#include "ui_lvgl/layout_metrics.h"
+#include "bridge/lifecycle.h"
+
+#include <libavutil/imgutils.h>
+#include <libyuv.h>
+
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+static pthread_mutex_t g_vd_mu = PTHREAD_MUTEX_INITIALIZER;
+static FramePool *g_fp = NULL;
+static AVCodecContext *g_cc = NULL;
+static AVFrame *g_frame = NULL;
+static AVRational g_tb = { 1, 1000 };
+static int g_target_w = 0;
+static int g_target_h = 0;
+static int g_dm_on = 0;
+static int64_t g_drop_since_ms = 0;
+static int64_t g_last_reseek_ms = 0;
+static uint32_t g_wait_count = 0;
+static uint32_t g_decoded_count = 0;
+static int g_clear_cnt = 2;
+static VpRect g_last_vp = { -1, -1, -1, -1 };
+
+/* 复用缩放与 BGRA 中间缓冲，禁止每帧重建 */
+static uint8_t *g_ty = NULL;
+static uint8_t *g_tu = NULL;
+static uint8_t *g_tv = NULL;
+static uint8_t *g_bgra = NULL;
+static int g_buf_w = 0;
+static int g_buf_h = 0;
+
+static void vdec_log(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    mkdir("/userdisk/bilipen", 0755);
+    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
+    if (!f) return;
+    fputs(buf, f);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void sleep_ms(int ms)
+{
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+static void free_scratch(void)
+{
+    free(g_ty); g_ty = NULL;
+    free(g_tu); g_tu = NULL;
+    free(g_tv); g_tv = NULL;
+    free(g_bgra); g_bgra = NULL;
+    g_buf_w = 0;
+    g_buf_h = 0;
+}
+
+static int ensure_scratch(int tw, int th)
+{
+    if (tw <= 0 || th <= 0) return -1;
+    if (g_buf_w == tw && g_buf_h == th && g_ty && g_tu && g_tv && g_bgra) return 0;
+
+    free_scratch();
+    int cw = (tw + 1) / 2;
+    int ch = (th + 1) / 2;
+    g_ty = (uint8_t *)malloc((size_t)tw * (size_t)th);
+    g_tu = (uint8_t *)malloc((size_t)cw * (size_t)ch);
+    g_tv = (uint8_t *)malloc((size_t)cw * (size_t)ch);
+    g_bgra = (uint8_t *)malloc((size_t)tw * (size_t)th * 4u);
+    if (!g_ty || !g_tu || !g_tv || !g_bgra) {
+        free_scratch();
+        return -1;
+    }
+    g_buf_w = tw;
+    g_buf_h = th;
+    return 0;
+}
+
+int vdec_set_target(int w, int h)
+{
+    if (w <= 0 || h <= 0) return -1;
+    pthread_mutex_lock(&g_vd_mu);
+    g_target_w = w;
+    g_target_h = h;
+    pthread_mutex_unlock(&g_vd_mu);
+    return 0;
+}
+
+int vdec_stats(char *buf, int cap)
+{
+    return perf_format_json(buf, cap);
+}
+
+void vdec_set_frame_pool(FramePool *fp)
+{
+    pthread_mutex_lock(&g_vd_mu);
+    g_fp = fp;
+    pthread_mutex_unlock(&g_vd_mu);
+}
+
+void vdec_set_danmaku_enabled(int on)
+{
+    __atomic_store_n(&g_dm_on, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int vdec_open(const AVCodecParameters *par, AVRational tb)
+{
+    if (!par) return -1;
+    if (par->codec_id != AV_CODEC_ID_H264) {
+        vdec_log("[T2.3] VDEC_UNSUPPORTED codec=%d", (int)par->codec_id);
+        return -1;
+    }
+
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!codec) {
+        vdec_log("[T2.3] VDEC_NO_DECODER");
+        return -1;
+    }
+
+    AVCodecContext *cc = avcodec_alloc_context3(codec);
+    if (!cc) return -1;
+    if (avcodec_parameters_to_context(cc, par) < 0) {
+        avcodec_free_context(&cc);
+        return -1;
+    }
+    cc->thread_count = 1; /* 单核不超订（T2.3） */
+    cc->flags2 |= AV_CODEC_FLAG2_FAST;
+    cc->skip_loop_filter = AVDISCARD_NONKEY;
+
+    if (avcodec_open2(cc, codec, NULL) < 0) {
+        avcodec_free_context(&cc);
+        return -1;
+    }
+
+    AVFrame *fr = av_frame_alloc();
+    if (!fr) {
+        avcodec_free_context(&cc);
+        return -1;
+    }
+
+    pthread_mutex_lock(&g_vd_mu);
+    if (g_frame) av_frame_free(&g_frame);
+    if (g_cc) avcodec_free_context(&g_cc);
+    g_cc = cc;
+    g_frame = fr;
+    g_tb = tb;
+    g_drop_since_ms = 0;
+    g_last_reseek_ms = 0;
+    g_clear_cnt = 2;
+    g_last_vp = (VpRect){ -1, -1, -1, -1 };
+    __atomic_store_n(&g_wait_count, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_decoded_count, 0, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&g_vd_mu);
+    return 0;
+}
+
+static void render_frame(AVFrame *fr, int64_t pts_ms)
+{
+    if (!ls_render_allowed()) return;
+
+    VpRect vp = vp_current();
+    int tw = vp.w > 0 ? vp.w : g_target_w;
+    int th = vp.h > 0 ? vp.h : g_target_h;
+    int vx = vp.x;
+    int vy = vp.y;
+
+    pthread_mutex_lock(&g_vd_mu);
+    FramePool *fp = g_fp;
+    const LayoutMetrics *lm = lm_get();
+    int fp_w = lm->W;
+    int fp_h = lm->H;
+    if (!fp || fp_w <= 0 || fp_h <= 0) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return;
+    }
+    if (tw <= 0 || th <= 0) {
+        tw = fp_w;
+        th = fp_h;
+        vx = 0;
+        vy = 0;
+    }
+    if (vx < 0) vx = 0;
+    if (vy < 0) vy = 0;
+    if (vx + tw > fp_w) tw = fp_w - vx;
+    if (vy + th > fp_h) th = fp_h - vy;
+    if (tw <= 0 || th <= 0 || ensure_scratch(tw, th) != 0) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return;
+    }
+
+    int64_t t_scale0 = mono_ms();
+    int sw = fr->width;
+    int sh = fr->height;
+    const uint8_t *sy = fr->data[0];
+    const uint8_t *su = fr->data[1];
+    const uint8_t *sv = fr->data[2];
+    int ssy = fr->linesize[0];
+    int ssu = fr->linesize[1];
+    int ssv = fr->linesize[2];
+
+    if (sw == tw && sh == th) {
+        I420ToARGB(sy, ssy, su, ssu, sv, ssv, g_bgra, tw * 4, tw, th);
+    } else {
+        int cw = (tw + 1) / 2;
+        I420Scale(sy, ssy, su, ssu, sv, ssv, sw, sh,
+                  g_ty, tw, g_tu, cw, g_tv, cw, tw, th, kFilterLinear);
+        I420ToARGB(g_ty, tw, g_tu, cw, g_tv, cw, g_bgra, tw * 4, tw, th);
+    }
+    perf_record(PERF_SCALE, mono_ms() - t_scale0);
+
+    int64_t t_commit0 = mono_ms();
+    uint8_t *back = fp_begin_write(fp);
+    if (back) {
+        int fp_stride = fp_w * 4;
+        if (vx != g_last_vp.x || vy != g_last_vp.y || tw != g_last_vp.w || th != g_last_vp.h) {
+            g_last_vp = (VpRect){ vx, vy, tw, th };
+            g_clear_cnt = 2; /* 仅视口变化时清前后两张缓冲背景 */
+        }
+        if (g_clear_cnt > 0 && (vx > 0 || vy > 0 || tw < fp_w || th < fp_h)) {
+            /* #0D0E12 背景填充未覆盖边距（BGRA: 0x12, 0x0E, 0x0D, 0xFF） */
+            size_t total_px = (size_t)fp_w * (size_t)fp_h;
+            uint32_t *p32 = (uint32_t *)back;
+            for (size_t i = 0; i < total_px; i++) {
+                p32[i] = 0xFF0D0E12u;
+            }
+            g_clear_cnt--;
+        }
+        for (int row = 0; row < th; row++) {
+            memcpy(back + (vy + row) * fp_stride + vx * 4, g_bgra + row * tw * 4, (size_t)tw * 4);
+        }
+        if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE)) {
+            dm_tick(pts_ms);
+            dm_render(back + vy * fp_stride + vx * 4, tw, th, fp_stride);
+        }
+        fp_commit(fp);
+        perf_mark(PERF_COMMIT);
+        perf_record(PERF_COMMIT, mono_ms() - t_commit0);
+    }
+    pthread_mutex_unlock(&g_vd_mu);
+}
+
+int vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out)
+{
+    if (need_reseek_out) *need_reseek_out = 0;
+    if (!pkt) return -1;
+
+    pthread_mutex_lock(&g_vd_mu);
+    AVCodecContext *cc = g_cc;
+    AVFrame *fr = g_frame;
+    AVRational tb = g_tb;
+    if (!cc || !fr) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return -1;
+    }
+
+    int64_t t0 = mono_ms();
+    int rc = avcodec_send_packet(cc, pkt);
+    if (rc < 0 && rc != AVERROR(EAGAIN)) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return rc;
+    }
+
+    while (avcodec_receive_frame(cc, fr) == 0) {
+        perf_record(PERF_DECODE, mono_ms() - t0);
+        __atomic_add_fetch(&g_decoded_count, 1, __ATOMIC_RELAXED);
+
+        int64_t pts = fr->best_effort_timestamp;
+        if (pts == AV_NOPTS_VALUE) pts = fr->pts;
+        int64_t vpts_ms = (pts != AV_NOPTS_VALUE)
+                              ? av_rescale_q(pts, tb, (AVRational){ 1, 1000 })
+                              : 0;
+
+        int64_t master = ac_master_ms();
+        int action = (master >= 0) ? pl_av_classify(vpts_ms, master) : AV_RENDER;
+
+        if (action == AV_DROP_NONREF) {
+            int64_t now = mono_ms();
+            if (g_drop_since_ms == 0) g_drop_since_ms = now;
+            else if (now - g_drop_since_ms > 200) {
+                action = AV_RESEEK;
+                g_drop_since_ms = 0;
+            }
+        } else {
+            g_drop_since_ms = 0;
+        }
+
+        if (action == AV_RESEEK) {
+            int64_t now = mono_ms();
+            if (g_last_reseek_ms == 0 || now - g_last_reseek_ms >= 2000) {
+                g_last_reseek_ms = now;
+                cc->skip_frame = AVDISCARD_DEFAULT;
+                if (need_reseek_out) *need_reseek_out = 1;
+                pthread_mutex_unlock(&g_vd_mu);
+                return 0;
+            }
+            /* 冷却期内仅丢非参考帧追赶，避免重复 reseek 风暴 */
+            cc->skip_frame = AVDISCARD_NONREF;
+            t0 = mono_ms();
+            continue;
+        }
+
+        if (action == AV_DROP_NONREF) {
+            cc->skip_frame = AVDISCARD_NONREF;
+            t0 = mono_ms();
+            continue;
+        }
+
+        cc->skip_frame = AVDISCARD_DEFAULT;
+        if (action == AV_SKIP_SCALE) {
+            t0 = mono_ms();
+            continue;
+        }
+
+        if (action == AV_WAIT) {
+            int hold = pl_av_hold_ms(vpts_ms, master);
+            __atomic_add_fetch(&g_wait_count, 1, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&g_vd_mu);
+            if (hold > 0) sleep_ms(hold);
+            render_frame(fr, vpts_ms);
+            pthread_mutex_lock(&g_vd_mu);
+        } else {
+            pthread_mutex_unlock(&g_vd_mu);
+            render_frame(fr, vpts_ms);
+            pthread_mutex_lock(&g_vd_mu);
+        }
+        t0 = mono_ms();
+    }
+
+    pthread_mutex_unlock(&g_vd_mu);
+    return 0;
+}
+
+void vdec_flush(void)
+{
+    pthread_mutex_lock(&g_vd_mu);
+    if (g_cc) {
+        g_cc->skip_frame = AVDISCARD_DEFAULT;
+        avcodec_flush_buffers(g_cc);
+    }
+    g_drop_since_ms = 0;
+    pthread_mutex_unlock(&g_vd_mu);
+}
+
+void vdec_close(void)
+{
+    pthread_mutex_lock(&g_vd_mu);
+    if (g_frame) av_frame_free(&g_frame);
+    if (g_cc) avcodec_free_context(&g_cc);
+    free_scratch();
+    g_drop_since_ms = 0;
+    pthread_mutex_unlock(&g_vd_mu);
+}
+
+uint32_t vdec_wait_count(void)
+{
+    return __atomic_load_n(&g_wait_count, __ATOMIC_RELAXED);
+}
+
+uint32_t vdec_decoded_count(void)
+{
+    return __atomic_load_n(&g_decoded_count, __ATOMIC_RELAXED);
+}

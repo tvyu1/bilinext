@@ -84,10 +84,11 @@ message(STATUS "三方依赖扫描（third_party= ${TP}）")
 
 # ---- 自建静态库（C-18 裁剪范围）----
 tp_static(lvgl     "${TP}/lvgl-build/liblvgl.a"                "${TP}/src/lvgl-9.2.2")
-tp_static(avformat "${TP}/ffmpeg-build/lib/libavformat.a"      "${TP}/ffmpeg-build/include")
-tp_static(avcodec  "${TP}/ffmpeg-build/lib/libavcodec.a"       "${TP}/ffmpeg-build/include")
-tp_static(swscale  "${TP}/ffmpeg-build/lib/libswscale.a"       "${TP}/ffmpeg-build/include")
-tp_static(avutil   "${TP}/ffmpeg-build/lib/libavutil.a"        "${TP}/ffmpeg-build/include")
+tp_static(avformat   "${TP}/ffmpeg-build/lib/libavformat.a"      "${TP}/ffmpeg-build/include")
+tp_static(avcodec    "${TP}/ffmpeg-build/lib/libavcodec.a"       "${TP}/ffmpeg-build/include")
+tp_static(swscale    "${TP}/ffmpeg-build/lib/libswscale.a"       "${TP}/ffmpeg-build/include")
+tp_static(swresample "${TP}/ffmpeg-build/lib/libswresample.a"    "${TP}/ffmpeg-build/include")
+tp_static(avutil     "${TP}/ffmpeg-build/lib/libavutil.a"        "${TP}/ffmpeg-build/include")
 tp_static(yuv      "${TP}/libyuv-build/libyuv.a"               "${TP}/src/libyuv-0ec9f68/include")
 tp_static(sonic    "${TP}/libsonic-build/libsonic.a"           "${TP}/src/sonic-0.2.0")
 tp_static(nanopb   "${TP}/nanopb-build/libnanopb.a"            "${TP}/src/nanopb-0.4.9.3")
@@ -128,9 +129,17 @@ add_library(jsapi_bili SHARED
     bridge/lifecycle.c
     bridge/touch_evdev.c
     player/audio_out.c
+    player/audio_clock.c
+    player/av_sync.c
+    player/perf_stat.c
+    player/video_decode.c
+    player/viewport.c
+    player/danmaku.c
+    player/dm_seg.pb.c
     player/play_config.c
     player/avio_http.c
     player/demux.c
+    ui_lvgl/layout_metrics.c
     common/json_lite.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。

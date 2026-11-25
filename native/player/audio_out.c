@@ -1,4 +1,6 @@
 #include "player/audio_out.h"
+#include "player/audio_clock.h"
+#include "bridge/lifecycle.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -695,22 +697,29 @@ int ao_open(int rate, int channels)
     return -1;   /* HOST 后端本实现不提供播放 */
 }
 
-int ao_write(const int16_t *pcm, int frames)
+static int ao_write_backend(const int16_t *pcm, int frames)
 {
-    if (!pcm || frames <= 0) return -1;
-
     if (g_backend == AO_BACKEND_HOST && g_host_ready) {
         int sv = vctl_volume();
-        if (sv >= 0 && sv < 100 && frames <= 4410) {
-            int i, n = frames * g_channels;
+        if (sv >= 0 && sv < 100) {
+            int off = 0;
             int gn = sv * 256 / 100;
-            for (i = 0; i < n; i++) {
-                long v = (long)pcm[i] * gn / 256;
-                if (v > 32767) v = 32767;
-                if (v < -32768) v = -32768;
-                g_gain_buf[i] = (int16_t)v;
+            while (off < frames) {
+                int chunk = frames - off;
+                if (chunk > 4410) chunk = 4410;
+                int i, n = chunk * g_channels;
+                const int16_t *src = pcm + off * g_channels;
+                for (i = 0; i < n; i++) {
+                    long v = (long)src[i] * gn / 256;
+                    if (v > 32767) v = 32767;
+                    if (v < -32768) v = -32768;
+                    g_gain_buf[i] = (int16_t)v;
+                }
+                int rc = host_write(g_gain_buf, chunk);
+                if (rc < 0) return rc;
+                off += chunk;
             }
-            return host_write(g_gain_buf, frames);
+            return frames;
         }
         return host_write(pcm, frames);
     }
@@ -767,6 +776,15 @@ int ao_write(const int16_t *pcm, int frames)
         return (int)n;
     }
     return -1;
+}
+
+int ao_write(const int16_t *pcm, int frames)
+{
+    if (!pcm || frames <= 0) return -1;
+    if (!ls_audio_allowed()) return 0;        /* C-43：状态机不放行则静默丢帧 */
+    int n = ao_write_backend(pcm, frames);
+    if (n > 0) ac_on_output(n, g_rate);
+    return n;
 }
 
 void ao_close(void)

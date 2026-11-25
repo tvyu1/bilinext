@@ -16,6 +16,11 @@ set(TEST_SRC
     test_lifecycle.c
     test_touch.c
     test_play_config.c
+    test_audio_clock.c
+    test_av_sync.c
+    test_perf_stat.c
+    test_layout_metrics.c
+    test_danmaku.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
@@ -23,12 +28,21 @@ set(TEST_SRC
     ../bridge/lifecycle.c
     ../bridge/touch_evdev.c
     ../player/play_config.c
+    ../player/audio_clock.c
+    ../player/av_sync.c
+    ../player/perf_stat.c
+    ../player/danmaku.c
+    ../player/dm_seg.pb.c
+    ../ui_lvgl/layout_metrics.c
+    ../third_party/src/nanopb-0.4.9.3/pb_common.c
+    ../third_party/src/nanopb-0.4.9.3/pb_decode.c
 )
 
 add_executable(host_tests ${TEST_SRC})
+target_compile_definitions(host_tests PRIVATE HOST_TEST=1)
 
 # native/ 作为 include 根，使 #include "common/clamp.h" 能解析。
-target_include_directories(host_tests PRIVATE ../)
+target_include_directories(host_tests PRIVATE ../ ../third_party/src/nanopb-0.4.9.3)
 
 if(NOT WIN32)
     target_link_libraries(host_tests PRIVATE m)

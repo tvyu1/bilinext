@@ -17,6 +17,11 @@ int main(void)
     test_lifecycle();
     test_probe_map_touch();
     test_play_config();
+    test_audio_clock();
+    test_av_sync();
+    test_perf_stat();
+    test_layout_metrics();
+    test_danmaku();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;

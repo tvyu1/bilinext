@@ -30,10 +30,18 @@
 #include "bridge/probe.h"
 #include "bridge/touch_evdev.h"
 #include "player/audio_out.h"
+#include "player/audio_clock.h"
+#include "player/danmaku.h"
+#include "player/perf_stat.h"
 #include "player/play_config.h"
 #include "player/demux.h"
+#include "player/video_decode.h"
+#include "player/viewport.h"
+#include "ui_lvgl/layout_metrics.h"
 #include "common/json_lite.h"
 
+#include <inttypes.h>
+#include <libavcodec/avcodec.h>
 #include <stdlib.h>
 
 /* 宿主导出（libjsapi_proxy.so）；本 .so 不链接它，由宿主进程按 RTLD_GLOBAL 解析。 */
@@ -120,6 +128,9 @@ static int bili_init_impl(const char *cfg_json)
     }
     g_W = w;
     g_H = h;
+    lm_update(w, h);
+    pl_set_viewport(lm_get()->videoW, lm_get()->videoH, 0);
+    vdec_set_frame_pool(g_fp);
 
     /* 状态机：只有从 DESTROY 出发才走重建入口 ls_boot（C-43）；
      * 其它状态重复 init 视为幂等（C-22），保持原状态。 */
@@ -178,6 +189,7 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         bili_log("[T1.4] lifecycle show 恢复触摸线程 rc=%d", rc2);
     }
     if (next == LS_APP_DESTROY && g_fp) {
+        vdec_set_frame_pool(NULL);
         fp_destroy(g_fp);
         g_fp = NULL;
         g_W = g_H = 0;
@@ -545,16 +557,143 @@ static JSValue js_play_seek(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_NewInt32(ctx, pl_seek((int64_t)ms));
 }
 
+static JSValue js_notify_sys(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *s;
+    char type[32] = { 0 };
+    (void)this_val;
+    if (argc < 1) return JS_NewInt32(ctx, -1);
+    s = JS_ToCString(ctx, argv[0]);
+    if (!s) return JS_NewInt32(ctx, -1);
+
+    if (json_lite_get_str(s, "type", type, sizeof type) != 0) {
+        JS_FreeCString(ctx, s);
+        return JS_NewInt32(ctx, -1);
+    }
+
+    if (strcmp(type, "perf") == 0) {
+        int pull_ms = -1, paint_ms = -1;
+        if (json_lite_get_int(s, "pull_ms", &pull_ms) == 0 && pull_ms >= 0) {
+            perf_record(PERF_PULL, pull_ms);
+        }
+        if (json_lite_get_int(s, "paint_ms", &paint_ms) == 0 && paint_ms >= 0) {
+            perf_record(PERF_PAINT, paint_ms);
+            perf_mark(PERF_PAINT);
+        }
+    }
+    JS_FreeCString(ctx, s);
+    return JS_NewInt32(ctx, 0);
+}
+
 static JSValue js_play_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     uint32_t ap = 0, vp = 0;
-    char buf[160];
+    char buf[256];
     (void)this_val; (void)argc; (void)argv;
     pl_get_stats(&ap, &vp);
     snprintf(buf, sizeof buf,
-             "{\"running\":%d,\"threads\":%d,\"aPkts\":%u,\"vPkts\":%u}",
-             pl_is_running(), pl_thread_count(), (unsigned)ap, (unsigned)vp);
+             "{\"running\":%d,\"threads\":%d,\"aPkts\":%u,\"vPkts\":%u,\"vdec\":%u,\"wait\":%u,\"masterMs\":%" PRId64 "}",
+             pl_is_running(), pl_thread_count(), (unsigned)ap, (unsigned)vp,
+             (unsigned)vdec_decoded_count(), (unsigned)vdec_wait_count(), pl_master_pts_ms());
     return JS_NewString(ctx, buf);
+}
+
+static JSValue js_play_set_speed(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    double sp = 1.0;
+    (void)this_val;
+    if (argc >= 1) JS_ToFloat64(ctx, &sp, argv[0]);
+    return JS_NewInt32(ctx, pl_set_speed((float)sp));
+}
+
+static JSValue js_play_vdec_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    char buf[768];
+    (void)this_val; (void)argc; (void)argv;
+    if (vdec_stats(buf, sizeof buf) != 0) return JS_NewString(ctx, "{}");
+    return JS_NewString(ctx, buf);
+}
+
+static JSValue js_play_vp_bench(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int n = 200;
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &n, argv[0]);
+    if (n <= 0) n = 200;
+    vp_reset_mismatch();
+    for (int i = 0; i < n; i++) {
+        int mode = i % 3;
+        int x = 0, y = 0, w = 0, h = 0;
+        if (lm_video_rect(mode, &x, &y, &w, &h) == 0) {
+            pl_set_viewport(w, h, mode);
+        }
+    }
+    /* 恢复工作台视口 */
+    pl_set_viewport(lm_get()->videoW, lm_get()->videoH, 0);
+    uint32_t mm = vp_mismatch_count();
+    bili_log("[T2.5] VP_BENCH n=%d mismatch=%u threads=%d", n, (unsigned)mm, pl_thread_count());
+    return JS_NewInt32(ctx, (int)mm);
+}
+
+static JSValue js_play_test_hevc(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    AVCodecParameters par;
+    memset(&par, 0, sizeof par);
+    par.codec_type = AVMEDIA_TYPE_VIDEO;
+    par.codec_id = AV_CODEC_ID_HEVC;
+    int rc = vdec_open(&par, (AVRational){ 1, 1000 });
+    return JS_NewInt32(ctx, rc);
+}
+
+static int dm_append_vi(uint8_t *out, int pos, uint64_t v)
+{
+    do {
+        uint8_t b = (uint8_t)(v & 0x7Fu);
+        v >>= 7;
+        if (v) b |= 0x80u;
+        out[pos++] = b;
+    } while (v);
+    return pos;
+}
+
+static int dm_append_test_elem(uint8_t *seg, int pos, int32_t prog_ms, const char *txt)
+{
+    uint8_t sub[128];
+    int p = 0;
+    sub[p++] = 0x10; p = dm_append_vi(sub, p, (uint64_t)(uint32_t)prog_ms);
+    sub[p++] = 0x28; p = dm_append_vi(sub, p, 0xFFFFFFu);
+    int slen = (int)strlen(txt);
+    sub[p++] = 0x3A; p = dm_append_vi(sub, p, (uint64_t)slen);
+    memcpy(sub + p, txt, (size_t)slen); p += slen;
+    seg[pos++] = 0x0A;
+    pos = dm_append_vi(seg, pos, (uint64_t)p);
+    memcpy(seg + pos, sub, (size_t)p);
+    return pos + p;
+}
+
+static JSValue js_play_dm_toggle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int on = 0;
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &on, argv[0]);
+    if (on) {
+        uint8_t seg[512];
+        int pos = 0;
+        pos = dm_append_test_elem(seg, pos, 500, "BILIPEN DM 1");
+        pos = dm_append_test_elem(seg, pos, 1500, "BILIPEN DM 2");
+        pos = dm_append_test_elem(seg, pos, 3000, "BILIPEN DM 3");
+        pos = dm_append_test_elem(seg, pos, 6000, "BILIPEN DM 4");
+        pos = dm_append_test_elem(seg, pos, 8000, "BILIPEN DM 5");
+        dm_load_seg(seg, (size_t)pos);
+        vdec_set_danmaku_enabled(1);
+        bili_log("[T2.6] DM_ON tracks=%d", dm_track_count());
+    } else {
+        vdec_set_danmaku_enabled(0);
+        dm_clear();
+        bili_log("[T2.6] DM_OFF");
+    }
+    return JS_NewInt32(ctx, dm_track_count());
 }
 
 /* ---------------------------------------------------------------- M0 诊断 */
@@ -596,10 +735,16 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),
     JS_CFUNC_DEF("audioVolumeDump", 1, js_audio_volume_dump),
     JS_CFUNC_DEF("audioProbeDevices", 0, js_audio_probe_devices),
+    JS_CFUNC_DEF("notifySys", 1, js_notify_sys),
     JS_CFUNC_DEF("playTestAuto", 0, js_play_test_auto),
     JS_CFUNC_DEF("playStop", 0, js_play_stop),
     JS_CFUNC_DEF("playSeek", 1, js_play_seek),
     JS_CFUNC_DEF("playStats", 0, js_play_stats),
+    JS_CFUNC_DEF("playSetSpeed", 1, js_play_set_speed),
+    JS_CFUNC_DEF("playVdecStats", 0, js_play_vdec_stats),
+    JS_CFUNC_DEF("playVpBench", 1, js_play_vp_bench),
+    JS_CFUNC_DEF("playTestHevc", 0, js_play_test_hevc),
+    JS_CFUNC_DEF("playDmToggle", 1, js_play_dm_toggle),
     JS_CFUNC_DEF("debugLog", 1, js_debug_log),
 };
 #define BILI_FUNC_COUNT ((int)(sizeof bili_funcs / sizeof bili_funcs[0]))
