@@ -349,6 +349,43 @@ static JSValue js_audio_probe(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, b);
 }
 
+/* bili.audioProbeDevices() -> int：逐个尝试 PCM 设备名（M0 诊断） */
+static JSValue js_audio_probe_devices(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, ao_probe_devices());
+}
+
+/* bili.audioVolumeDump(tag) -> int：枚举 mixin 控件里的 volume 项（M0 诊断） */
+static JSValue js_audio_volume_dump(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *tag = "t";
+    int rc;
+
+    (void)this_val;
+    if (argc >= 1) {
+        const char *t = JS_ToCString(ctx, argv[0]);
+        if (t) tag = t;
+        rc = ao_volume_dump(tag);
+        if (t) JS_FreeCString(ctx, t);
+        return JS_NewInt32(ctx, rc);
+    }
+    return JS_NewInt32(ctx, ao_volume_dump(tag));
+}
+
+/* bili.audioToneAsync(ms) -> int：异步播放自检音（不阻塞 JS） */
+static JSValue js_audio_tone_async(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int ms = 5000;
+    int rc;
+
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &ms, argv[0]);
+    rc = ao_selftest_tone_async(ms);
+    bili_log("[T1.6] audioToneAsync(%d) -> %d", ms, rc);
+    return JS_NewInt32(ctx, rc);
+}
+
 /* bili.audioTone(ms) -> int：播 1 kHz 方波自检音（M0 用，M4 前移除） */
 static JSValue js_audio_tone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -393,6 +430,9 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("touchStats", 0, js_touch_stats),
     JS_CFUNC_DEF("audioProbe", 0, js_audio_probe),
     JS_CFUNC_DEF("audioTone", 1, js_audio_tone),
+    JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),
+    JS_CFUNC_DEF("audioVolumeDump", 1, js_audio_volume_dump),
+    JS_CFUNC_DEF("audioProbeDevices", 0, js_audio_probe_devices),
     JS_CFUNC_DEF("debugLog", 1, js_debug_log),
 };
 #define BILI_FUNC_COUNT ((int)(sizeof bili_funcs / sizeof bili_funcs[0]))

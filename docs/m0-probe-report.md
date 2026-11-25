@@ -102,9 +102,24 @@
 —— 视频侧 `YAudioModule::writePcm` 进程内直写、下拉菜单走 SoundPlayer 守护进程，两者最终都汇合到
 `libydhal_audio → libtinyalsa → /dev/snd/pcmC0D0p`（S16_LE、阻塞 `pcm_writei`）。
 
-尚未闭环（需人工听测）：
-1. 自检音**是否可闻**，以及下拉系统音量条能否改变响度（若不能 → 按失败退路转 B 路）；
-2. Type-C 耳机插拔的路由切换与是否爆音。
+### 7.1 听测结果与音量归因
+
+| 项 | 结果 |
+| --- | --- |
+| 自检音可闻 | **是**（Y09 扬声器，1 kHz 方波 800 ms） |
+| 系统音量条生效 | **否**（直出路径绕过了系统音量） |
+| 用户听感 | 音量为最大/最小档时响度无变化 |
+
+**根因**：`/etc/asound.conf` 的 softvol 链路指向 card 1，本机只有 card 0：
+`default/speaker/spk_softvol/plughw:1,0/hw:1,0` 的 `snd_pcm_open` 全部 `rc=-2`，仅 `hw:0,0`/`plughw:0,0` 可开。
+系统音频由 HAL 直连 card0 并在软件层做音量，故直写 PCM 无法继承。
+
+**已做的缓解**：`audio_out.c` 加软件增益，跟随混音器控件 `DAC LINEOUT Volume`（0..30）：
+`[T1.6][vol] 绑定控件 DAC LINEOUT Volume range 0..30` / `音量 v=26 -> gain=221/256`。
+
+**未闭环**（U-05 后续）：
+1. 系统音量完全联动需走宿主/HAL 路径（`YAudioModule::writePcm` 或 `libydhal_audio` 的 vtable），属 C++/不透明 ABI；
+2. Type-C 耳机插拔路由（`DAC HPMIX Volume` 与 codec 的 Playback Path）尚未实测。
 
 ## 8. 待补项
 

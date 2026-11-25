@@ -42,4 +42,16 @@ int ao_last_error(void);
  * 返回 0 成功；<0 失败（-1 未打开 / -2 打开失败 / -3 写失败）。M4 前移除。 */
 int ao_selftest_tone(int duration_ms);
 
+/* M0 诊断：枚举并打印所有 volume 类混音器控件的当前值（tag 用于区分采样时刻）。
+ * 用于定位"系统音量条改的到底是哪个控件"。返回找到的控件数，<0 为错误。 */
+int ao_volume_dump(const char *tag);
+
+/* M0 诊断：逐个尝试常见 PCM 设备名（default/speaker/spk_softvol/plughw:1,0/hw:1,0/hw:0,0），
+ * 打印每个的 snd_pcm_open 返回码。用于定位"能走系统 softvol 的通路"。 */
+int ao_probe_devices(void);
+
+/* 异步自检音：在独立线程里播放 duration_ms 毫秒，立即返回（不阻塞 JS 线程），
+ * 便于播放期间轮询音量控件值（T1.6 音量归因诊断）。返回 0 已启动，<0 失败。 */
+int ao_selftest_tone_async(int duration_ms);
+
 #endif /* PLAYER_AUDIO_OUT_H */

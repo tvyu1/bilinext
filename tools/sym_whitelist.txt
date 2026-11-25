@@ -47,6 +47,9 @@ clock_gettime
 poll
 pthread_create
 pthread_join
+pthread_attr_init
+pthread_attr_destroy
+pthread_attr_setdetachstate
 
 # ---- T1.1 起：QuickJS C 模块注册 + 探测链 ----
 # 宿主契约（实测反推，见 README D-32）：

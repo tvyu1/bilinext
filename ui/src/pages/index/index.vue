@@ -399,11 +399,25 @@ export default {
             jlog('audio: 原生未提供 audioProbe')
             return
           }
+          if (typeof bili.audioProbeDevices === 'function') bili.audioProbeDevices()
           const b = bili.audioProbe()
           jlog('audio backend = ' + b + '（1=ALSA 2=HOST仅探测 0=无）')
-          if (b === 1 && typeof bili.audioTone === 'function') {
-            const rc = bili.audioTone(800)
-            jlog('audio tone rc=' + rc)
+          if (b === 1 && typeof bili.audioToneAsync === 'function') {
+            /* 音量归因诊断：先 dump 一次，再异步播 8 秒，播放期间每 2 秒 dump 一次，
+             * 用户在这段时间里调下拉音量条，日志里哪个控件的值变了就是"系统音量"的真实落点。 */
+            try {
+              if (typeof bili.audioVolumeDump === 'function') bili.audioVolumeDump('pre')
+            } catch (e) {}
+            const rc = bili.audioToneAsync(20000)
+            jlog('audio toneAsync rc=' + rc)
+            const marks = ['t2','t4','t6','t8','t10','t12','t14','t16','t18','t20']
+            marks.forEach((tag, i) => {
+              setTimeout(() => {
+                try {
+                  if (typeof bili.audioVolumeDump === 'function') bili.audioVolumeDump(tag)
+                } catch (e) {}
+              }, (i + 1) * 2000)
+            })
           }
         } catch (e) {
           jlog('audio selftest err: ' + e)

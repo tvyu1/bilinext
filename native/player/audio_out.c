@@ -4,6 +4,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -58,6 +60,12 @@ typedef struct {
 } ta_bind;
 
 /* 全局状态 */
+static void *g_vmix;                  /* 常开的 mixer 句柄（void* 避开前置类型依赖） */
+static void *g_vctl;                  /* "DAC LINEOUT Volume" 控件 */
+static int g_vmin, g_vmax;            /* 控件范围 */
+static int g_gain_num = 256, g_gain_den = 256;  /* 软件增益（Q8），默认 1.0 */
+static int g_vol_last = -1;
+
 static int g_backend = AO_BACKEND_NONE;
 static int g_last_err;
 static int g_rate = 44100;
@@ -213,6 +221,183 @@ static int host_symbol_present(void)
     return sym != NULL;
 }
 
+/* ---------------- tinyalsa mixer（音量诊断） ---------------- */
+typedef struct ta_mixer ta_mixer;
+typedef struct mixer_ctl ta_mixer_ctl;
+
+typedef ta_mixer *(*mx_open_fn)(unsigned int card);
+typedef void (*mx_close_fn)(ta_mixer *mixer);
+typedef unsigned int (*mx_num_fn)(const ta_mixer *mixer);
+typedef ta_mixer_ctl *(*mx_get_ctl_fn)(const ta_mixer *mixer, unsigned int idx);
+typedef const char *(*mx_name_fn)(const ta_mixer_ctl *ctl);
+typedef int (*mx_val_fn)(const ta_mixer_ctl *ctl, unsigned int id);
+typedef int (*mx_min_fn)(const ta_mixer_ctl *ctl, unsigned int id);
+typedef int (*mx_max_fn)(const ta_mixer_ctl *ctl, unsigned int id);
+
+static struct {
+    mx_open_fn open;
+    mx_close_fn close;
+    mx_num_fn num_ctls;
+    mx_get_ctl_fn get_ctl;
+    mx_name_fn name;
+    mx_val_fn value;
+    mx_min_fn vmin;
+    mx_max_fn vmax;
+} g_mx;
+
+static int mx_load(void)
+{
+    if (g_mx.open) return 0;
+    if (!g_ta.lib && ta_load() != 0) return -1;
+    g_mx.open = (mx_open_fn)dlsym(g_ta.lib, "mixer_open");
+    g_mx.close = (mx_close_fn)dlsym(g_ta.lib, "mixer_close");
+    g_mx.num_ctls = (mx_num_fn)dlsym(g_ta.lib, "mixer_get_num_ctls");
+    g_mx.get_ctl = (mx_get_ctl_fn)dlsym(g_ta.lib, "mixer_get_ctl");
+    g_mx.name = (mx_name_fn)dlsym(g_ta.lib, "mixer_ctl_get_name");
+    g_mx.value = (mx_val_fn)dlsym(g_ta.lib, "mixer_ctl_get_value");
+    g_mx.vmin = (mx_min_fn)dlsym(g_ta.lib, "mixer_ctl_get_range_min");
+    g_mx.vmax = (mx_max_fn)dlsym(g_ta.lib, "mixer_ctl_get_range_max");
+    if (!g_mx.open || !g_mx.close || !g_mx.num_ctls || !g_mx.get_ctl || !g_mx.name || !g_mx.value) {
+        memset(&g_mx, 0, sizeof g_mx);
+        return -1;
+    }
+    return 0;
+}
+
+static void *tone_thread(void *arg)
+{
+    int ms = (int)(long)arg;
+    ao_selftest_tone(ms);
+    return NULL;
+}
+
+int ao_selftest_tone_async(int duration_ms)
+{
+    pthread_t th;
+    pthread_attr_t attr;
+
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, tone_thread, (void *)(long)duration_ms) != 0) {
+        pthread_attr_destroy(&attr);
+        return -1;
+    }
+    pthread_attr_destroy(&attr);
+    return 0;
+}
+
+int ao_probe_devices(void)
+{
+    static const char *names[] = { "default", "speaker", "spk_softvol", "plughw:1,0", "hw:1,0", "hw:0,0", "plughw:0,0" };
+    unsigned i;
+
+    if (alsa_load() != 0) {
+        ao_log("[T1.6][dev] alsa-lib 不可用");
+        return -1;
+    }
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snd_pcm_t *p = NULL;
+        int rc = g_alsa.open(&p, names[i], 0 /*playback*/, 0);
+        ao_log("[T1.6][dev] %s -> rc=%d%s", names[i], rc, rc == 0 ? " (可打开)" : "");
+        if (rc == 0 && p) g_alsa.close(p);
+    }
+    return 0;
+}
+
+int ao_volume_dump(const char *tag)
+{
+    ta_mixer *mx;
+    unsigned int n, i;
+    int found = 0;
+
+    if (mx_load() != 0) {
+        ao_log("[T1.6][vol %s] mixer API 不可用", tag ? tag : "-");
+        return -1;
+    }
+    mx = g_mx.open(0);
+    if (!mx) {
+        ao_log("[T1.6][vol %s] mixer_open(0) 失败", tag ? tag : "-");
+        return -2;
+    }
+    n = g_mx.num_ctls(mx);
+    for (i = 0; i < n; i++) {
+        ta_mixer_ctl *c = g_mx.get_ctl(mx, i);
+        const char *name;
+        int v, lo, hi;
+
+        if (!c) continue;
+        name = g_mx.name(c);
+        if (!name || !strstr(name, "olume")) continue;
+        v = g_mx.value(c, 0);
+        lo = g_mx.vmin ? g_mx.vmin(c, 0) : 0;
+        hi = g_mx.vmax ? g_mx.vmax(c, 0) : 0;
+        ao_log("[T1.6][vol %s] %s = %d (range %d..%d)", tag ? tag : "-", name, v, lo, hi);
+        found++;
+    }
+    g_mx.close(mx);
+    ao_log("[T1.6][vol %s] 共 %d 个 volume 控件", tag ? tag : "-", found);
+    return found;
+}
+
+/* 绑定播放音量控件（设备实测名 "DAC LINEOUT Volume"，范围 0..30）。
+ * 系统若通过该控件调音量，我们跟随它做软件增益；否则该值不变、增益保持 1.0。 */
+static int vol_bind(void)
+{
+    unsigned int n, i;
+
+    if (g_vctl) return 0;
+    if (mx_load() != 0) return -1;
+    if (!g_vmix) g_vmix = (void *)g_mx.open(0);
+    if (!g_vmix) return -1;
+
+    n = g_mx.num_ctls((const ta_mixer *)g_vmix);
+    for (i = 0; i < n; i++) {
+        ta_mixer_ctl *c = g_mx.get_ctl((const ta_mixer *)g_vmix, i);
+        const char *name;
+        if (!c) continue;
+        name = g_mx.name(c);
+        if (!name) continue;
+        if (strstr(name, "DAC LINEOUT Volume") || strstr(name, "Master Playback Volume")) {
+            g_vctl = (void *)c;
+            g_vmin = g_mx.vmin ? g_mx.vmin(c, 0) : 0;
+            g_vmax = g_mx.vmax ? g_mx.vmax(c, 0) : 0;
+            ao_log("[T1.6][vol] 绑定控件 %s range %d..%d", name, g_vmin, g_vmax);
+            return 0;
+        }
+    }
+    ao_log("[T1.6][vol] 未找到播放音量控件，软件增益固定 1.0");
+    return -1;
+}
+
+/* 从控件值刷新软件增益（每秒最多查一次；查询本身很轻）。 */
+static void vol_refresh(void)
+{
+    static long long last_ms;
+    long long now = 0;
+    struct timespec ts;
+    int v;
+
+    if (!g_vctl || g_vmax <= g_vmin) return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    if (last_ms && now - last_ms < 1000) return;
+    last_ms = now;
+
+    v = g_mx.value((const ta_mixer_ctl *)g_vctl, 0);
+    if (v == g_vol_last) return;
+    g_vol_last = v;
+    if (v < g_vmin) v = g_vmin;
+    if (v > g_vmax) v = g_vmax;
+    /* 用"比例"而非 dB：值 0 时静音，最大值 1.0 */
+    g_gain_num = (v - g_vmin) * 256 / (g_vmax - g_vmin);
+    g_gain_den = 256;
+    ao_log("[T1.6][vol] 音量 v=%d -> gain=%d/256", v, g_gain_num);
+}
+
+/* 软件增益缓冲（ao_write 是 const 入参，需拷贝） */
+static int16_t g_gain_buf[4410 * 2];
+
+
 /* ---------------- 公开接口 ---------------- */
 
 int ao_probe(void)
@@ -292,7 +477,23 @@ int ao_write(const int16_t *pcm, int frames)
     if (!pcm || frames <= 0) return -1;
 
     if (g_ta_pcm) {
-        int rc = g_ta.writei(g_ta_pcm, pcm, (unsigned int)frames);
+        int rc;
+        const int16_t *out = pcm;
+
+        /* 软件增益跟随系统音量控件（若其值变化） */
+        vol_bind();
+        vol_refresh();
+        if (g_gain_num != g_gain_den && frames <= 4410) {
+            int i, n = frames * g_channels;
+            for (i = 0; i < n; i++) {
+                long v = (long)pcm[i] * g_gain_num / g_gain_den;
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                g_gain_buf[i] = (int16_t)v;
+            }
+            out = g_gain_buf;
+        }
+        rc = g_ta.writei(g_ta_pcm, out, (unsigned int)frames);
         /* 实测：本机 tinyalsa 的 pcm_writei 成功时返回"已写帧数"（4410），
          * 不是 0；只有负值才是错误。首帧打点一次便于确认。 */
         if (rc < 0) {
