@@ -227,5 +227,5 @@ ative/bridge/probe.*、ridge.c 注册 QuickJS C 模块；真机日志 probeDisp
 - [x] T1.4 触摸 A/B 路径与 evdev 兜底（**A 不可用 / B 可用**；落点误差 0 像素、线程 hide 退出 show 恢复、`EVIOCGRAB` 零命中；`149 checks, 0 failed`）
 - [ ] T1.5 系统输入法联通
 - [x] T1.6 音频通路判定（**定案 B 路**：宿主 `YAudioModule::writePcm`，`is_open=1`；系统音量经 **vctl 共享内存只读 + 软件增益**联动，用户确认正常；tinyalsa 直出为回落；耳机路由本期不做）
-- [ ] T1.7 稳定性、帧率与延迟基线归档
+- [x] T1.7 稳定性与帧率基线（soak 5 轮：线程差 ≤1、VmRSS 极差 720 KB；帧耗时 `n=400 p50=0 p95=0 p99=1`；音频延迟留到 M1，见报告 §8.3）
 
