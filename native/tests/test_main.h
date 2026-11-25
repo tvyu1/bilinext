@@ -45,5 +45,10 @@ void test_av_sync(void);
 void test_perf_stat(void);
 void test_layout_metrics(void);
 void test_danmaku(void);
+void test_layout_ui(void);
+void test_card_fit(void);
+void test_player_bar(void);
+void test_search_layout(void);
+void test_gesture_map(void);
 
 #endif /* TESTS_TEST_MAIN_H */

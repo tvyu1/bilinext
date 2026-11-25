@@ -140,6 +140,15 @@ add_library(jsapi_bili SHARED
     player/avio_http.c
     player/demux.c
     ui_lvgl/layout_metrics.c
+    ui_lvgl/theme.c
+    ui_lvgl/dither.c
+    ui_lvgl/font_atlas.c
+    ui_lvgl/ui_shell.c
+    ui_lvgl/page_home.c
+    ui_lvgl/page_player.c
+    ui_lvgl/page_cinema.c
+    ui_lvgl/page_search.c
+    ui_lvgl/gesture.c
     common/json_lite.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。

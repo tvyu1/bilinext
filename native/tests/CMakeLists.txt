@@ -21,6 +21,11 @@ set(TEST_SRC
     test_perf_stat.c
     test_layout_metrics.c
     test_danmaku.c
+    test_layout_ui.c
+    test_card_fit.c
+    test_player_bar.c
+    test_search_layout.c
+    test_gesture_map.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
@@ -34,6 +39,14 @@ set(TEST_SRC
     ../player/danmaku.c
     ../player/dm_seg.pb.c
     ../ui_lvgl/layout_metrics.c
+    ../ui_lvgl/theme.c
+    ../ui_lvgl/dither.c
+    ../ui_lvgl/font_atlas.c
+    ../ui_lvgl/ui_shell.c
+    ../ui_lvgl/page_home.c
+    ../ui_lvgl/page_player.c
+    ../ui_lvgl/page_search.c
+    ../ui_lvgl/gesture.c
     ../third_party/src/nanopb-0.4.9.3/pb_common.c
     ../third_party/src/nanopb-0.4.9.3/pb_decode.c
 )

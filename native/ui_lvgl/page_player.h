@@ -1,0 +1,20 @@
+#ifndef UI_LVGL_PAGE_PLAYER_H
+#define UI_LVGL_PAGE_PLAYER_H
+
+#include <stdint.h>
+
+/* T3.3 播放器工作台态页（C-36 / C-42） */
+int  pg_player_build(void);
+void pg_player_destroy(void);
+void pg_player_set_progress(int64_t pos_ms, int64_t dur_ms); /* 入参一律毫秒 */
+int  pg_player_bar_ratio_q10(void);                           /* 0..1024，供单测 */
+int  pg_player_video_rect(int *x, int *y, int *w, int *h);    /* 代理 vp_current() */
+void pg_player_seek_by_dx(int delta_ms);
+int  pg_player_format_ms(int64_t ms, char *buf, int cap);
+
+#ifndef HOST_TEST
+#include "lvgl.h"
+lv_obj_t *page_player_create(lv_obj_t *parent);
+#endif
+
+#endif /* UI_LVGL_PAGE_PLAYER_H */

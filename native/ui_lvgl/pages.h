@@ -1,0 +1,78 @@
+#ifndef UI_LVGL_PAGES_H
+#define UI_LVGL_PAGES_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef HOST_TEST
+#include "lvgl.h"
+#include "bridge/frame_pool.h"
+#endif
+
+enum {
+    PAGE_HOME = 0,
+    PAGE_PLAYER,
+    PAGE_CINEMA,
+    PAGE_SEARCH,
+    PAGE_COUNT
+};
+
+typedef struct {
+    long long id;
+    const char *bvid;
+    const char *title;
+    const char *cover;
+    const char *up;
+    int dur_s;
+    int tab;
+} HomeItem;
+
+typedef struct {
+    int (*feed)(int tab, int page, HomeItem **out, int *n);
+    void (*release)(HomeItem *p);
+} HomeFeedSource;
+
+void        page_home_bind(const HomeFeedSource *src);
+const char *page_home_cover_url(char *buf, size_t n, const HomeItem *it, int cardW, int coverH);
+
+void ui_show(int page_id);
+int  ui_current(void);
+int  ui_handle_back(void);
+
+#ifndef HOST_TEST
+int       ui_init(FramePool *fp, int w, int h);
+void      ui_deinit(void);
+void      ui_tick(void);
+void      ui_feed_touch(int x, int y, int phase);
+void      ui_dbg_rect(const char *tag, lv_obj_t *o);
+
+lv_obj_t *page_home_create(lv_obj_t *parent);
+void      page_home_destroy(void);
+void      page_home_set_tab(int tab);
+
+lv_obj_t *page_cinema_create(lv_obj_t *parent);
+void      page_cinema_destroy(void);
+int       page_cinema_mode(void);
+int       page_cinema_set_mode(int mode);
+void      page_cinema_touch(void);
+void      page_cinema_dblclick(void);
+#endif
+
+/* T3.6 手势枚举（C-37） */
+enum {
+    GS_NONE = 0,
+    GS_BRIGHT,
+    GS_VOLUME,
+    GS_SPEED,
+    GS_SEEK,
+    GS_PASS_SYS,
+    GS_PODCAST
+};
+
+typedef struct {
+    int action;
+    int value;
+    int delta_ms;
+} GsResult;
+
+#endif /* UI_LVGL_PAGES_H */

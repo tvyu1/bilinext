@@ -31,6 +31,22 @@ void lm_update(int W, int H)
     m.videoH = (int)lroundf((float)m.videoW * 9.0f / 16.0f);
     m.dmFont = lm_clampi((int)lroundf((float)H * 0.08f), 12, 20);
     m.trackCount = lm_clampi((int)floorf((float)m.videoH * 0.75f / (float)(m.dmFont + 4)), 4, 8);
+
+    /* T3.1 补齐 UI 字段（上方 T2.5 四条公式禁止修改） */
+    m.pad       = (int)lroundf(8.0f * m.s);
+    m.navW      = (int)lroundf(44.0f * m.s);
+    m.barH      = (int)lroundf(22.0f * m.s);
+    m.topH      = (int)lroundf(40.0f * m.s);
+    m.cardH     = H - 2 * m.pad;
+    m.coverH    = (int)lroundf((float)m.cardH * 0.64f);
+    int cw_lo   = (int)lroundf(170.0f * m.s);
+    int cw_hi   = (int)lroundf((float)(W - m.navW) * 0.42f);
+    if (cw_lo > cw_hi) cw_lo = cw_hi;
+    m.cardW     = lm_clampi((int)lroundf((float)m.coverH * 16.0f / 9.0f), cw_lo, cw_hi);
+    m.fontTitle = lm_clampi((int)lroundf(13.0f * m.s), 12, 22);
+    m.fontBody  = lm_clampi((int)lroundf(12.0f * m.s), 11, 20);
+    m.fontMeta  = lm_clampi((int)lroundf(10.0f * m.s), 10, 16);
+
     g_lm = m;
 }
 

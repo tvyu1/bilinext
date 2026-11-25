@@ -22,6 +22,11 @@ int main(void)
     test_perf_stat();
     test_layout_metrics();
     test_danmaku();
+    test_layout_ui();
+    test_card_fit();
+    test_player_bar();
+    test_search_layout();
+    test_gesture_map();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;
