@@ -98,6 +98,7 @@ export default {
         this._bindBackAndTouch()
         this._selfTestIme()
         this._selfTestAudio()
+        this._selfTestPlay()
         this._selfTestFrameBench()
       })
     })
@@ -453,6 +454,39 @@ export default {
         jlog('readSystemVolume err: ' + e)
       }
       return null
+    },
+
+    /* M1 T2.1 诊断：存在 /userdisk/bilipen/play_test.json 时触发拉流解复用、seek 与 stop */
+    _selfTestPlay() {
+      setTimeout(() => {
+        try {
+          if (!bili || typeof bili.playTestAuto !== 'function') return
+          const started = bili.playTestAuto()
+          jlog('[T2.1] playTestAuto -> ' + started)
+          if (started !== 1) return
+
+          setTimeout(() => {
+            try {
+              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@3s ' + bili.playStats())
+              if (typeof bili.playSeek === 'function') jlog('[T2.1] playSeek(30000) -> ' + bili.playSeek(30000))
+            } catch (e) {
+              jlog('[T2.1] seek err: ' + e)
+            }
+          }, 3000)
+
+          setTimeout(() => {
+            try {
+              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@6s ' + bili.playStats())
+              if (typeof bili.playStop === 'function') jlog('[T2.1] playStop -> ' + bili.playStop())
+              if (typeof bili.playStats === 'function') jlog('[T2.1] stats@stop ' + bili.playStats())
+            } catch (e) {
+              jlog('[T2.1] stop err: ' + e)
+            }
+          }, 6000)
+        } catch (e) {
+          jlog('[T2.1] selfTestPlay err: ' + e)
+        }
+      }, 1500)
     },
 
     /* T1.7：帧率基线采样（M0 专用）。

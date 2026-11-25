@@ -30,7 +30,11 @@
 #include "bridge/probe.h"
 #include "bridge/touch_evdev.h"
 #include "player/audio_out.h"
+#include "player/play_config.h"
+#include "player/demux.h"
 #include "common/json_lite.h"
+
+#include <stdlib.h>
 
 /* 宿主导出（libjsapi_proxy.so）；本 .so 不链接它，由宿主进程按 RTLD_GLOBAL 解析。 */
 extern int registerCModuleLoader(const char *name,
@@ -163,9 +167,10 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         return JS_NewInt32(ctx, -2);
     }
     if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+        pl_stop();                       /* 后台/销毁时立即停止拉流与解复用线程（C-22 / C-43） */
         touch_stop();                    /* 触摸线程必须随退后台退出（T1.4 判据 3） */
         ao_close();                      /* 音频句柄必须立刻释放（§3.4 / C-32） */
-        bili_log("[T1.6] lifecycle(%d) 已关闭音频", (int)next);
+        bili_log("[T1.6] lifecycle(%d) 已关闭音频与播放", (int)next);
     }
     if (next == LS_APP_SHOW && g_touch_wanted) {
         /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
@@ -489,6 +494,69 @@ static JSValue js_audio_tone(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_NewInt32(ctx, rc);
 }
 
+/* ---------------------------------------------------------------- M1 T2.1 诊断，M4 前移除 */
+static JSValue js_play_test_auto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    FILE *f;
+    char *buf;
+    size_t n;
+    PlayConfig cfg;
+    char err[64];
+    int rc;
+
+    (void)this_val; (void)argc; (void)argv;
+    f = fopen("/userdisk/bilipen/play_test.json", "rb");
+    if (!f) return JS_NewInt32(ctx, 0);
+
+    buf = (char *)malloc(8192);
+    if (!buf) {
+        fclose(f);
+        return JS_NewInt32(ctx, -3);
+    }
+    n = fread(buf, 1, 8191, f);
+    fclose(f);
+    buf[n] = '\0';
+
+    err[0] = '\0';
+    rc = pc_from_playurl_json(buf, 360, &cfg, err, sizeof err);
+    free(buf);
+    if (rc != 0) {
+        bili_log("[T2.1] playTestAuto parse rc=%d err=%s", rc, err);
+        return JS_NewInt32(ctx, rc);
+    }
+
+    rc = pl_start(&cfg);
+    bili_log("[T2.1] playTestAuto rc=%d video=%d threads=%d err=%s",
+             rc, cfg.has_video, pl_thread_count(), err);
+    return JS_NewInt32(ctx, rc == 0 ? 1 : rc);
+}
+
+static JSValue js_play_stop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, pl_stop());
+}
+
+static JSValue js_play_seek(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int ms = 0;
+    (void)this_val;
+    if (argc >= 1) JS_ToInt32(ctx, &ms, argv[0]);
+    return JS_NewInt32(ctx, pl_seek((int64_t)ms));
+}
+
+static JSValue js_play_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    uint32_t ap = 0, vp = 0;
+    char buf[160];
+    (void)this_val; (void)argc; (void)argv;
+    pl_get_stats(&ap, &vp);
+    snprintf(buf, sizeof buf,
+             "{\"running\":%d,\"threads\":%d,\"aPkts\":%u,\"vPkts\":%u}",
+             pl_is_running(), pl_thread_count(), (unsigned)ap, (unsigned)vp);
+    return JS_NewString(ctx, buf);
+}
+
 /* ---------------------------------------------------------------- M0 诊断 */
 /* bili.debugLog(msg) -> int
  * 仅用于 M0 阶段把 JS 侧异常/状态写进 /userdisk/bilipen/debug.log（C-40 的统一落点），
@@ -528,6 +596,10 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("audioToneAsync", 1, js_audio_tone_async),
     JS_CFUNC_DEF("audioVolumeDump", 1, js_audio_volume_dump),
     JS_CFUNC_DEF("audioProbeDevices", 0, js_audio_probe_devices),
+    JS_CFUNC_DEF("playTestAuto", 0, js_play_test_auto),
+    JS_CFUNC_DEF("playStop", 0, js_play_stop),
+    JS_CFUNC_DEF("playSeek", 1, js_play_seek),
+    JS_CFUNC_DEF("playStats", 0, js_play_stats),
     JS_CFUNC_DEF("debugLog", 1, js_debug_log),
 };
 #define BILI_FUNC_COUNT ((int)(sizeof bili_funcs / sizeof bili_funcs[0]))

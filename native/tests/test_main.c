@@ -16,6 +16,7 @@ int main(void)
     test_frame_pool();
     test_lifecycle();
     test_probe_map_touch();
+    test_play_config();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;

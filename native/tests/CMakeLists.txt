@@ -15,12 +15,14 @@ set(TEST_SRC
     test_frame_pool.c
     test_lifecycle.c
     test_touch.c
+    test_play_config.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
     ../bridge/frame_pool.c
     ../bridge/lifecycle.c
     ../bridge/touch_evdev.c
+    ../player/play_config.c
 )
 
 add_executable(host_tests ${TEST_SRC})
