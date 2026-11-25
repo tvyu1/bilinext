@@ -181,19 +181,22 @@ export default {
             } catch (e) {
               /* 诊断失败不影响主链路 */
             }
-            /* T1.4 判据 3：hide 时触摸线程必须退出、show 时必须恢复 */
-            try {
-              if (bili && typeof bili.touchStats === 'function' && typeof bili.lifecycle === 'function') {
-                const before = bili.touchStats()
-                const rcHide = bili.lifecycle(0)
-                const during = bili.touchStats()
-                const rcShow = bili.lifecycle(1)
-                const after = bili.touchStats()
-                jlog('touch gate: before=' + before + ' hide=' + rcHide + ' during=' + during +
-                     ' show=' + rcShow + ' after=' + after)
+            const isCalib = !!(bili && typeof bili.isCalibMode === 'function' && bili.isCalibMode() === 1)
+            /*  threads/lifecycle 门禁仅在 calib_mode 下跑，正常模式直接进触摸循环 */
+            if (isCalib) {
+              try {
+                if (bili && typeof bili.touchStats === 'function' && typeof bili.lifecycle === 'function') {
+                  const before = bili.touchStats()
+                  const rcHide = bili.lifecycle(0)
+                  const during = bili.touchStats()
+                  const rcShow = bili.lifecycle(1)
+                  const after = bili.touchStats()
+                  jlog('touch gate: before=' + before + ' hide=' + rcHide + ' during=' + during +
+                       ' show=' + rcShow + ' after=' + after)
+                }
+              } catch (e) {
+                jlog('touch gate err: ' + e)
               }
-            } catch (e) {
-              jlog('touch gate err: ' + e)
             }
           }, 800)
         }
@@ -279,15 +282,18 @@ export default {
              * 随后 _tick 因 seq 未变而跳过拷贝，缓冲里是空的 -> 画面全黑。 */
             const need = this.screenW * this.screenH * 4
             if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
+            const isCalib = !!(bili && typeof bili.isCalibMode === 'function' && bili.isCalibMode() === 1)
             if (typeof bili.m3TestRun === 'function' && bili.m3TestRun() === 1) {
               this._m2TestActive = true
               jlog('[M3] m3TestRun -> 1')
             } else if (typeof bili.m2TestRun === 'function' && bili.m2TestRun() === 1) {
               this._m2TestActive = true
               jlog('[M2] m2TestRun -> 1')
-            } else {
+            } else if (isCalib) {
               this._selfTestGating()
               this._selfTestTouchMark()
+            } else {
+              this._m2TestActive = true
             }
             this._tick()
             return
@@ -531,8 +537,31 @@ export default {
           const raw = bili.pollAction()
           if (!raw) return
           jlog('[T3.9] pollAction -> ' + raw)
+          const act = JSON.parse(raw)
+          if (act && act.kind === 0 && act.payload) {
+            const av = kb.available()
+            if (av && av.ok) {
+              const uuid = act.payload.uuid || 'kb_search'
+              kb.open(
+                {
+                  text: act.payload.text || '',
+                  hint: act.payload.hint || '请输入关键词',
+                  inputType: act.payload.inputType || 'ZhCNPreferred',
+                  enterButtonText: '搜索'
+                },
+                (text, ok) => {
+                  try {
+                    if (bili && typeof bili.notifySys === 'function') {
+                      bili.notifySys(JSON.stringify({ type: 'ime', uuid: uuid, text: text || '', confirmed: !!ok }))
+                    }
+                  } catch (e) {}
+                  kb.close()
+                }
+              )
+            }
+          }
         } catch (e) {}
-      }, 500)
+      }, 200)
     },
 
     /* T1.7：帧率基线采样（M0 专用）。
@@ -702,7 +731,7 @@ export default {
       try {
         setTimeout(() => {
           this._tick()
-        }, 10)
+        }, 16)
       } catch (e) {
         /* 重挂失败也不抛 */
       }

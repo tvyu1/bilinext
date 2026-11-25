@@ -152,6 +152,8 @@ add_library(jsapi_bili SHARED
     ui_lvgl/page_search.c
     ui_lvgl/sprite_preview.c
     ui_lvgl/page_podcast.c
+    ui_lvgl/page_login.c
+    ui_lvgl/app_controller.c
     ui_lvgl/gesture.c
     bili_sdk/http.c
     bili_sdk/auth_qr.c

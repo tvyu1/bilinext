@@ -2,11 +2,13 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/theme.h"
+#include "ui_lvgl/font_atlas.h"
 #include "ui_lvgl/sprite_preview.h"
 
 #include <stdio.h>
 
 #ifndef HOST_TEST
+#include "bridge/lifecycle.h"
 #include "player/demux.h"
 #include "player/viewport.h"
 #endif
@@ -18,6 +20,10 @@ static int64_t g_bar_dur = 0;
 static lv_obj_t *g_player_root = NULL;
 static lv_obj_t *g_bar = NULL;
 static lv_obj_t *g_time_lbl = NULL;
+static lv_obj_t *g_title_lbl = NULL;
+static lv_obj_t *g_meta_lbl = NULL;
+static lv_obj_t *g_pause_lbl = NULL;
+static int g_paused = 0;
 
 static void video_click_cb(lv_event_t *e)
 {
@@ -31,7 +37,53 @@ static void video_click_cb(lv_event_t *e)
         s_last_tick = now ? now : 1;
     }
 }
+
+static void pause_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!g_paused) {
+        if (ls_transition(LS_PAUSED) == 0) {
+            g_paused = 1;
+            if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "继续");
+        }
+    } else {
+        if (ls_transition(LS_APP_SHOW) == 0) {
+            g_paused = 0;
+            if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "暂停");
+        }
+    }
+}
+
+static void cinema_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_show(PAGE_CINEMA);
+}
+
+static void back_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_handle_back();
+}
 #endif
+
+void pg_player_set_meta(const char *title, const char *up, const char *status)
+{
+#ifndef HOST_TEST
+    if (g_title_lbl && title) {
+        lv_label_set_text(g_title_lbl, title);
+    }
+    if (g_meta_lbl) {
+        char buf[192];
+        snprintf(buf, sizeof buf, "%s | %s",
+                 (up && up[0]) ? up : "UP主",
+                 (status && status[0]) ? status : "就绪");
+        lv_label_set_text(g_meta_lbl, buf);
+    }
+#else
+    (void)title; (void)up; (void)status;
+#endif
+}
 
 int pg_player_format_ms(int64_t ms, char *buf, int cap)
 {
@@ -49,6 +101,13 @@ void pg_player_set_progress(int64_t pos_ms, int64_t dur_ms)
     if (dur_ms <= 0) {
         g_bar_pos = 0;
         g_bar_dur = 0;
+#ifndef HOST_TEST
+        if (g_bar) {
+            lv_bar_set_range(g_bar, 0, 100);
+            lv_bar_set_value(g_bar, 0, LV_ANIM_OFF);
+        }
+        if (g_time_lbl) lv_label_set_text(g_time_lbl, "00:00 / 00:00");
+#endif
         return;
     }
     int64_t p = pos_ms < 0 ? 0 : (pos_ms > dur_ms ? dur_ms : pos_ms);
@@ -106,8 +165,11 @@ void pg_player_seek_by_dx(int delta_ms)
 lv_obj_t *page_player_create(lv_obj_t *parent)
 {
     const LayoutMetrics *m = lm_get();
+    const lv_font_t *fb = fa_get(m->fontBody);
+    const lv_font_t *fm = fa_get(m->fontMeta);
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_player_root = root;
+    g_paused = 0;
     lv_obj_set_style_bg_color(root, th_color(TH_BG), 0);
     lv_obj_set_style_pad_all(root, 0, 0);
 
@@ -124,33 +186,61 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     ui_dbg_rect("PL_PLAYER", vslot);
 
     int rw = m->W - vw;
+    int inner_w = rw - 2 * m->pad;
     lv_obj_t *panel = lv_obj_create(root);
     lv_obj_set_pos(panel, vw, 0);
     lv_obj_set_size(panel, rw, m->H);
     lv_obj_set_style_bg_color(panel, th_color(TH_CARD), 0);
     lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_set_style_pad_all(panel, m->pad, 0);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
-    int tab_w = (rw - 2 * m->pad) / 4;
-    static const char *k_tabs[4] = { "Info", "Ep", "Hot", "Rel" };
-    for (int i = 0; i < 4; ++i) {
+    int btn_w = (inner_w - 2 * (m->pad / 2)) / 3;
+    const char *k_btns[3] = { "暂停", "全屏", "返回" };
+    for (int i = 0; i < 3; ++i) {
         lv_obj_t *tb = lv_button_create(panel);
-        lv_obj_set_pos(tb, i * tab_w, 0);
-        lv_obj_set_size(tb, tab_w - 2, m->barH);
+        lv_obj_set_pos(tb, i * (btn_w + m->pad / 2), 0);
+        lv_obj_set_size(tb, btn_w, m->barH);
         lv_obj_set_style_bg_color(tb, th_color(i == 0 ? TH_ACCENT : TH_BORDER), 0);
         lv_obj_t *tl = lv_label_create(tb);
-        lv_label_set_text(tl, k_tabs[i]);
+        lv_label_set_text(tl, k_btns[i]);
+        lv_obj_set_style_text_font(tl, fm, 0);
         lv_obj_center(tl);
+        if (i == 0) {
+            g_pause_lbl = tl;
+            lv_obj_add_event_cb(tb, pause_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else if (i == 1) {
+            lv_obj_add_event_cb(tb, cinema_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else {
+            lv_obj_add_event_cb(tb, back_btn_cb, LV_EVENT_CLICKED, NULL);
+        }
     }
+
+    g_title_lbl = lv_label_create(panel);
+    lv_obj_set_pos(g_title_lbl, 0, m->barH + m->pad);
+    lv_obj_set_width(g_title_lbl, inner_w);
+    lv_label_set_long_mode(g_title_lbl, LV_LABEL_LONG_DOT);
+    lv_label_set_text(g_title_lbl, "哔哩哔哩播放器");
+    lv_obj_set_style_text_font(g_title_lbl, fb, 0);
+    lv_obj_set_style_text_color(g_title_lbl, lv_color_white(), 0);
+
+    g_meta_lbl = lv_label_create(panel);
+    lv_obj_set_pos(g_meta_lbl, 0, m->barH + m->pad * 2 + m->fontBody * 2);
+    lv_obj_set_width(g_meta_lbl, inner_w);
+    lv_label_set_long_mode(g_meta_lbl, LV_LABEL_LONG_DOT);
+    lv_label_set_text(g_meta_lbl, "等待选集...");
+    lv_obj_set_style_text_font(g_meta_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_meta_lbl, th_color(TH_INFO), 0);
 
     g_time_lbl = lv_label_create(panel);
     lv_obj_set_pos(g_time_lbl, 0, m->H - m->barH - m->pad * 2 - m->fontMeta);
     lv_label_set_text(g_time_lbl, "00:00 / 00:00");
+    lv_obj_set_style_text_font(g_time_lbl, fm, 0);
     lv_obj_set_style_text_color(g_time_lbl, lv_color_white(), 0);
 
     g_bar = lv_bar_create(panel);
     lv_obj_set_pos(g_bar, 0, m->H - m->barH - m->pad);
-    lv_obj_set_size(g_bar, rw - 2 * m->pad, m->barH / 2 > 4 ? m->barH / 2 : 4);
+    lv_obj_set_size(g_bar, inner_w, m->barH / 2 > 4 ? m->barH / 2 : 4);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_BORDER), LV_PART_MAIN);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_ACCENT), LV_PART_INDICATOR);
     ui_dbg_rect("PLAYER_BAR", g_bar);
@@ -172,6 +262,10 @@ void pg_player_destroy(void)
 {
 #ifndef HOST_TEST
     sp_end();
+    g_paused = 0;
+    g_pause_lbl = NULL;
+    g_title_lbl = NULL;
+    g_meta_lbl = NULL;
     g_bar = NULL;
     g_time_lbl = NULL;
     g_player_root = NULL;

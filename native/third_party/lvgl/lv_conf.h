@@ -16,6 +16,7 @@
 
 #define LV_FONT_MONTSERRAT_14 0
 #define LV_USE_FS_STDIO 0
+#define LV_USE_QRCODE 1
 
 #define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(bili_default_font)
 #define LV_FONT_DEFAULT &bili_default_font

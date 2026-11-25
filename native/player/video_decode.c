@@ -5,6 +5,7 @@
 #include "player/perf_stat.h"
 #include "player/viewport.h"
 #include "ui_lvgl/layout_metrics.h"
+#include "ui_lvgl/pages.h"
 #include "bridge/lifecycle.h"
 
 #include <libavutil/imgutils.h>
@@ -40,6 +41,13 @@ static uint8_t *g_tv = NULL;
 static uint8_t *g_bgra = NULL;
 static int g_buf_w = 0;
 static int g_buf_h = 0;
+
+static pthread_mutex_t g_last_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *g_last_bgra = NULL;
+static int g_last_w = 0;
+static int g_last_h = 0;
+static int g_last_vx = 0;
+static int g_last_vy = 0;
 
 static void vdec_log(const char *fmt, ...)
 {
@@ -237,25 +245,47 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     perf_record(PERF_SCALE, mono_ms() - t_scale0);
 
     int64_t t_commit0 = mono_ms();
+    int fsz = tw * th * 4;
+    pthread_mutex_lock(&g_last_mu);
+    if (g_last_w != tw || g_last_h != th || !g_last_bgra) {
+        free(g_last_bgra);
+        g_last_bgra = (uint8_t *)malloc((size_t)fsz);
+        g_last_w = tw;
+        g_last_h = th;
+    }
+    if (g_last_bgra) {
+        memcpy(g_last_bgra, g_bgra, (size_t)fsz);
+        g_last_vx = vx;
+        g_last_vy = vy;
+    }
+    pthread_mutex_unlock(&g_last_mu);
+    pthread_mutex_unlock(&g_vd_mu);
+
+    ui_composite_lock();
     uint8_t *back = fp_begin_write(fp);
     if (back) {
         int fp_stride = fp_w * 4;
-        if (vx != g_last_vp.x || vy != g_last_vp.y || tw != g_last_vp.w || th != g_last_vp.h) {
-            g_last_vp = (VpRect){ vx, vy, tw, th };
-            g_clear_cnt = 2; /* 仅视口变化时清前后两张缓冲背景 */
-        }
-        if (g_clear_cnt > 0 && (vx > 0 || vy > 0 || tw < fp_w || th < fp_h)) {
-            /* #0D0E12 背景填充未覆盖边距（BGRA: 0x12, 0x0E, 0x0D, 0xFF） */
-            size_t total_px = (size_t)fp_w * (size_t)fp_h;
-            uint32_t *p32 = (uint32_t *)back;
-            for (size_t i = 0; i < total_px; i++) {
-                p32[i] = 0xFF0D0E12u;
+        if (ui_copy_snapshot(back, fp_w, fp_h) != 0) {
+            if (vx != g_last_vp.x || vy != g_last_vp.y || tw != g_last_vp.w || th != g_last_vp.h) {
+                g_last_vp = (VpRect){ vx, vy, tw, th };
+                g_clear_cnt = 2;
             }
-            g_clear_cnt--;
+            if (g_clear_cnt > 0 && (vx > 0 || vy > 0 || tw < fp_w || th < fp_h)) {
+                size_t total_px = (size_t)fp_w * (size_t)fp_h;
+                uint32_t *p32 = (uint32_t *)back;
+                for (size_t i = 0; i < total_px; i++) {
+                    p32[i] = 0xFF0D0E12u;
+                }
+                g_clear_cnt--;
+            }
         }
-        for (int row = 0; row < th; row++) {
-            memcpy(back + (vy + row) * fp_stride + vx * 4, g_bgra + row * tw * 4, (size_t)tw * 4);
+        pthread_mutex_lock(&g_last_mu);
+        if (g_last_bgra && g_last_w == tw && g_last_h == th) {
+            for (int row = 0; row < th; row++) {
+                memcpy(back + (vy + row) * fp_stride + vx * 4, g_last_bgra + row * tw * 4, (size_t)tw * 4);
+            }
         }
+        pthread_mutex_unlock(&g_last_mu);
         if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE)) {
             dm_tick(pts_ms);
             dm_render(back + vy * fp_stride + vx * 4, tw, th, fp_stride);
@@ -264,7 +294,7 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
         perf_mark(PERF_COMMIT);
         perf_record(PERF_COMMIT, mono_ms() - t_commit0);
     }
-    pthread_mutex_unlock(&g_vd_mu);
+    ui_composite_unlock();
 }
 
 int vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out)
@@ -375,8 +405,43 @@ void vdec_close(void)
     if (g_frame) av_frame_free(&g_frame);
     if (g_cc) avcodec_free_context(&g_cc);
     free_scratch();
+    pthread_mutex_lock(&g_last_mu);
+    free(g_last_bgra);
+    g_last_bgra = NULL;
+    g_last_w = 0;
+    g_last_h = 0;
+    pthread_mutex_unlock(&g_last_mu);
     g_drop_since_ms = 0;
     pthread_mutex_unlock(&g_vd_mu);
+}
+
+int vdec_blit_last_frame(uint8_t *dst_bgra, int fp_w, int fp_h)
+{
+    if (!dst_bgra || fp_w <= 0 || fp_h <= 0) return -1;
+    pthread_mutex_lock(&g_last_mu);
+    if (!g_last_bgra || g_last_w <= 0 || g_last_h <= 0) {
+        pthread_mutex_unlock(&g_last_mu);
+        return -1;
+    }
+    int vx = g_last_vx;
+    int vy = g_last_vy;
+    int tw = g_last_w;
+    int th = g_last_h;
+    if (vx < 0) vx = 0;
+    if (vy < 0) vy = 0;
+    if (vx + tw > fp_w) tw = fp_w - vx;
+    if (vy + th > fp_h) th = fp_h - vy;
+    if (tw > 0 && th > 0) {
+        int dst_stride = fp_w * 4;
+        int src_stride = g_last_w * 4;
+        for (int row = 0; row < th; ++row) {
+            memcpy(dst_bgra + (size_t)(vy + row) * (size_t)dst_stride + (size_t)vx * 4u,
+                   g_last_bgra + (size_t)row * (size_t)src_stride,
+                   (size_t)tw * 4u);
+        }
+    }
+    pthread_mutex_unlock(&g_last_mu);
+    return 0;
 }
 
 uint32_t vdec_wait_count(void)

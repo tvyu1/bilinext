@@ -45,6 +45,7 @@
 #include "ui_lvgl/dither.h"
 #include "ui_lvgl/sprite_preview.h"
 #include "ui_lvgl/page_podcast.h"
+#include "ui_lvgl/app_controller.h"
 #include "bili_sdk/auth_qr.h"
 #include "bili_sdk/wbi.h"
 #include "bili_sdk/http.h"
@@ -123,6 +124,22 @@ static JSValue js_probe_display(JSContext *ctx, JSValueConst this_val, int argc,
 
 static int g_ui_ready;
 
+static int is_calib_mode(void)
+{
+    FILE *f = fopen("/userdisk/bilipen/calib_mode", "rb");
+    if (f) {
+        fclose(f);
+        return 1;
+    }
+    return 0;
+}
+
+static JSValue js_is_calib_mode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, is_calib_mode());
+}
+
 static int hook_keep_screen(int on)
 {
     bili_log("[T3.9] KEEPSCREEN %s", on ? "on" : "off");
@@ -183,11 +200,23 @@ static int bili_init_impl(const char *cfg_json)
         if (ls_boot() != 0) return -1;
     }
 
-    /* 首帧：校准图案画进 back 再发布（T1.2 的图案，M4 前由编译期开关移除） */
-    if (calib_frame_draw(fp_begin_write(g_fp), w, h) == 0) {
-        fp_commit(g_fp);
+    /* 首帧：仅在 calib_mode 标记存在时绘制 M0 校准图案；默认走正式 UI 模式 */
+    if (is_calib_mode()) {
+        if (calib_frame_draw(fp_begin_write(g_fp), w, h) == 0) {
+            fp_commit(g_fp);
+        }
+        bili_log("[T1.3] init calib mode %dx%d seq=%u", w, h, (unsigned)fp_seq(g_fp));
+    } else {
+        bs_auth_init("/userdisk/bilipen");
+        cs_open("/userdisk/bilipen/cache");
+        if (ui_init(g_fp, w, h) == 0) {
+            g_ui_ready = 1;
+            app_ctrl_start();
+            bili_log("[APP] init normal UI %dx%d seq=%u", w, h, (unsigned)fp_seq(g_fp));
+        } else {
+            bili_log("[APP] ui_init failed %dx%d", w, h);
+        }
     }
-    bili_log("[T1.3] init ok %dx%d bytes=%d seq=%u", w, h, w * h * 4, (unsigned)fp_seq(g_fp));
     return 0;
 }
 
@@ -234,6 +263,7 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         bili_log("[T1.4] lifecycle show 恢复触摸线程 rc=%d", rc2);
     }
     if (next == LS_APP_DESTROY && g_fp) {
+        app_ctrl_stop();
         cs_close();
         vdec_set_frame_pool(NULL);
         ui_deinit();
@@ -243,6 +273,7 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         g_W = g_H = 0;
         bili_log("[T1.3] lifecycle destroy 已回收帧池");
     } else if (next == LS_APP_DESTROY) {
+        app_ctrl_stop();
         cs_close();
     }
     return JS_NewInt32(ctx, 0);
@@ -274,6 +305,9 @@ static JSValue js_pull(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
         return JS_NewInt32(ctx, -3);
     }
 
+    if (g_ui_ready && !is_calib_mode() && ls_render_allowed()) {
+        ui_tick();
+    }
     g_pull_calls++;
     rc = fp_copy_to(g_fp, dst, len);
 
@@ -326,6 +360,10 @@ static void on_evdev_touch(int lx, int ly, int phase, void *user)
         bili_log("[T1.4] feedTouch B(%d,%d) phase=%d", lx, ly, phase);
         g_touch_logs++;
     }
+    if (g_ui_ready && !is_calib_mode()) {
+        ui_feed_touch(lx, ly, phase);
+        return;
+    }
     touch_paint(lx, ly, phase);
 }
 
@@ -343,7 +381,11 @@ static JSValue js_feed_touch(JSContext *ctx, JSValueConst this_val, int argc, JS
     if (x < 0 || y < 0 || x >= g_W || y >= g_H) return JS_NewInt32(ctx, -2);  /* 越界拒绝（C-06） */
 
     g_last_js_touch_ms = now_ms();
-    touch_paint(x, y, phase);
+    if (g_ui_ready && !is_calib_mode()) {
+        ui_feed_touch(x, y, phase);
+    } else {
+        touch_paint(x, y, phase);
+    }
 
     if (g_touch_logs < 200) {
         bili_log("[T1.4] feedTouch A(%d,%d) phase=%d", x, y, phase);
@@ -645,6 +687,9 @@ static JSValue js_notify_sys(JSContext *ctx, JSValueConst this_val, int argc, JS
         char txt[256] = { 0 };
         json_lite_get_str(s, "text", txt, sizeof txt);
         bili_log("[T3.9] IME_NOTIFY text=%s", txt);
+        if (txt[0] && strstr(s, "\"confirmed\":true") != NULL) {
+            app_ctrl_search(txt);
+        }
     }
     JS_FreeCString(ctx, s);
     return JS_NewInt32(ctx, 0);
@@ -1064,6 +1109,7 @@ static const JSCFunctionListEntry bili_funcs[] = {
     JS_CFUNC_DEF("audioProbeDevices", 0, js_audio_probe_devices),
     JS_CFUNC_DEF("notifySys", 1, js_notify_sys),
     JS_CFUNC_DEF("pollAction", 0, js_poll_action),
+    JS_CFUNC_DEF("isCalibMode", 0, js_is_calib_mode),
     JS_CFUNC_DEF("m2TestRun", 0, js_m2_test_run),
     JS_CFUNC_DEF("m3TestRun", 0, js_m3_test_run),
     JS_CFUNC_DEF("playTestAuto", 0, js_play_test_auto),

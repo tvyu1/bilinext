@@ -12,5 +12,6 @@ const char *bs_auth_cookie(void);
 int         bs_auth_refresh(void);
 int         bs_auth_clear(void);
 const char *bs_auth_jct(void);
+const char *bs_auth_uid(void);
 
 #endif /* BILI_SDK_AUTH_QR_H */

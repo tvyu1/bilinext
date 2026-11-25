@@ -15,6 +15,7 @@ enum {
     PAGE_CINEMA,
     PAGE_SEARCH,
     PAGE_PODCAST,
+    PAGE_LOGIN,
     PAGE_COUNT
 };
 
@@ -39,6 +40,10 @@ const char *page_home_cover_url(char *buf, size_t n, const HomeItem *it, int car
 void ui_show(int page_id);
 int  ui_current(void);
 int  ui_handle_back(void);
+void ui_composite_lock(void);
+void ui_composite_unlock(void);
+int  ui_copy_snapshot(uint8_t *dst, int w, int h);
+int  ui_is_video_page(void);
 
 #ifndef HOST_TEST
 int       ui_init(FramePool *fp, int w, int h);
@@ -57,6 +62,9 @@ int       page_cinema_mode(void);
 int       page_cinema_set_mode(int mode);
 void      page_cinema_touch(void);
 void      page_cinema_dblclick(void);
+
+lv_obj_t *page_login_create(lv_obj_t *parent);
+void      page_login_destroy(void);
 #endif
 
 /* T3.6 手势枚举（C-37） */

@@ -137,6 +137,41 @@ int bs_auth_init(const char *userdisk_dir)
     return 0;
 }
 
+static int qr_hex_nib(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void unescape_json_url(char *s)
+{
+    if (!s) return;
+    char *r = s, *w = s;
+    while (*r) {
+        if (r[0] == '\\' && r[1] == 'u' && r[2] && r[3] && r[4] && r[5]) {
+            int d0 = qr_hex_nib(r[2]), d1 = qr_hex_nib(r[3]);
+            int d2 = qr_hex_nib(r[4]), d3 = qr_hex_nib(r[5]);
+            if (d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0) {
+                unsigned cp = (unsigned)((d0 << 12) | (d1 << 8) | (d2 << 4) | d3);
+                if (cp >= 0x20 && cp <= 0x7E) {
+                    *w++ = (char)cp;
+                    r += 6;
+                    continue;
+                }
+            }
+        }
+        if (r[0] == '\\' && r[1] == '/') {
+            *w++ = '/';
+            r += 2;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
 int bs_auth_qr_start(char *url_out, size_t n)
 {
     if (!url_out || n == 0) return -1;
@@ -147,6 +182,7 @@ int bs_auth_qr_start(char *url_out, size_t n)
     int rc = -1;
     if (json_lite_get_str(js, "url", url_out, (int)n) == 0 &&
         json_lite_get_str(js, "qrcode_key", g_auth.qr_key, sizeof g_auth.qr_key) == 0) {
+        unescape_json_url(url_out);
         rc = 0;
     }
     bs_http_free(js);
@@ -175,6 +211,7 @@ int bs_auth_qr_poll(int *state)
         g_auth.expire_streak = 0;
         char cb_url[1024] = { 0 };
         if (json_lite_get_str(js, "url", cb_url, sizeof cb_url) == 0) {
+            unescape_json_url(cb_url);
             extract_param(cb_url, "SESSDATA", g_auth.sessdata, sizeof g_auth.sessdata);
             extract_param(cb_url, "bili_jct", g_auth.bili_jct, sizeof g_auth.bili_jct);
             extract_param(cb_url, "DedeUserID", g_auth.dede_userid, sizeof g_auth.dede_userid);
@@ -214,6 +251,11 @@ const char *bs_auth_cookie(void)
 const char *bs_auth_jct(void)
 {
     return g_auth.bili_jct;
+}
+
+const char *bs_auth_uid(void)
+{
+    return g_auth.dede_userid;
 }
 
 int bs_auth_refresh(void)

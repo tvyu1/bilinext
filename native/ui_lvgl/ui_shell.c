@@ -2,9 +2,12 @@
 #include "ui_lvgl/page_player.h"
 #include "ui_lvgl/page_search.h"
 #include "ui_lvgl/page_podcast.h"
+#include "ui_lvgl/page_login.h"
+#include "ui_lvgl/app_controller.h"
 #include "ui_lvgl/gesture.h"
 #include "ui_lvgl/layout_metrics.h"
 
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +15,14 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#ifndef HOST_TEST
+#include "player/demux.h"
+#include "player/video_decode.h"
+#endif
+
 static int g_cur = -1;
+static pthread_mutex_t g_comp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_touch_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void ui_log(const char *fmt, ...)
 {
@@ -30,18 +40,48 @@ static void ui_log(const char *fmt, ...)
     fclose(f);
 }
 
+void ui_composite_lock(void)
+{
+    pthread_mutex_lock(&g_comp_mu);
+}
+
+void ui_composite_unlock(void)
+{
+    pthread_mutex_unlock(&g_comp_mu);
+}
+
+int ui_is_video_page(void)
+{
+    return (g_cur == PAGE_PLAYER || g_cur == PAGE_CINEMA) ? 1 : 0;
+}
+
 #ifndef HOST_TEST
+
+#define TOUCH_Q_CAP 32
+
+typedef struct {
+    int x;
+    int y;
+    int pressed;
+    int is_move;
+} TouchEv;
 
 static lv_obj_t *g_page[PAGE_COUNT];
 static FramePool *g_ui_fp = NULL;
 static lv_display_t *g_disp = NULL;
 static lv_indev_t *g_indev = NULL;
 static uint8_t *g_lv_buf = NULL;
+static uint8_t *g_ui_snapshot = NULL;
 static int g_ui_w = 0;
 static int g_ui_h = 0;
-static int g_tx = 0;
-static int g_ty = 0;
-static int g_tdown = 0;
+
+static TouchEv g_tq[TOUCH_Q_CAP];
+static int g_tq_head = 0;
+static int g_tq_tail = 0;
+static int g_tq_cnt = 0;
+static int g_last_tx = 0;
+static int g_last_ty = 0;
+static int g_last_tdown = 0;
 
 static uint32_t lv_mono_tick(void)
 {
@@ -50,15 +90,33 @@ static uint32_t lv_mono_tick(void)
     return (uint32_t)((uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L));
 }
 
+int ui_copy_snapshot(uint8_t *dst, int w, int h)
+{
+    if (!dst || w <= 0 || h <= 0 || !g_ui_snapshot || g_ui_w != w || g_ui_h != h) {
+        return -1;
+    }
+    memcpy(dst, g_ui_snapshot, (size_t)w * (size_t)h * 4u);
+    return 0;
+}
+
 static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     (void)area;
     if (g_ui_fp && px_map && g_ui_w > 0 && g_ui_h > 0) {
+        size_t bytes = (size_t)g_ui_w * (size_t)g_ui_h * 4u;
+        ui_composite_lock();
+        if (g_ui_snapshot) {
+            memcpy(g_ui_snapshot, px_map, bytes);
+        }
         uint8_t *back = fp_begin_write(g_ui_fp);
         if (back) {
-            memcpy(back, px_map, (size_t)g_ui_w * (size_t)g_ui_h * 4u);
+            memcpy(back, px_map, bytes);
+            if (ui_is_video_page() && pl_is_running()) {
+                vdec_blit_last_frame(back, g_ui_w, g_ui_h);
+            }
             fp_commit(g_ui_fp);
         }
+        ui_composite_unlock();
     }
     lv_display_flush_ready(disp);
 }
@@ -66,9 +124,22 @@ static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_m
 static void ui_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
-    data->point.x = g_tx;
-    data->point.y = g_ty;
-    data->state = g_tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    pthread_mutex_lock(&g_touch_mu);
+    if (g_tq_cnt > 0) {
+        TouchEv ev = g_tq[g_tq_head];
+        g_tq_head = (g_tq_head + 1) % TOUCH_Q_CAP;
+        g_tq_cnt--;
+        g_last_tx = ev.x;
+        g_last_ty = ev.y;
+        g_last_tdown = ev.pressed;
+        data->continue_reading = (g_tq_cnt > 0);
+    } else {
+        data->continue_reading = false;
+    }
+    data->point.x = g_last_tx;
+    data->point.y = g_last_ty;
+    data->state = g_last_tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    pthread_mutex_unlock(&g_touch_mu);
 }
 
 void ui_dbg_rect(const char *tag, lv_obj_t *o)
@@ -110,7 +181,12 @@ int ui_init(FramePool *fp, int w, int h)
 
     size_t bytes = (size_t)w * (size_t)h * 4u;
     g_lv_buf = (uint8_t *)malloc(bytes);
-    if (!g_lv_buf) return -3;
+    g_ui_snapshot = (uint8_t *)calloc(bytes, 1);
+    if (!g_lv_buf || !g_ui_snapshot) {
+        free(g_lv_buf); g_lv_buf = NULL;
+        free(g_ui_snapshot); g_ui_snapshot = NULL;
+        return -3;
+    }
 
     g_ui_fp = fp;
     g_ui_w = w;
@@ -118,8 +194,8 @@ int ui_init(FramePool *fp, int w, int h)
 
     g_disp = lv_display_create(w, h);
     if (!g_disp) {
-        free(g_lv_buf);
-        g_lv_buf = NULL;
+        free(g_lv_buf); g_lv_buf = NULL;
+        free(g_ui_snapshot); g_ui_snapshot = NULL;
         return -3;
     }
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888);
@@ -131,6 +207,11 @@ int ui_init(FramePool *fp, int w, int h)
         lv_indev_set_type(g_indev, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(g_indev, ui_indev_read_cb);
     }
+
+    pthread_mutex_lock(&g_touch_mu);
+    g_tq_head = g_tq_tail = g_tq_cnt = 0;
+    g_last_tx = g_last_ty = g_last_tdown = 0;
+    pthread_mutex_unlock(&g_touch_mu);
 
     gs_init();
     return 0;
@@ -144,13 +225,19 @@ void ui_deinit(void)
     else if (g_cur == PAGE_CINEMA) page_cinema_destroy();
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
     else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
+    else if (g_cur == PAGE_LOGIN) page_login_destroy();
 
     memset(g_page, 0, sizeof g_page);
     g_cur = -1;
-    g_ui_fp = NULL;
     lv_deinit();
-    free(g_lv_buf);
-    g_lv_buf = NULL;
+
+    ui_composite_lock();
+    g_ui_fp = NULL;
+    free(g_lv_buf); g_lv_buf = NULL;
+    free(g_ui_snapshot); g_ui_snapshot = NULL;
+    g_ui_w = g_ui_h = 0;
+    ui_composite_unlock();
+
     g_disp = NULL;
     g_indev = NULL;
 }
@@ -158,15 +245,37 @@ void ui_deinit(void)
 void ui_tick(void)
 {
     if (g_disp) {
+        app_ctrl_tick();
         lv_timer_handler();
     }
 }
 
 void ui_feed_touch(int x, int y, int phase)
 {
-    g_tx = x;
-    g_ty = y;
-    g_tdown = (phase == 0 || phase == 1) ? 1 : 0;
+    int pressed = (phase == 0 || phase == 1) ? 1 : 0;
+    int is_move = (phase == 1) ? 1 : 0;
+
+    pthread_mutex_lock(&g_touch_mu);
+    if (is_move && g_tq_cnt > 0) {
+        int prev = (g_tq_tail + TOUCH_Q_CAP - 1) % TOUCH_Q_CAP;
+        if (g_tq[prev].is_move && g_tq[prev].pressed == pressed) {
+            g_tq[prev].x = x;
+            g_tq[prev].y = y;
+            pthread_mutex_unlock(&g_touch_mu);
+            return;
+        }
+    }
+    if (g_tq_cnt >= TOUCH_Q_CAP) {
+        g_tq_head = (g_tq_head + 1) % TOUCH_Q_CAP;
+        g_tq_cnt--;
+    }
+    g_tq[g_tq_tail].x = x;
+    g_tq[g_tq_tail].y = y;
+    g_tq[g_tq_tail].pressed = pressed;
+    g_tq[g_tq_tail].is_move = is_move;
+    g_tq_tail = (g_tq_tail + 1) % TOUCH_Q_CAP;
+    g_tq_cnt++;
+    pthread_mutex_unlock(&g_touch_mu);
 }
 
 void ui_show(int id)
@@ -184,6 +293,7 @@ void ui_show(int id)
     else if (g_cur == PAGE_CINEMA) page_cinema_destroy();
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
     else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
+    else if (g_cur == PAGE_LOGIN) page_login_destroy();
 
     lv_obj_t *scr = lv_obj_create(NULL);
     switch (id) {
@@ -192,6 +302,7 @@ void ui_show(int id)
     case PAGE_CINEMA:  g_page[id] = page_cinema_create(scr); break;
     case PAGE_SEARCH:  g_page[id] = page_search_create(scr); break;
     case PAGE_PODCAST: g_page[id] = page_podcast_create(scr); break;
+    case PAGE_LOGIN:   g_page[id] = page_login_create(scr); break;
     default:           lv_obj_delete(scr); return;
     }
 
@@ -205,6 +316,12 @@ void ui_show(int id)
 }
 
 #else
+
+int ui_copy_snapshot(uint8_t *dst, int w, int h)
+{
+    (void)dst; (void)w; (void)h;
+    return -1;
+}
 
 void ui_show(int id)
 {
@@ -229,7 +346,14 @@ int ui_handle_back(void)
         ui_show(PAGE_PLAYER);
         return 1;
     }
-    if (g_cur == PAGE_PLAYER || g_cur == PAGE_SEARCH) {
+    if (g_cur == PAGE_PLAYER) {
+#ifndef HOST_TEST
+        pl_stop();
+#endif
+        ui_show(PAGE_HOME);
+        return 1;
+    }
+    if (g_cur == PAGE_SEARCH || g_cur == PAGE_LOGIN) {
         ui_show(PAGE_HOME);
         return 1;
     }

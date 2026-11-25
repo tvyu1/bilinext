@@ -55,6 +55,7 @@ set(TEST_SRC
     ../ui_lvgl/page_search.c
     ../ui_lvgl/sprite_preview.c
     ../ui_lvgl/page_podcast.c
+    ../ui_lvgl/app_controller.c
     ../ui_lvgl/gesture.c
     ../bili_sdk/wbi.c
     ../bili_sdk/api_player.c
