@@ -39,6 +39,19 @@ int json_lite_get_int(const char *json, const char *key, int *out)
     return 0;
 }
 
+int json_lite_get_i64(const char *json, const char *key, int64_t *out)
+{
+    const char *p = find_key(json, key);
+    char *end = NULL;
+    long long v;
+
+    if (!p || !out) return -1;
+    v = strtoll(p, &end, 10);
+    if (end == p) return -1;
+    *out = (int64_t)v;
+    return 0;
+}
+
 int json_lite_get_str(const char *json, const char *key, char *buf, int cap)
 {
     const char *p = find_key(json, key);

@@ -9,8 +9,13 @@
  * cfg.json 里的 width/height/direction/bpp 均唯一，满足需求。
  */
 
+#include <stdint.h>
+
 /* 取整数：命中返回 0；键不存在或不是整数返回 -1。 */
 int json_lite_get_int(const char *json, const char *key, int *out);
+
+/* 取 64 位整数（现代 B 站 cid 超过 INT32_MAX 必须用 64 位）：命中返回 0；失败返回 -1。 */
+int json_lite_get_i64(const char *json, const char *key, int64_t *out);
 
 /* 取字符串（去引号）：命中返回 0；键不存在或不是字符串返回 -1。 */
 int json_lite_get_str(const char *json, const char *key, char *buf, int cap);

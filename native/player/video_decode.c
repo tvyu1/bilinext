@@ -279,10 +279,16 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
                 g_clear_cnt--;
             }
         }
+        int skip_top = 0, skip_bot = 0;
+        ui_video_overlay_insets(&skip_top, &skip_bot);
+        int y_min = skip_top > vy ? skip_top : vy;
+        int y_max = (fp_h - skip_bot) < (vy + th) ? (fp_h - skip_bot) : (vy + th);
         pthread_mutex_lock(&g_last_mu);
         if (g_last_bgra && g_last_w == tw && g_last_h == th) {
             for (int row = 0; row < th; row++) {
-                memcpy(back + (vy + row) * fp_stride + vx * 4, g_last_bgra + row * tw * 4, (size_t)tw * 4);
+                int dy = vy + row;
+                if (dy < y_min || dy >= y_max) continue;
+                memcpy(back + dy * fp_stride + vx * 4, g_last_bgra + row * tw * 4, (size_t)tw * 4);
             }
         }
         pthread_mutex_unlock(&g_last_mu);
@@ -432,10 +438,16 @@ int vdec_blit_last_frame(uint8_t *dst_bgra, int fp_w, int fp_h)
     if (vx + tw > fp_w) tw = fp_w - vx;
     if (vy + th > fp_h) th = fp_h - vy;
     if (tw > 0 && th > 0) {
+        int skip_top = 0, skip_bot = 0;
+        ui_video_overlay_insets(&skip_top, &skip_bot);
+        int y_min = skip_top > vy ? skip_top : vy;
+        int y_max = (fp_h - skip_bot) < (vy + th) ? (fp_h - skip_bot) : (vy + th);
         int dst_stride = fp_w * 4;
         int src_stride = g_last_w * 4;
         for (int row = 0; row < th; ++row) {
-            memcpy(dst_bgra + (size_t)(vy + row) * (size_t)dst_stride + (size_t)vx * 4u,
+            int dy = vy + row;
+            if (dy < y_min || dy >= y_max) continue;
+            memcpy(dst_bgra + (size_t)dy * (size_t)dst_stride + (size_t)vx * 4u,
                    g_last_bgra + (size_t)row * (size_t)src_stride,
                    (size_t)tw * 4u);
         }

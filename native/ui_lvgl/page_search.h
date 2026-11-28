@@ -10,6 +10,7 @@ void pg_search_set_hot(const char **items, int n);
 void pg_search_set_history(const char **items, int n);
 void pg_search_set_results(const char **items, int n);
 void pg_search_set_video_results(const HomeItem *items, int n);
+void pg_search_set_query_state(const char *kw, const char *status);
 int  pg_search_rects(int *topH, int *leftW, int *rightW);
 
 #ifndef HOST_TEST

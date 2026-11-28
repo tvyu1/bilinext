@@ -8,6 +8,7 @@ int  pg_player_build(void);
 void pg_player_destroy(void);
 void pg_player_set_progress(int64_t pos_ms, int64_t dur_ms); /* 入参一律毫秒 */
 void pg_player_set_meta(const char *title, const char *up, const char *status);
+void pg_player_set_video_ready(int ready);
 int  pg_player_bar_ratio_q10(void);                           /* 0..1024，供单测 */
 int  pg_player_video_rect(int *x, int *y, int *w, int *h);    /* 代理 vp_current() */
 void pg_player_seek_by_dx(int delta_ms);

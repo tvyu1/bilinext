@@ -10,7 +10,7 @@
 #endif
 
 #define FA_DEFAULT_BUDGET (2 * 1024 * 1024)
-#define FA_SLOTS          512
+#define FA_SLOTS          1024
 #define FA_MAX_FONTS      8
 
 static pthread_mutex_t g_fa_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -185,10 +185,19 @@ static const void *fa_get_glyph_bitmap(lv_font_glyph_dsc_t *g_dsc, lv_draw_buf_t
         pthread_mutex_unlock(&g_fa_mu);
         return NULL;
     }
-    uint32_t stride = lv_draw_buf_width_to_stride(g->w, LV_COLOR_FORMAT_A8);
+    uint32_t stride = draw_buf->header.stride
+                          ? draw_buf->header.stride
+                          : lv_draw_buf_width_to_stride(g->w, LV_COLOR_FORMAT_A8);
+    if (stride < g->w || (draw_buf->data_size > 0 && (size_t)g->h * (size_t)stride > draw_buf->data_size)) {
+        pthread_mutex_unlock(&g_fa_mu);
+        return NULL;
+    }
     uint8_t *dst = draw_buf->data;
     for (int r = 0; r < (int)g->h; ++r) {
         memcpy(dst + (size_t)r * stride, g->alpha + r * g->w, g->w);
+        if (stride > g->w) {
+            memset(dst + (size_t)r * stride + g->w, 0, stride - g->w);
+        }
     }
     pthread_mutex_unlock(&g_fa_mu);
     return draw_buf;
@@ -219,8 +228,8 @@ const lv_font_t *fa_get(int px)
     inst->px = px;
     inst->font.get_glyph_dsc = fa_get_glyph_dsc;
     inst->font.get_glyph_bitmap = fa_get_glyph_bitmap;
-    inst->font.line_height = (int32_t)(px + (px / 4));
-    inst->font.base_line = (int32_t)(px / 5);
+    inst->font.line_height = (int32_t)(px + ((px + 2) / 4));
+    inst->font.base_line = (int32_t)((px + 2) / 5);
     inst->font.dsc = (const void *)(intptr_t)px;
     inst->font.fallback = NULL;
     pthread_mutex_unlock(&g_fa_mu);

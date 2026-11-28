@@ -23,6 +23,7 @@ static lv_obj_t *g_time_lbl = NULL;
 static lv_obj_t *g_title_lbl = NULL;
 static lv_obj_t *g_meta_lbl = NULL;
 static lv_obj_t *g_pause_lbl = NULL;
+static lv_obj_t *g_buf_lbl = NULL;
 static int g_paused = 0;
 
 static void video_click_cb(lv_event_t *e)
@@ -65,7 +66,38 @@ static void back_btn_cb(lv_event_t *e)
     (void)e;
     ui_handle_back();
 }
+
+static void bar_click_cb(lv_event_t *e)
+{
+    if (!g_bar || g_bar_dur <= 0) return;
+    lv_indev_t *ind = lv_indev_active();
+    if (!ind) return;
+    lv_point_t pt;
+    lv_indev_get_point(ind, &pt);
+    lv_area_t a;
+    lv_obj_get_coords(g_bar, &a);
+    int bw = (int)(a.x2 - a.x1);
+    if (bw <= 0) return;
+    int rx = (int)pt.x - (int)a.x1;
+    if (rx < 0) rx = 0;
+    if (rx > bw) rx = bw;
+    int64_t target = (g_bar_dur * (int64_t)rx) / (int64_t)bw;
+    pg_player_set_progress(target, g_bar_dur);
+    if (pl_is_running()) pl_seek(target);
+    (void)e;
+}
 #endif
+
+void pg_player_set_video_ready(int ready)
+{
+#ifndef HOST_TEST
+    if (!g_buf_lbl) return;
+    if (ready) lv_obj_add_flag(g_buf_lbl, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(g_buf_lbl, LV_OBJ_FLAG_HIDDEN);
+#else
+    (void)ready;
+#endif
+}
 
 void pg_player_set_meta(const char *title, const char *up, const char *status)
 {
@@ -79,6 +111,9 @@ void pg_player_set_meta(const char *title, const char *up, const char *status)
                  (up && up[0]) ? up : "UP主",
                  (status && status[0]) ? status : "就绪");
         lv_label_set_text(g_meta_lbl, buf);
+    }
+    if (g_buf_lbl && status && status[0]) {
+        lv_label_set_text(g_buf_lbl, status);
     }
 #else
     (void)title; (void)up; (void)status;
@@ -170,41 +205,46 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_player_root = root;
     g_paused = 0;
-    lv_obj_set_style_bg_color(root, th_color(TH_BG), 0);
-    lv_obj_set_style_pad_all(root, 0, 0);
+    th_style_panel_flat(root, TH_BG, 0, 0);
 
     int vx = 0, vy = 0, vw = 0, vh = 0;
     lm_video_rect(0, &vx, &vy, &vw, &vh);
     pl_set_viewport(vw, vh, 0);
 
     lv_obj_t *vslot = lv_obj_create(root);
+    th_style_panel_flat(vslot, TH_BG, 0, 0);
     lv_obj_set_pos(vslot, vx, vy);
     lv_obj_set_size(vslot, vw, vh);
-    lv_obj_set_style_bg_opa(vslot, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(vslot, 0, 0);
+    lv_obj_add_flag(vslot, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(vslot, video_click_cb, LV_EVENT_CLICKED, NULL);
     ui_dbg_rect("PL_PLAYER", vslot);
 
+    g_buf_lbl = lv_label_create(vslot);
+    lv_label_set_text(g_buf_lbl, "正在加载视频流...");
+    lv_obj_set_style_text_font(g_buf_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_buf_lbl, th_color(TH_INFO), 0);
+    lv_obj_center(g_buf_lbl);
+
     int rw = m->W - vw;
     int inner_w = rw - 2 * m->pad;
+    int inner_h = m->H - 2 * m->pad;
     lv_obj_t *panel = lv_obj_create(root);
+    th_style_panel_flat(panel, TH_CARD, 0, m->pad);
     lv_obj_set_pos(panel, vw, 0);
     lv_obj_set_size(panel, rw, m->H);
-    lv_obj_set_style_bg_color(panel, th_color(TH_CARD), 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
-    lv_obj_set_style_pad_all(panel, m->pad, 0);
-    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
-    int btn_w = (inner_w - 2 * (m->pad / 2)) / 3;
+    int gap = m->pad / 2;
+    int btn_w = (inner_w - 2 * gap) / 3;
     const char *k_btns[3] = { "暂停", "全屏", "返回" };
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *tb = lv_button_create(panel);
-        lv_obj_set_pos(tb, i * (btn_w + m->pad / 2), 0);
+        th_style_btn_compact(tb, i == 0 ? TH_ACCENT : TH_BORDER, 4);
+        lv_obj_set_pos(tb, i * (btn_w + gap), 0);
         lv_obj_set_size(tb, btn_w, m->barH);
-        lv_obj_set_style_bg_color(tb, th_color(i == 0 ? TH_ACCENT : TH_BORDER), 0);
         lv_obj_t *tl = lv_label_create(tb);
         lv_label_set_text(tl, k_btns[i]);
         lv_obj_set_style_text_font(tl, fm, 0);
+        lv_obj_set_style_text_color(tl, lv_color_white(), 0);
         lv_obj_center(tl);
         if (i == 0) {
             g_pause_lbl = tl;
@@ -216,33 +256,48 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
         }
     }
 
+    int title_y = m->barH + m->pad;
+    int title_h = m->fontBody * 2 + m->pad + 4;
     g_title_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_title_lbl, 0, m->barH + m->pad);
-    lv_obj_set_width(g_title_lbl, inner_w);
+    lv_obj_set_pos(g_title_lbl, 0, title_y);
+    lv_obj_set_size(g_title_lbl, inner_w, title_h);
     lv_label_set_long_mode(g_title_lbl, LV_LABEL_LONG_DOT);
     lv_label_set_text(g_title_lbl, "哔哩哔哩播放器");
     lv_obj_set_style_text_font(g_title_lbl, fb, 0);
+    lv_obj_set_style_text_line_space(g_title_lbl, 2, 0);
     lv_obj_set_style_text_color(g_title_lbl, lv_color_white(), 0);
 
+    int meta_y = title_y + title_h + gap;
     g_meta_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_meta_lbl, 0, m->barH + m->pad * 2 + m->fontBody * 2);
-    lv_obj_set_width(g_meta_lbl, inner_w);
+    lv_obj_set_pos(g_meta_lbl, 0, meta_y);
+    lv_obj_set_size(g_meta_lbl, inner_w, m->fontMeta + 6);
     lv_label_set_long_mode(g_meta_lbl, LV_LABEL_LONG_DOT);
     lv_label_set_text(g_meta_lbl, "等待选集...");
     lv_obj_set_style_text_font(g_meta_lbl, fm, 0);
     lv_obj_set_style_text_color(g_meta_lbl, th_color(TH_INFO), 0);
 
+    /* 底部进度区严格按 panel 内部高度 inner_h 排版，绝不越界裁切 */
+    int bar_h = m->barH / 2 > 8 ? m->barH / 2 : 8;
+    int bar_y = inner_h - bar_h;
+    int time_y = bar_y - m->fontMeta - gap - 2;
+
     g_time_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_time_lbl, 0, m->H - m->barH - m->pad * 2 - m->fontMeta);
+    lv_obj_set_pos(g_time_lbl, 0, time_y);
     lv_label_set_text(g_time_lbl, "00:00 / 00:00");
     lv_obj_set_style_text_font(g_time_lbl, fm, 0);
     lv_obj_set_style_text_color(g_time_lbl, lv_color_white(), 0);
 
     g_bar = lv_bar_create(panel);
-    lv_obj_set_pos(g_bar, 0, m->H - m->barH - m->pad);
-    lv_obj_set_size(g_bar, inner_w, m->barH / 2 > 4 ? m->barH / 2 : 4);
+    lv_obj_set_pos(g_bar, 0, bar_y);
+    lv_obj_set_size(g_bar, inner_w, bar_h);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(g_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(g_bar, 4, LV_PART_MAIN);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(g_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(g_bar, 4, LV_PART_INDICATOR);
+    lv_obj_add_flag(g_bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_bar, bar_click_cb, LV_EVENT_CLICKED, NULL);
     ui_dbg_rect("PLAYER_BAR", g_bar);
 
     sp_attach(root);
@@ -264,6 +319,7 @@ void pg_player_destroy(void)
     sp_end();
     g_paused = 0;
     g_pause_lbl = NULL;
+    g_buf_lbl = NULL;
     g_title_lbl = NULL;
     g_meta_lbl = NULL;
     g_bar = NULL;

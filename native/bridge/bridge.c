@@ -257,10 +257,15 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         ao_close();                      /* 音频句柄必须立刻释放（§3.4 / C-32） */
         bili_log("[T1.6] lifecycle(%d) 已关闭音频与播放", (int)next);
     }
-    if (next == LS_APP_SHOW && g_touch_wanted) {
-        /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
-        int rc2 = touch_start(g_W, g_H, on_evdev_touch, NULL);
-        bili_log("[T1.4] lifecycle show 恢复触摸线程 rc=%d", rc2);
+    if (next == LS_APP_SHOW) {
+        if (g_touch_wanted) {
+            /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
+            int rc2 = touch_start(g_W, g_H, on_evdev_touch, NULL);
+            bili_log("[T1.4] lifecycle show 恢复触摸线程 rc=%d", rc2);
+        }
+        if (g_ui_ready && !is_calib_mode()) {
+            ui_invalidate_all();
+        }
     }
     if (next == LS_APP_DESTROY && g_fp) {
         app_ctrl_stop();
@@ -301,7 +306,12 @@ static JSValue js_pull(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
         return JS_NewInt32(ctx, -3);
     }
     if (!ls_render_allowed()) {
-        bili_log("[T1.3] pull: 状态 %d 不允许渲染", (int)ls_current());
+        static int s_last_block_st = -1;
+        int cur_st = (int)ls_current();
+        if (cur_st != s_last_block_st) {
+            bili_log("[T1.3] pull: 状态 %d 不允许渲染", cur_st);
+            s_last_block_st = cur_st;
+        }
         return JS_NewInt32(ctx, -3);
     }
 

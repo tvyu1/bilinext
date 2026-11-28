@@ -55,6 +55,18 @@ int ui_is_video_page(void)
     return (g_cur == PAGE_PLAYER || g_cur == PAGE_CINEMA) ? 1 : 0;
 }
 
+void ui_video_overlay_insets(int *skip_top, int *skip_bot)
+{
+    int top = 0, bot = 0;
+#ifndef HOST_TEST
+    if (g_cur == PAGE_CINEMA) {
+        page_cinema_visible_bars(&top, &bot);
+    }
+#endif
+    if (skip_top) *skip_top = top;
+    if (skip_bot) *skip_bot = bot;
+}
+
 #ifndef HOST_TEST
 
 #define TOUCH_Q_CAP 32
@@ -102,7 +114,8 @@ int ui_copy_snapshot(uint8_t *dst, int w, int h)
 static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     (void)area;
-    if (g_ui_fp && px_map && g_ui_w > 0 && g_ui_h > 0) {
+    /* LV_DISPLAY_RENDER_MODE_DIRECT 会按脏矩形多次调用 flush_cb，仅尾块统一上屏，杜绝半帧撕裂与重复 440KB 拷贝 */
+    if (lv_display_flush_is_last(disp) && g_ui_fp && px_map && g_ui_w > 0 && g_ui_h > 0) {
         size_t bytes = (size_t)g_ui_w * (size_t)g_ui_h * 4u;
         ui_composite_lock();
         if (g_ui_snapshot) {
@@ -247,6 +260,15 @@ void ui_tick(void)
     if (g_disp) {
         app_ctrl_tick();
         lv_timer_handler();
+    }
+}
+
+void ui_invalidate_all(void)
+{
+    if (!g_disp) return;
+    lv_obj_t *scr = lv_screen_active();
+    if (scr) {
+        lv_obj_invalidate(scr);
     }
 }
 

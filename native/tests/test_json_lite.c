@@ -51,4 +51,10 @@ void test_json_lite(void)
     CHECK_EQ_INT(json_lite_get_str(CFG_LIKE, "width", s, (int)sizeof s), -1);
     /* 缓冲区过小必须安全失败而不是越界写 */
     CHECK_EQ_INT(json_lite_get_str(CFG_LIKE, "fb", s, 1), -1);
+
+    /* 64 位整数（现代 B 站 cid 超过 INT32_MAX） */
+    int64_t c64 = 0;
+    CHECK_EQ_INT(json_lite_get_i64("{\"cid\":25876543210}", "cid", &c64), 0);
+    CHECK(c64 == 25876543210LL);
+    CHECK_EQ_INT(json_lite_get_i64("{\"cid\":25876543210}", "missing", &c64), -1);
 }

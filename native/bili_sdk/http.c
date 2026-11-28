@@ -134,6 +134,48 @@ int bs_http_post_json(const char *url, const char *referer, const char *form, ch
     return perform_req(url, referer, form, out);
 }
 
+int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len)
+{
+    if (!url || !url[0] || !out || !out_len) return -1;
+    *out = NULL;
+    *out_len = 0;
+    pthread_once(&g_http_once, init_curl);
+
+    CURL *curl = curl_easy_init();
+    if (!curl) return -5;
+
+    MemBuf mem = { NULL, 0, 0, 0 };
+    struct curl_slist *hdr = NULL;
+    char ref_hdr[512];
+    snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
+    hdr = curl_slist_append(hdr, ref_hdr);
+    hdr = curl_slist_append(hdr, "User-Agent: " BS_USER_AGENT);
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
+
+    CURLcode rc = curl_easy_perform(curl);
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(curl);
+
+    if (mem.oom || rc != CURLE_OK || code >= 400 || !mem.buf || mem.len == 0) {
+        free(mem.buf);
+        return (rc != CURLE_OK) ? -2 : (code >= 400 ? -3 : -5);
+    }
+    *out = (uint8_t *)mem.buf;
+    *out_len = mem.len;
+    return 0;
+}
+
 void bs_http_free(char *p)
 {
     free(p);

@@ -15,6 +15,7 @@
 #define LV_USE_OS LV_OS_NONE
 
 #define LV_FONT_MONTSERRAT_14 0
+#define LV_USE_FONT_PLACEHOLDER 0
 #define LV_USE_FS_STDIO 0
 #define LV_USE_QRCODE 1
 

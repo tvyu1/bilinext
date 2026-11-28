@@ -44,17 +44,21 @@ void ui_composite_lock(void);
 void ui_composite_unlock(void);
 int  ui_copy_snapshot(uint8_t *dst, int w, int h);
 int  ui_is_video_page(void);
+void ui_video_overlay_insets(int *skip_top, int *skip_bot);
 
 #ifndef HOST_TEST
 int       ui_init(FramePool *fp, int w, int h);
 void      ui_deinit(void);
 void      ui_tick(void);
+void      ui_invalidate_all(void);
 void      ui_feed_touch(int x, int y, int phase);
 void      ui_dbg_rect(const char *tag, lv_obj_t *o);
 
 lv_obj_t *page_home_create(lv_obj_t *parent);
 void      page_home_destroy(void);
 void      page_home_set_tab(int tab);
+void      page_home_show_loading(int tab);
+void      page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent);
 
 lv_obj_t *page_cinema_create(lv_obj_t *parent);
 void      page_cinema_destroy(void);
@@ -62,6 +66,9 @@ int       page_cinema_mode(void);
 int       page_cinema_set_mode(int mode);
 void      page_cinema_touch(void);
 void      page_cinema_dblclick(void);
+void      page_cinema_visible_bars(int *top_h, int *bot_h);
+void      page_cinema_set_meta(const char *title);
+void      page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms);
 
 lv_obj_t *page_login_create(lv_obj_t *parent);
 void      page_login_destroy(void);

@@ -2,6 +2,7 @@
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
+#include "ui_lvgl/font_atlas.h"
 #include "bridge/lifecycle.h"
 
 #include <math.h>
@@ -39,46 +40,97 @@ static void pc_log(const char *fmt, ...)
     fclose(f);
 }
 
+static void timer_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    int next = (g_podcast_timer_min + 15) % 75;
+    pg_podcast_set_timer(next);
+}
+
+static void exit_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    pg_podcast_exit();
+}
+
 lv_obj_t *page_podcast_create(lv_obj_t *parent)
 {
     const LayoutMetrics *m = lm_get();
+    const lv_font_t *ft = fa_get(m->fontTitle);
+    const lv_font_t *fb = fa_get(m->fontBody);
+    const lv_font_t *fm = fa_get(m->fontMeta);
     int side = pg_podcast_cover_side();
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_podcast_root = root;
-    lv_obj_set_style_bg_color(root, th_color(TH_BG), 0);
-    lv_obj_set_style_pad_all(root, 0, 0);
+    th_style_panel_flat(root, TH_BG, 0, 0);
 
     int cy = (m->H - side) / 2;
     lv_obj_t *cover = lv_obj_create(root);
+    th_style_panel_flat(cover, TH_CARD, 6, 0);
     lv_obj_set_pos(cover, m->pad, cy);
     lv_obj_set_size(cover, side, side);
-    lv_obj_set_style_bg_color(cover, th_color(TH_CARD), 0);
     lv_obj_set_style_border_color(cover, th_color(TH_ACCENT), 0);
     lv_obj_set_style_border_width(cover, 1, 0);
     lv_obj_t *cl = lv_label_create(cover);
-    lv_label_set_text(cl, "Podcast");
+    lv_label_set_text(cl, "听播客");
+    lv_obj_set_style_text_font(cl, ft, 0);
     lv_obj_set_style_text_color(cl, lv_color_white(), 0);
     lv_obj_center(cl);
     ui_dbg_rect("PODCAST_COVER", cover);
 
     int px = m->pad * 2 + side;
     int pw = m->W - px - m->pad;
+    if (pw < m->barH * 2) pw = m->barH * 2;
+    int ph = m->H - 2 * m->pad;
+    int inner_w = pw - 2 * m->pad;
+    int inner_h = ph - 2 * m->pad;
+
     lv_obj_t *panel = lv_obj_create(root);
+    th_style_panel_flat(panel, TH_CARD, 6, m->pad);
     lv_obj_set_pos(panel, px, m->pad);
-    lv_obj_set_size(panel, pw > m->barH ? pw : m->barH, m->H - 2 * m->pad);
-    lv_obj_set_style_bg_color(panel, th_color(TH_CARD), 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
-    lv_obj_set_style_pad_all(panel, m->pad, 0);
+    lv_obj_set_size(panel, pw, ph);
 
     lv_obj_t *title = lv_label_create(panel);
-    lv_label_set_text(title, "Audio Only Mode");
+    lv_label_set_text(title, "纯音频后台播客模式");
     lv_obj_set_pos(title, 0, 0);
+    lv_obj_set_style_text_font(title, ft, 0);
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
 
     g_timer_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_timer_lbl, 0, m->barH + m->pad);
-    lv_label_set_text_fmt(g_timer_lbl, "Timer: %d min", g_podcast_timer_min);
+    lv_obj_set_pos(g_timer_lbl, 0, m->fontTitle + m->pad);
+    if (g_podcast_timer_min > 0) {
+        lv_label_set_text_fmt(g_timer_lbl, "定时关闭: %d 分钟", g_podcast_timer_min);
+    } else {
+        lv_label_set_text(g_timer_lbl, "定时关闭: 未开启");
+    }
+    lv_obj_set_style_text_font(g_timer_lbl, fb, 0);
     lv_obj_set_style_text_color(g_timer_lbl, th_color(TH_INFO), 0);
+
+    int btn_h = m->barH + 4;
+    int btn_w = (inner_w - m->pad) / 2;
+    int btn_y = inner_h - btn_h;
+
+    lv_obj_t *b1 = lv_button_create(panel);
+    th_style_btn_compact(b1, TH_ACCENT, 4);
+    lv_obj_set_pos(b1, 0, btn_y);
+    lv_obj_set_size(b1, btn_w, btn_h);
+    lv_obj_t *l1 = lv_label_create(b1);
+    lv_label_set_text(l1, "定时 +15分");
+    lv_obj_set_style_text_font(l1, fm, 0);
+    lv_obj_set_style_text_color(l1, lv_color_white(), 0);
+    lv_obj_center(l1);
+    lv_obj_add_event_cb(b1, timer_btn_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *b2 = lv_button_create(panel);
+    th_style_btn_compact(b2, TH_BORDER, 4);
+    lv_obj_set_pos(b2, btn_w + m->pad, btn_y);
+    lv_obj_set_size(b2, btn_w, btn_h);
+    lv_obj_t *l2 = lv_label_create(b2);
+    lv_label_set_text(l2, "返回视频");
+    lv_obj_set_style_text_font(l2, fm, 0);
+    lv_obj_set_style_text_color(l2, lv_color_white(), 0);
+    lv_obj_center(l2);
+    lv_obj_add_event_cb(b2, exit_btn_cb, LV_EVENT_CLICKED, NULL);
     return root;
 }
 
@@ -159,7 +211,11 @@ int pg_podcast_set_timer(int minutes)
     g_podcast_timer_min = minutes;
 #ifndef HOST_TEST
     if (g_timer_lbl) {
-        lv_label_set_text_fmt(g_timer_lbl, "Timer: %d min", g_podcast_timer_min);
+        if (g_podcast_timer_min > 0) {
+            lv_label_set_text_fmt(g_timer_lbl, "定时关闭: %d 分钟", g_podcast_timer_min);
+        } else {
+            lv_label_set_text(g_timer_lbl, "定时关闭: 未开启");
+        }
     }
     pc_log("[T4.4] PODCAST_TIMER min=%d", minutes);
 #endif

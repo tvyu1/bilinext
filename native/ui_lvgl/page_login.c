@@ -124,21 +124,27 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     const lv_font_t *fb = fa_get(m->fontBody);
     const lv_font_t *fm = fa_get(m->fontMeta);
 
+    pthread_mutex_lock(&g_qr_mu);
+    g_qr_url[0] = '\0';
+    g_qr_status[0] = '\0';
+    g_qr_dirty = 0;
+    g_qr_done = 0;
+    pthread_mutex_unlock(&g_qr_mu);
+
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_login_root = root;
-    lv_obj_set_style_bg_color(root, th_color(TH_BG), 0);
-    lv_obj_set_style_pad_all(root, 0, 0);
+    th_style_panel_flat(root, TH_BG, 0, 0);
 
     int side = m->H - 2 * m->pad;
     if (side < m->barH * 2) side = m->barH * 2;
-    int qr_sz = side - m->pad;
+    int qr_sz = side - m->pad - 4;
+    if (qr_sz < m->barH * 2) qr_sz = side - 4;
 
     lv_obj_t *qr_box = lv_obj_create(root);
+    th_style_panel_flat(qr_box, TH_BG, 4, 0);
     lv_obj_set_pos(qr_box, m->pad, m->pad);
     lv_obj_set_size(qr_box, side, side);
     lv_obj_set_style_bg_color(qr_box, lv_color_white(), 0);
-    lv_obj_set_style_border_width(qr_box, 0, 0);
-    lv_obj_set_style_pad_all(qr_box, 0, 0);
 
     g_qr = lv_qrcode_create(qr_box);
     lv_qrcode_set_size(g_qr, qr_sz);
@@ -148,13 +154,15 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
 
     int rx = m->pad * 2 + side;
     int rw = m->W - rx - m->pad;
+    int inner_w = rw - 2 * m->pad;
+    int inner_h = side - 2 * m->pad;
+
     lv_obj_t *panel = lv_obj_create(root);
+    th_style_panel_flat(panel, TH_CARD, 6, m->pad);
     lv_obj_set_pos(panel, rx, m->pad);
     lv_obj_set_size(panel, rw, side);
-    lv_obj_set_style_bg_color(panel, th_color(TH_CARD), 0);
     lv_obj_set_style_border_color(panel, th_color(TH_BORDER), 0);
     lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_pad_all(panel, m->pad, 0);
 
     lv_obj_t *title = lv_label_create(panel);
     lv_label_set_text(title, "哔哩哔哩账号登录");
@@ -164,30 +172,42 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
 
     g_status_lbl = lv_label_create(panel);
     lv_obj_set_pos(g_status_lbl, 0, m->fontTitle + m->pad);
-    lv_obj_set_width(g_status_lbl, rw - 2 * m->pad);
+    lv_obj_set_width(g_status_lbl, inner_w);
     lv_label_set_long_mode(g_status_lbl, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(g_status_lbl, fb, 0);
     lv_obj_set_style_text_color(g_status_lbl, th_color(TH_INFO), 0);
 
-    int btn_w = (rw - 3 * m->pad) / 2;
-    int btn_y = side - 2 * m->pad - (m->barH + 4);
+    lv_obj_t *tip = lv_label_create(panel);
+    lv_label_set_text(tip, "登录凭证仅保存在本机，支持推荐、动态与高码率播放");
+    lv_obj_set_pos(tip, 0, m->fontTitle + m->fontBody * 2 + m->pad + 6);
+    lv_obj_set_width(tip, inner_w);
+    lv_label_set_long_mode(tip, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(tip, fm, 0);
+    lv_obj_set_style_text_color(tip, lv_color_hex(0x9BA1B0u), 0);
+
+    int btn_h = m->barH + 4;
+    int btn_w = (inner_w - m->pad) / 2;
+    int btn_y = inner_h - btn_h;
+
     lv_obj_t *b1 = lv_button_create(panel);
+    th_style_btn_compact(b1, TH_ACCENT, 4);
     lv_obj_set_pos(b1, 0, btn_y);
-    lv_obj_set_size(b1, btn_w, m->barH + 4);
-    lv_obj_set_style_bg_color(b1, th_color(TH_ACCENT), 0);
+    lv_obj_set_size(b1, btn_w, btn_h);
     g_btn_lbl = lv_label_create(b1);
     lv_label_set_text(g_btn_lbl, bs_auth_is_login() ? "退出登录" : "刷新二维码");
     lv_obj_set_style_text_font(g_btn_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_btn_lbl, lv_color_white(), 0);
     lv_obj_center(g_btn_lbl);
     lv_obj_add_event_cb(b1, refresh_or_logout_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *b2 = lv_button_create(panel);
+    th_style_btn_compact(b2, TH_BORDER, 4);
     lv_obj_set_pos(b2, btn_w + m->pad, btn_y);
-    lv_obj_set_size(b2, btn_w, m->barH + 4);
-    lv_obj_set_style_bg_color(b2, th_color(TH_BORDER), 0);
+    lv_obj_set_size(b2, btn_w, btn_h);
     lv_obj_t *b2_lbl = lv_label_create(b2);
     lv_label_set_text(b2_lbl, "返回首页");
     lv_obj_set_style_text_font(b2_lbl, fm, 0);
+    lv_obj_set_style_text_color(b2_lbl, lv_color_white(), 0);
     lv_obj_center(b2_lbl);
     lv_obj_add_event_cb(b2, back_home_cb, LV_EVENT_CLICKED, NULL);
 
@@ -230,8 +250,8 @@ void page_login_tick(void)
         lv_qrcode_update(g_qr, url, (uint32_t)strlen(url));
     }
     if (done) {
-        app_ctrl_load_tab(0);
         ui_show(PAGE_HOME);
+        app_ctrl_load_tab(0);
     }
 }
 
