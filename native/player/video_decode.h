@@ -11,6 +11,7 @@ int      vdec_set_target(int w, int h);
 int      vdec_stats(char *buf, int cap);
 void     vdec_set_frame_pool(FramePool *fp);
 void     vdec_set_danmaku_enabled(int on);
+int      vdec_danmaku_enabled(void);
 int      vdec_open(const AVCodecParameters *par, AVRational tb);
 int      vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out);
 void     vdec_flush(void);

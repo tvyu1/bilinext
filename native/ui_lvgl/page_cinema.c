@@ -3,6 +3,7 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/font_atlas.h"
+#include "ui_lvgl/app_controller.h"
 #include "bridge/lifecycle.h"
 #include "player/viewport.h"
 
@@ -20,6 +21,9 @@ static lv_obj_t *g_title_lbl = NULL;
 static lv_obj_t *g_time_lbl = NULL;
 static lv_obj_t *g_mode_lbl = NULL;
 static lv_obj_t *g_pause_lbl = NULL;
+static lv_obj_t *g_spd_lbl = NULL;
+static lv_obj_t *g_dm_btn = NULL;
+static lv_obj_t *g_dm_lbl = NULL;
 static lv_timer_t *g_fade = NULL;
 static int g_bars_visible = 1;
 static int g_top_h = 0;
@@ -96,6 +100,20 @@ static void pause_btn_cb(lv_event_t *e)
     page_cinema_touch();
 }
 
+static void speed_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_cycle_speed();
+    page_cinema_touch();
+}
+
+static void dm_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_toggle_danmaku();
+    page_cinema_touch();
+}
+
 int page_cinema_mode(void)
 {
     return g_mode;
@@ -125,6 +143,23 @@ void page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms)
     pg_player_format_ms(dur_ms, t2, sizeof t2);
     snprintf(full, sizeof full, "%s / %s", t1, t2);
     lv_label_set_text(g_time_lbl, full);
+}
+
+void page_cinema_set_speed(float speed)
+{
+    if (!g_spd_lbl) return;
+    int x100 = (int)(speed * 100.0f + 0.5f);
+    if (x100 % 10 == 0) {
+        lv_label_set_text_fmt(g_spd_lbl, "%d.%dx", x100 / 100, (x100 % 100) / 10);
+    } else {
+        lv_label_set_text_fmt(g_spd_lbl, "%d.%02dx", x100 / 100, x100 % 100);
+    }
+}
+
+void page_cinema_set_danmaku(int on)
+{
+    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕" : "无弹幕");
+    if (g_dm_btn) lv_obj_set_style_bg_color(g_dm_btn, th_color(on ? TH_INFO : TH_BORDER), 0);
 }
 
 int page_cinema_set_mode(int mode)
@@ -222,10 +257,15 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     lv_obj_set_size(g_bot, m->W, bot);
     lv_obj_add_flag(g_bot, LV_OBJ_FLAG_CLICKABLE);
 
+    int x0 = m->pad / 2;
+    int bw = m->navW;
+    int bh = bot - 8;
+    int gap = m->pad / 2;
+
     lv_obj_t *pbtn = lv_button_create(g_bot);
     th_style_btn_compact(pbtn, TH_ACCENT, 4);
-    lv_obj_set_size(pbtn, m->navW, bot - 8);
-    lv_obj_align(pbtn, LV_ALIGN_LEFT_MID, m->pad / 2, 0);
+    lv_obj_set_size(pbtn, bw, bh);
+    lv_obj_align(pbtn, LV_ALIGN_LEFT_MID, x0, 0);
     g_pause_lbl = lv_label_create(pbtn);
     lv_label_set_text(g_pause_lbl, g_paused ? "继续" : "暂停");
     lv_obj_set_style_text_font(g_pause_lbl, fm, 0);
@@ -233,15 +273,37 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     lv_obj_center(g_pause_lbl);
     lv_obj_add_event_cb(pbtn, pause_btn_cb, LV_EVENT_CLICKED, NULL);
 
+    lv_obj_t *sbtn = lv_button_create(g_bot);
+    th_style_btn_compact(sbtn, TH_BORDER, 4);
+    lv_obj_set_size(sbtn, bw, bh);
+    lv_obj_align(sbtn, LV_ALIGN_LEFT_MID, x0 + bw + gap, 0);
+    g_spd_lbl = lv_label_create(sbtn);
+    lv_label_set_text(g_spd_lbl, "1.0x");
+    lv_obj_set_style_text_font(g_spd_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_spd_lbl, lv_color_white(), 0);
+    lv_obj_center(g_spd_lbl);
+    lv_obj_add_event_cb(sbtn, speed_btn_cb, LV_EVENT_CLICKED, NULL);
+
+    g_dm_btn = lv_button_create(g_bot);
+    th_style_btn_compact(g_dm_btn, TH_INFO, 4);
+    lv_obj_set_size(g_dm_btn, bw, bh);
+    lv_obj_align(g_dm_btn, LV_ALIGN_LEFT_MID, x0 + (bw + gap) * 2, 0);
+    g_dm_lbl = lv_label_create(g_dm_btn);
+    lv_label_set_text(g_dm_lbl, "弹幕");
+    lv_obj_set_style_text_font(g_dm_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_dm_lbl, lv_color_white(), 0);
+    lv_obj_center(g_dm_lbl);
+    lv_obj_add_event_cb(g_dm_btn, dm_btn_cb, LV_EVENT_CLICKED, NULL);
+
     g_time_lbl = lv_label_create(g_bot);
     lv_label_set_text(g_time_lbl, "00:00 / 00:00");
     lv_obj_set_style_text_font(g_time_lbl, fm, 0);
     lv_obj_set_style_text_color(g_time_lbl, lv_color_white(), 0);
-    lv_obj_center(g_time_lbl);
+    lv_obj_align(g_time_lbl, LV_ALIGN_CENTER, bw / 2, 0);
 
     lv_obj_t *mbtn = lv_button_create(g_bot);
     th_style_btn_compact(mbtn, TH_BORDER, 4);
-    lv_obj_set_size(mbtn, m->navW + m->pad, bot - 8);
+    lv_obj_set_size(mbtn, m->navW + m->pad, bh);
     lv_obj_align(mbtn, LV_ALIGN_RIGHT_MID, -m->pad / 2, 0);
     g_mode_lbl = lv_label_create(mbtn);
     lv_label_set_text(g_mode_lbl, "满屏");
@@ -251,6 +313,8 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     lv_obj_add_event_cb(mbtn, mode_btn_cb, LV_EVENT_CLICKED, NULL);
     ui_dbg_rect("CINEMA_BOT", g_bot);
 
+    page_cinema_set_speed(app_ctrl_speed());
+    page_cinema_set_danmaku(app_ctrl_danmaku_on());
     page_cinema_set_mode(0);
     g_fade = lv_timer_create(fade_cb, 3000, NULL);
     return root;
@@ -272,5 +336,8 @@ void page_cinema_destroy(void)
     g_time_lbl = NULL;
     g_mode_lbl = NULL;
     g_pause_lbl = NULL;
+    g_spd_lbl = NULL;
+    g_dm_btn = NULL;
+    g_dm_lbl = NULL;
     g_cinema_root = NULL;
 }

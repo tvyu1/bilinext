@@ -19,10 +19,15 @@ static int g_podcast_active = 0;
 static int g_podcast_timer_min = 0;
 static PlayConfig g_saved_cfg;
 static int g_has_saved_cfg = 0;
+static char g_pc_title[192] = "纯音频后台播客模式";
+static char g_pc_up[64] = "哔哩哔哩听视频";
 
 #ifndef HOST_TEST
 static lv_obj_t *g_podcast_root = NULL;
+static lv_obj_t *g_title_lbl = NULL;
 static lv_obj_t *g_timer_lbl = NULL;
+static lv_obj_t *g_pause_lbl = NULL;
+static int g_pc_paused = 0;
 
 static void pc_log(const char *fmt, ...)
 {
@@ -38,6 +43,22 @@ static void pc_log(const char *fmt, ...)
     fputs(buf, f);
     fputc('\n', f);
     fclose(f);
+}
+
+static void pause_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!g_pc_paused) {
+        if (ls_transition(LS_PAUSED) == 0) {
+            g_pc_paused = 1;
+            if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "继续");
+        }
+    } else {
+        if (ls_transition(LS_APP_SHOW) == 0) {
+            g_pc_paused = 0;
+            if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "暂停");
+        }
+    }
 }
 
 static void timer_btn_cb(lv_event_t *e)
@@ -62,6 +83,7 @@ lv_obj_t *page_podcast_create(lv_obj_t *parent)
     int side = pg_podcast_cover_side();
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_podcast_root = root;
+    g_pc_paused = (ls_current() == LS_PAUSED) ? 1 : 0;
     th_style_panel_flat(root, TH_BG, 0, 0);
 
     int cy = (m->H - side) / 2;
@@ -72,7 +94,7 @@ lv_obj_t *page_podcast_create(lv_obj_t *parent)
     lv_obj_set_style_border_color(cover, th_color(TH_ACCENT), 0);
     lv_obj_set_style_border_width(cover, 1, 0);
     lv_obj_t *cl = lv_label_create(cover);
-    lv_label_set_text(cl, "听播客");
+    lv_label_set_text(cl, "听视频");
     lv_obj_set_style_text_font(cl, ft, 0);
     lv_obj_set_style_text_color(cl, lv_color_white(), 0);
     lv_obj_center(cl);
@@ -90,29 +112,51 @@ lv_obj_t *page_podcast_create(lv_obj_t *parent)
     lv_obj_set_pos(panel, px, m->pad);
     lv_obj_set_size(panel, pw, ph);
 
-    lv_obj_t *title = lv_label_create(panel);
-    lv_label_set_text(title, "纯音频后台播客模式");
-    lv_obj_set_pos(title, 0, 0);
-    lv_obj_set_style_text_font(title, ft, 0);
-    lv_obj_set_style_text_color(title, lv_color_white(), 0);
+    g_title_lbl = lv_label_create(panel);
+    lv_label_set_text(g_title_lbl, g_pc_title);
+    lv_obj_set_pos(g_title_lbl, 0, 0);
+    lv_obj_set_size(g_title_lbl, inner_w, m->fontTitle * 2 + 8);
+    lv_label_set_long_mode(g_title_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(g_title_lbl, ft, 0);
+    lv_obj_set_style_text_color(g_title_lbl, lv_color_white(), 0);
+
+    lv_obj_t *up_lbl = lv_label_create(panel);
+    lv_label_set_text(up_lbl, g_pc_up);
+    lv_obj_set_pos(up_lbl, 0, m->fontTitle * 2 + 12);
+    lv_obj_set_width(up_lbl, inner_w);
+    lv_label_set_long_mode(up_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(up_lbl, fb, 0);
+    lv_obj_set_style_text_color(up_lbl, th_color(TH_INFO), 0);
 
     g_timer_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_timer_lbl, 0, m->fontTitle + m->pad);
+    lv_obj_set_pos(g_timer_lbl, 0, m->fontTitle * 2 + m->fontBody + 20);
     if (g_podcast_timer_min > 0) {
-        lv_label_set_text_fmt(g_timer_lbl, "定时关闭: %d 分钟", g_podcast_timer_min);
+        lv_label_set_text_fmt(g_timer_lbl, "纯音频省流中  |  定时关闭: %d 分钟", g_podcast_timer_min);
     } else {
-        lv_label_set_text(g_timer_lbl, "定时关闭: 未开启");
+        lv_label_set_text(g_timer_lbl, "纯音频省流中  |  定时关闭: 未开启");
     }
-    lv_obj_set_style_text_font(g_timer_lbl, fb, 0);
-    lv_obj_set_style_text_color(g_timer_lbl, th_color(TH_INFO), 0);
+    lv_obj_set_style_text_font(g_timer_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_timer_lbl, lv_color_hex(0x9BA1B0u), 0);
 
+    int gap = m->pad / 2;
     int btn_h = m->barH + 4;
-    int btn_w = (inner_w - m->pad) / 2;
+    int btn_w = (inner_w - 2 * gap) / 3;
     int btn_y = inner_h - btn_h;
 
+    lv_obj_t *b0 = lv_button_create(panel);
+    th_style_btn_compact(b0, TH_ACCENT, 4);
+    lv_obj_set_pos(b0, 0, btn_y);
+    lv_obj_set_size(b0, btn_w, btn_h);
+    g_pause_lbl = lv_label_create(b0);
+    lv_label_set_text(g_pause_lbl, g_pc_paused ? "继续" : "暂停");
+    lv_obj_set_style_text_font(g_pause_lbl, fm, 0);
+    lv_obj_set_style_text_color(g_pause_lbl, lv_color_white(), 0);
+    lv_obj_center(g_pause_lbl);
+    lv_obj_add_event_cb(b0, pause_btn_cb, LV_EVENT_CLICKED, NULL);
+
     lv_obj_t *b1 = lv_button_create(panel);
-    th_style_btn_compact(b1, TH_ACCENT, 4);
-    lv_obj_set_pos(b1, 0, btn_y);
+    th_style_btn_compact(b1, TH_BORDER, 4);
+    lv_obj_set_pos(b1, btn_w + gap, btn_y);
     lv_obj_set_size(b1, btn_w, btn_h);
     lv_obj_t *l1 = lv_label_create(b1);
     lv_label_set_text(l1, "定时 +15分");
@@ -123,7 +167,7 @@ lv_obj_t *page_podcast_create(lv_obj_t *parent)
 
     lv_obj_t *b2 = lv_button_create(panel);
     th_style_btn_compact(b2, TH_BORDER, 4);
-    lv_obj_set_pos(b2, btn_w + m->pad, btn_y);
+    lv_obj_set_pos(b2, (btn_w + gap) * 2, btn_y);
     lv_obj_set_size(b2, btn_w, btn_h);
     lv_obj_t *l2 = lv_label_create(b2);
     lv_label_set_text(l2, "返回视频");
@@ -136,10 +180,23 @@ lv_obj_t *page_podcast_create(lv_obj_t *parent)
 
 void page_podcast_destroy(void)
 {
+    g_title_lbl = NULL;
     g_timer_lbl = NULL;
+    g_pause_lbl = NULL;
     g_podcast_root = NULL;
 }
 #endif /* HOST_TEST */
+
+void pg_podcast_set_meta(const char *title, const char *up)
+{
+    if (title && title[0]) snprintf(g_pc_title, sizeof g_pc_title, "%s", title);
+    else snprintf(g_pc_title, sizeof g_pc_title, "纯音频后台播客模式");
+    if (up && up[0]) snprintf(g_pc_up, sizeof g_pc_up, "%s", up);
+    else snprintf(g_pc_up, sizeof g_pc_up, "哔哩哔哩听视频");
+#ifndef HOST_TEST
+    if (g_title_lbl) lv_label_set_text(g_title_lbl, g_pc_title);
+#endif
+}
 
 int pg_podcast_cover_side(void)
 {
@@ -212,9 +269,9 @@ int pg_podcast_set_timer(int minutes)
 #ifndef HOST_TEST
     if (g_timer_lbl) {
         if (g_podcast_timer_min > 0) {
-            lv_label_set_text_fmt(g_timer_lbl, "定时关闭: %d 分钟", g_podcast_timer_min);
+            lv_label_set_text_fmt(g_timer_lbl, "纯音频省流中  |  定时关闭: %d 分钟", g_podcast_timer_min);
         } else {
-            lv_label_set_text(g_timer_lbl, "定时关闭: 未开启");
+            lv_label_set_text(g_timer_lbl, "纯音频省流中  |  定时关闭: 未开启");
         }
     }
     pc_log("[T4.4] PODCAST_TIMER min=%d", minutes);

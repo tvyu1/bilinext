@@ -20,6 +20,7 @@
 #define BS_EP_TRIPLE          "https://api.bilibili.com/x/web-interface/archive/like/triple"
 #define BS_EP_FAV_ADD         "https://api.bilibili.com/x/v3/fav/resource/deal"
 #define BS_EP_REPLY_FMT       "https://api.bilibili.com/x/v2/reply?type=1&oid=%lld&root=%lld&sort=2"
+#define BS_EP_DM_SEG_FMT      "https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=%lld&segment_index=%d"
 #define BS_EP_HEARTBEAT       "https://api.bilibili.com/x/click-interface/web/heartbeat"
 
 #endif /* BILI_SDK_API_ENDPOINTS_H */

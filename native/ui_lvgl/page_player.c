@@ -4,6 +4,7 @@
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/font_atlas.h"
 #include "ui_lvgl/sprite_preview.h"
+#include "ui_lvgl/app_controller.h"
 
 #include <stdio.h>
 
@@ -23,8 +24,16 @@ static lv_obj_t *g_time_lbl = NULL;
 static lv_obj_t *g_title_lbl = NULL;
 static lv_obj_t *g_meta_lbl = NULL;
 static lv_obj_t *g_pause_lbl = NULL;
+static lv_obj_t *g_spd_lbl = NULL;
+static lv_obj_t *g_dm_btn = NULL;
+static lv_obj_t *g_dm_lbl = NULL;
+static lv_obj_t *g_cmt_btn = NULL;
+static lv_obj_t *g_cmt_btn_lbl = NULL;
+static lv_obj_t *g_detail_box = NULL;
+static lv_obj_t *g_cmt_box = NULL;
 static lv_obj_t *g_buf_lbl = NULL;
 static int g_paused = 0;
+static int g_show_cmt = 0;
 
 static void video_click_cb(lv_event_t *e)
 {
@@ -55,6 +64,12 @@ static void pause_btn_cb(lv_event_t *e)
     }
 }
 
+static void speed_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_cycle_speed();
+}
+
 static void cinema_btn_cb(lv_event_t *e)
 {
     (void)e;
@@ -65,6 +80,39 @@ static void back_btn_cb(lv_event_t *e)
 {
     (void)e;
     ui_handle_back();
+}
+
+static void dm_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_toggle_danmaku();
+}
+
+static void cmt_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    g_show_cmt = !g_show_cmt;
+    if (g_detail_box && g_cmt_box) {
+        if (g_show_cmt) {
+            lv_obj_add_flag(g_detail_box, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_cmt_box, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_cmt_box, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_detail_box, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (g_cmt_btn) {
+        lv_obj_set_style_bg_color(g_cmt_btn, th_color(g_show_cmt ? TH_ACCENT : TH_BORDER), 0);
+    }
+    if (g_cmt_btn_lbl) {
+        lv_label_set_text(g_cmt_btn_lbl, g_show_cmt ? "详情" : "评论");
+    }
+}
+
+static void podcast_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_enter_podcast();
 }
 
 static void bar_click_cb(lv_event_t *e)
@@ -96,6 +144,79 @@ void pg_player_set_video_ready(int ready)
     else lv_obj_remove_flag(g_buf_lbl, LV_OBJ_FLAG_HIDDEN);
 #else
     (void)ready;
+#endif
+}
+
+void pg_player_set_speed(float speed)
+{
+#ifndef HOST_TEST
+    if (!g_spd_lbl) return;
+    int x100 = (int)(speed * 100.0f + 0.5f);
+    if (x100 % 10 == 0) {
+        lv_label_set_text_fmt(g_spd_lbl, "%d.%dx", x100 / 100, (x100 % 100) / 10);
+    } else {
+        lv_label_set_text_fmt(g_spd_lbl, "%d.%02dx", x100 / 100, x100 % 100);
+    }
+#else
+    (void)speed;
+#endif
+}
+
+void pg_player_set_danmaku(int on)
+{
+#ifndef HOST_TEST
+    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕:开" : "弹幕:关");
+    if (g_dm_btn) lv_obj_set_style_bg_color(g_dm_btn, th_color(on ? TH_INFO : TH_BORDER), 0);
+#else
+    (void)on;
+#endif
+}
+
+void pg_player_set_comments(const PlayerComment *items, int n)
+{
+#ifndef HOST_TEST
+    if (!g_cmt_box) return;
+    const LayoutMetrics *m = lm_get();
+    const lv_font_t *fm = fa_get(m->fontMeta);
+    lv_obj_clean(g_cmt_box);
+    lv_obj_scroll_to_y(g_cmt_box, 0, LV_ANIM_OFF);
+    if (!items || n <= 0) {
+        lv_obj_t *empty = lv_label_create(g_cmt_box);
+        lv_label_set_text(empty, "暂无热门评论");
+        lv_obj_set_style_text_font(empty, fm, 0);
+        lv_obj_set_style_text_color(empty, th_color(TH_INFO), 0);
+        return;
+    }
+    int card_w = lv_obj_get_width(g_cmt_box) - 10;
+    if (card_w < 80) card_w = 80;
+    for (int i = 0; i < n; ++i) {
+        lv_obj_t *card = lv_obj_create(g_cmt_box);
+        th_style_panel_flat(card, TH_CARD, 4, 4);
+        lv_obj_set_width(card, card_w);
+        lv_obj_set_height(card, LV_SIZE_CONTENT);
+        lv_obj_set_style_border_color(card, th_color(TH_BORDER), 0);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(card, 2, 0);
+
+        char hdr[80];
+        snprintf(hdr, sizeof hdr, "%s  赞%d", items[i].user[0] ? items[i].user : "用户", items[i].like);
+        lv_obj_t *ul = lv_label_create(card);
+        lv_label_set_text(ul, hdr);
+        lv_obj_set_width(ul, card_w - 8);
+        lv_label_set_long_mode(ul, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_font(ul, fm, 0);
+        lv_obj_set_style_text_color(ul, th_color(TH_INFO), 0);
+
+        lv_obj_t *tl = lv_label_create(card);
+        lv_label_set_text(tl, items[i].text);
+        lv_obj_set_width(tl, card_w - 8);
+        lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_font(tl, fm, 0);
+        lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+    }
+#else
+    (void)items; (void)n;
 #endif
 }
 
@@ -204,7 +325,8 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     const lv_font_t *fm = fa_get(m->fontMeta);
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_player_root = root;
-    g_paused = 0;
+    g_paused = (ls_current() == LS_PAUSED) ? 1 : 0;
+    g_show_cmt = 0;
     th_style_panel_flat(root, TH_BG, 0, 0);
 
     int vx = 0, vy = 0, vw = 0, vh = 0;
@@ -234,15 +356,15 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_set_size(panel, rw, m->H);
 
     int gap = m->pad / 2;
-    int btn_w = (inner_w - 2 * gap) / 3;
-    const char *k_btns[3] = { "暂停", "全屏", "返回" };
-    for (int i = 0; i < 3; ++i) {
+    int btn4_w = (inner_w - 3 * gap) / 4;
+    const char *k_row1[4] = { g_paused ? "继续" : "暂停", "1.0x", "全屏", "返回" };
+    for (int i = 0; i < 4; ++i) {
         lv_obj_t *tb = lv_button_create(panel);
         th_style_btn_compact(tb, i == 0 ? TH_ACCENT : TH_BORDER, 4);
-        lv_obj_set_pos(tb, i * (btn_w + gap), 0);
-        lv_obj_set_size(tb, btn_w, m->barH);
+        lv_obj_set_pos(tb, i * (btn4_w + gap), 0);
+        lv_obj_set_size(tb, btn4_w, m->barH);
         lv_obj_t *tl = lv_label_create(tb);
-        lv_label_set_text(tl, k_btns[i]);
+        lv_label_set_text(tl, k_row1[i]);
         lv_obj_set_style_text_font(tl, fm, 0);
         lv_obj_set_style_text_color(tl, lv_color_white(), 0);
         lv_obj_center(tl);
@@ -250,16 +372,53 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
             g_pause_lbl = tl;
             lv_obj_add_event_cb(tb, pause_btn_cb, LV_EVENT_CLICKED, NULL);
         } else if (i == 1) {
+            g_spd_lbl = tl;
+            lv_obj_add_event_cb(tb, speed_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else if (i == 2) {
             lv_obj_add_event_cb(tb, cinema_btn_cb, LV_EVENT_CLICKED, NULL);
         } else {
             lv_obj_add_event_cb(tb, back_btn_cb, LV_EVENT_CLICKED, NULL);
         }
     }
 
-    int title_y = m->barH + m->pad;
-    int title_h = m->fontBody * 2 + m->pad + 4;
-    g_title_lbl = lv_label_create(panel);
-    lv_obj_set_pos(g_title_lbl, 0, title_y);
+    int row2_y = m->barH + gap;
+    int btn3_w = (inner_w - 2 * gap) / 3;
+    const char *k_row2[3] = { "弹幕:开", "评论", "听视频" };
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *tb = lv_button_create(panel);
+        th_style_btn_compact(tb, TH_BORDER, 4);
+        lv_obj_set_pos(tb, i * (btn3_w + gap), row2_y);
+        lv_obj_set_size(tb, btn3_w, m->barH);
+        lv_obj_t *tl = lv_label_create(tb);
+        lv_label_set_text(tl, k_row2[i]);
+        lv_obj_set_style_text_font(tl, fm, 0);
+        lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+        lv_obj_center(tl);
+        if (i == 0) {
+            g_dm_btn = tb;
+            g_dm_lbl = tl;
+            lv_obj_add_event_cb(tb, dm_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else if (i == 1) {
+            g_cmt_btn = tb;
+            g_cmt_btn_lbl = tl;
+            lv_obj_add_event_cb(tb, cmt_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else {
+            lv_obj_add_event_cb(tb, podcast_btn_cb, LV_EVENT_CLICKED, NULL);
+        }
+    }
+
+    int content_y = row2_y + m->barH + gap;
+    int content_h = inner_h - content_y;
+
+    g_detail_box = lv_obj_create(panel);
+    th_style_panel_flat(g_detail_box, TH_CARD, 0, 0);
+    lv_obj_set_style_bg_opa(g_detail_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_pos(g_detail_box, 0, content_y);
+    lv_obj_set_size(g_detail_box, inner_w, content_h);
+
+    int title_h = m->fontBody * 2 + m->pad + 2;
+    g_title_lbl = lv_label_create(g_detail_box);
+    lv_obj_set_pos(g_title_lbl, 0, 0);
     lv_obj_set_size(g_title_lbl, inner_w, title_h);
     lv_label_set_long_mode(g_title_lbl, LV_LABEL_LONG_DOT);
     lv_label_set_text(g_title_lbl, "哔哩哔哩播放器");
@@ -267,8 +426,8 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_set_style_text_line_space(g_title_lbl, 2, 0);
     lv_obj_set_style_text_color(g_title_lbl, lv_color_white(), 0);
 
-    int meta_y = title_y + title_h + gap;
-    g_meta_lbl = lv_label_create(panel);
+    int meta_y = title_h + 2;
+    g_meta_lbl = lv_label_create(g_detail_box);
     lv_obj_set_pos(g_meta_lbl, 0, meta_y);
     lv_obj_set_size(g_meta_lbl, inner_w, m->fontMeta + 6);
     lv_label_set_long_mode(g_meta_lbl, LV_LABEL_LONG_DOT);
@@ -276,18 +435,17 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(g_meta_lbl, fm, 0);
     lv_obj_set_style_text_color(g_meta_lbl, th_color(TH_INFO), 0);
 
-    /* 底部进度区严格按 panel 内部高度 inner_h 排版，绝不越界裁切 */
     int bar_h = m->barH / 2 > 8 ? m->barH / 2 : 8;
-    int bar_y = inner_h - bar_h;
+    int bar_y = content_h - bar_h;
     int time_y = bar_y - m->fontMeta - gap - 2;
 
-    g_time_lbl = lv_label_create(panel);
+    g_time_lbl = lv_label_create(g_detail_box);
     lv_obj_set_pos(g_time_lbl, 0, time_y);
     lv_label_set_text(g_time_lbl, "00:00 / 00:00");
     lv_obj_set_style_text_font(g_time_lbl, fm, 0);
     lv_obj_set_style_text_color(g_time_lbl, lv_color_white(), 0);
 
-    g_bar = lv_bar_create(panel);
+    g_bar = lv_bar_create(g_detail_box);
     lv_obj_set_pos(g_bar, 0, bar_y);
     lv_obj_set_size(g_bar, inner_w, bar_h);
     lv_obj_set_style_bg_color(g_bar, th_color(TH_BORDER), LV_PART_MAIN);
@@ -299,6 +457,24 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     lv_obj_add_flag(g_bar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(g_bar, bar_click_cb, LV_EVENT_CLICKED, NULL);
     ui_dbg_rect("PLAYER_BAR", g_bar);
+
+    g_cmt_box = lv_obj_create(panel);
+    th_style_panel_flat(g_cmt_box, TH_BG, 4, 4);
+    lv_obj_add_flag(g_cmt_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_scroll_dir(g_cmt_box, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_cmt_box, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_pos(g_cmt_box, 0, content_y);
+    lv_obj_set_size(g_cmt_box, inner_w, content_h);
+    lv_obj_set_flex_flow(g_cmt_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(g_cmt_box, 4, 0);
+
+    lv_obj_t *wait_cmt = lv_label_create(g_cmt_box);
+    lv_label_set_text(wait_cmt, "正在加载热门评论...");
+    lv_obj_set_style_text_font(wait_cmt, fm, 0);
+    lv_obj_set_style_text_color(wait_cmt, th_color(TH_INFO), 0);
+
+    pg_player_set_speed(app_ctrl_speed());
+    pg_player_set_danmaku(app_ctrl_danmaku_on());
 
     sp_attach(root);
     return root;
@@ -318,7 +494,15 @@ void pg_player_destroy(void)
 #ifndef HOST_TEST
     sp_end();
     g_paused = 0;
+    g_show_cmt = 0;
     g_pause_lbl = NULL;
+    g_spd_lbl = NULL;
+    g_dm_btn = NULL;
+    g_dm_lbl = NULL;
+    g_cmt_btn = NULL;
+    g_cmt_btn_lbl = NULL;
+    g_detail_box = NULL;
+    g_cmt_box = NULL;
     g_buf_lbl = NULL;
     g_title_lbl = NULL;
     g_meta_lbl = NULL;

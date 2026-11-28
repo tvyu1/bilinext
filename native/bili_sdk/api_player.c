@@ -169,6 +169,16 @@ int bs_playurl_to_config(const char *playurl_json, int prefer_qn, PlayConfig *ou
     return rc;
 }
 
+static PlayConfig g_last_play_cfg;
+static int g_has_last_play_cfg = 0;
+
+int bs_play_last_config(PlayConfig *out)
+{
+    if (!out || !g_has_last_play_cfg) return -1;
+    *out = g_last_play_cfg;
+    return 0;
+}
+
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms)
 {
 #ifdef HOST_TEST
@@ -190,6 +200,8 @@ int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms
 
     cfg.start_ms = start_ms > 0 ? start_ms : 0;
     if (pl_start(&cfg) != 0) return -3;
+    g_last_play_cfg = cfg;
+    g_has_last_play_cfg = 1;
     if (start_ms > 0) pl_seek(start_ms);
     return 0;
 #endif

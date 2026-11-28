@@ -13,6 +13,7 @@ void      page_podcast_destroy(void);
 int pg_podcast_enter(int64_t bvid, int64_t cid);
 int pg_podcast_enter_cfg(const PlayConfig *cfg);
 int pg_podcast_exit(void);
+void pg_podcast_set_meta(const char *title, const char *up);
 int pg_podcast_set_timer(int minutes);
 int pg_podcast_cover_side(void);
 int pg_podcast_is_active(void);

@@ -59,16 +59,58 @@ static int is_json_body(const char *s, size_t len)
     return (s[i] == '{' || s[i] == '[');
 }
 
-static int perform_req(const char *url, const char *referer, const char *post_form, char **out)
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} HdrBuf;
+
+static int ascii_ci_prefix(const char *s, size_t n, const char *pre)
+{
+    size_t plen = strlen(pre);
+    if (n < plen) return 0;
+    for (size_t i = 0; i < plen; ++i) {
+        char a = s[i];
+        char b = pre[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static size_t cookie_hdr_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    HdrBuf *hb = (HdrBuf *)userdata;
+    size_t add = size * nmemb;
+    if (hb && hb->buf && hb->cap > 1 && ascii_ci_prefix(ptr, add, "set-cookie:")) {
+        const char *v = ptr + 11;
+        size_t vlen = add - 11;
+        while (vlen > 0 && (*v == ' ' || *v == '\t')) { v++; vlen--; }
+        while (vlen > 0 && (v[vlen - 1] == '\r' || v[vlen - 1] == '\n')) vlen--;
+        if (vlen > 0 && hb->len + vlen + 2 < hb->cap) {
+            if (hb->len > 0) hb->buf[hb->len++] = '\n';
+            memcpy(hb->buf + hb->len, v, vlen);
+            hb->len += vlen;
+            hb->buf[hb->len] = '\0';
+        }
+    }
+    return add;
+}
+
+static int perform_req_ex(const char *url, const char *referer, const char *post_form,
+                          char **out, char *cookie_hdrs, size_t cookie_cap)
 {
     if (!url || !url[0] || !out) return -1;
     *out = NULL;
+    if (cookie_hdrs && cookie_cap > 0) cookie_hdrs[0] = '\0';
     pthread_once(&g_http_once, init_curl);
 
     CURL *curl = curl_easy_init();
     if (!curl) return -5;
 
     MemBuf mem = { NULL, 0, 0, 0 };
+    HdrBuf hbuf = { cookie_hdrs, 0, cookie_cap };
     struct curl_slist *hdr = NULL;
     char ref_hdr[512];
     snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
@@ -85,6 +127,10 @@ static int perform_req(const char *url, const char *referer, const char *post_fo
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
+    if (cookie_hdrs && cookie_cap > 1) {
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cookie_hdr_cb);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hbuf);
+    }
 
     const char *ck = bs_auth_cookie();
     if (ck && ck[0]) {
@@ -125,13 +171,19 @@ static int perform_req(const char *url, const char *referer, const char *post_fo
 
 int bs_http_get_json(const char *url, const char *referer, char **out)
 {
-    return perform_req(url, referer, NULL, out);
+    return perform_req_ex(url, referer, NULL, out, NULL, 0);
+}
+
+int bs_http_get_json_cookies(const char *url, const char *referer, char **out,
+                             char *cookie_hdrs, size_t cookie_cap)
+{
+    return perform_req_ex(url, referer, NULL, out, cookie_hdrs, cookie_cap);
 }
 
 int bs_http_post_json(const char *url, const char *referer, const char *form, char **out)
 {
     if (!form) return -1;
-    return perform_req(url, referer, form, out);
+    return perform_req_ex(url, referer, form, out, NULL, 0);
 }
 
 int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len)

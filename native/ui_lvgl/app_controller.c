@@ -11,6 +11,11 @@ void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const
     (void)bvid; (void)cid; (void)title; (void)up; (void)dur_s;
 }
 void app_ctrl_search(const char *keyword) { (void)keyword; }
+void app_ctrl_cycle_speed(void) {}
+float app_ctrl_speed(void) { return 1.0f; }
+void app_ctrl_toggle_danmaku(void) {}
+int app_ctrl_danmaku_on(void) { return 1; }
+void app_ctrl_enter_podcast(void) {}
 
 #else
 
@@ -18,16 +23,19 @@ void app_ctrl_search(const char *keyword) { (void)keyword; }
 #include "ui_lvgl/page_player.h"
 #include "ui_lvgl/page_search.h"
 #include "ui_lvgl/page_login.h"
+#include "ui_lvgl/page_podcast.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/sprite_preview.h"
 #include "bili_sdk/api_endpoints.h"
 #include "bili_sdk/api_feed.h"
+#include "bili_sdk/api_interact.h"
 #include "bili_sdk/api_player.h"
 #include "bili_sdk/api_search.h"
 #include "bili_sdk/auth_qr.h"
 #include "bili_sdk/http.h"
 #include "bili_sdk/image_url.h"
 #include "bili_sdk/wbi.h"
+#include "player/danmaku.h"
 #include "player/demux.h"
 #include "player/video_decode.h"
 #include "common/json_lite.h"
@@ -41,6 +49,7 @@ void app_ctrl_search(const char *keyword) { (void)keyword; }
 #include <time.h>
 
 #define APP_MAX_ITEMS 12
+#define APP_MAX_CMT   12
 
 typedef struct {
     long long cid;
@@ -84,6 +93,13 @@ static char g_pl_title[192] = { 0 };
 static char g_pl_up[64] = { 0 };
 static char g_pl_status[96] = { 0 };
 static int64_t g_pl_dur_ms = 0;
+
+static PlayerComment g_comments[APP_MAX_CMT];
+static int g_comments_cnt = 0;
+static int g_comments_dirty = 0;
+
+static const float k_speeds[5] = { 1.0f, 1.25f, 1.5f, 2.0f, 0.75f };
+static int g_speed_idx = 0;
 
 static pthread_t g_feed_th;
 static int g_feed_th_active = 0;
@@ -174,6 +190,11 @@ static int extract_str_span(const char *s, const char *end, const char *key, cha
     int i = 0;
     while (p < end && *p != '"' && i < cap - 4) {
         if (p[0] == '\\' && p + 1 < end) {
+            if (p[1] == 'n' || p[1] == 'r') {
+                out[i++] = ' ';
+                p += 2;
+                continue;
+            }
             if (p[1] == 'u' && p + 5 < end) {
                 int d0 = hex_v(p[2]), d1 = hex_v(p[3]), d2 = hex_v(p[4]), d3 = hex_v(p[5]);
                 if (d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0) {
@@ -290,6 +311,43 @@ static int parse_video_list(const char *json, int tab, AppVideoItem *out, int ma
             }
         }
         cur = (obj_end > bv) ? (obj_end + 1) : (bv + 6);
+    }
+    return cnt;
+}
+
+static int parse_comments_json(const char *json, PlayerComment *out, int max_n)
+{
+    if (!json || !out || max_n <= 0) return 0;
+    const char *arr = strstr(json, "\"replies\"");
+    if (!arr) return 0;
+    const char *cur = arr;
+    int cnt = 0;
+    while (cnt < max_n) {
+        const char *rp = strstr(cur, "\"rpid\"");
+        if (!rp) break;
+        const char *obj_end = NULL;
+        const char *obj = find_enclosing_obj(arr, rp, &obj_end);
+        if (!obj || !obj_end || obj_end <= rp) {
+            cur = rp + 6;
+            continue;
+        }
+        const char *csec = strstr(obj, "\"content\"");
+        const char *msec = strstr(obj, "\"member\"");
+        if (csec && csec < obj_end && msec && msec < obj_end) {
+            PlayerComment c;
+            memset(&c, 0, sizeof c);
+            int64_t lk = 0;
+            if (extract_str_span(csec, obj_end, "message", c.text, sizeof c.text) == 0 && c.text[0]) {
+                if (extract_str_span(msec, obj_end, "uname", c.user, sizeof c.user) != 0) {
+                    snprintf(c.user, sizeof c.user, "观众");
+                }
+                if (extract_int_span(obj, obj_end, "like", &lk) == 0 && lk > 0) {
+                    c.like = (int)lk;
+                }
+                out[cnt++] = c;
+            }
+        }
+        cur = (obj_end > rp) ? (obj_end + 1) : (rp + 6);
     }
     return cnt;
 }
@@ -563,20 +621,21 @@ static void *play_worker_fn(void *arg)
     (void)arg;
     char bvid[32];
     int64_t cid = 0;
+    int64_t aid = 0;
     pthread_mutex_lock(&g_app_mu);
     snprintf(bvid, sizeof bvid, "%s", g_open_bvid);
     cid = g_open_cid;
     pthread_mutex_unlock(&g_app_mu);
 
-    if (cid <= 0) {
+    /* 请求 view 接口确保同时拥有 64 位 cid 与 aid（aid 用于加载真实评论列表） */
+    {
         char url[256];
         snprintf(url, sizeof url, BS_EP_VIEW_FMT, bvid);
         char *js = NULL;
         if (bs_http_get_json(url, NULL, &js) == 0 && js) {
-            int64_t c64 = 0;
-            if (json_lite_get_i64(js, "cid", &c64) == 0 && c64 > 0) {
-                cid = c64;
-            }
+            int64_t a64 = 0, c64 = 0;
+            if (json_lite_get_i64(js, "aid", &a64) == 0 && a64 > 0) aid = a64;
+            if (cid <= 0 && json_lite_get_i64(js, "cid", &c64) == 0 && c64 > 0) cid = c64;
             bs_http_free(js);
         }
     }
@@ -589,8 +648,9 @@ static void *play_worker_fn(void *arg)
         return NULL;
     }
 
+    dm_clear();
     int rc = bs_play_begin(bvid, cid, 16, 0);
-    app_log("[APP] PLAY bvid=%s cid=%lld rc=%d", bvid, (long long)cid, rc);
+    app_log("[APP] PLAY bvid=%s aid=%lld cid=%lld rc=%d", bvid, (long long)aid, (long long)cid, rc);
     pthread_mutex_lock(&g_app_mu);
     if (rc == 0) {
         snprintf(g_pl_status, sizeof g_pl_status, "播放中 360P");
@@ -601,6 +661,39 @@ static void *play_worker_fn(void *arg)
     }
     g_player_dirty = 1;
     pthread_mutex_unlock(&g_app_mu);
+
+    if (rc == 0) {
+        /* 后台加载真实 protobuf 弹幕分段 #1 */
+        char dm_url[256];
+        snprintf(dm_url, sizeof dm_url, BS_EP_DM_SEG_FMT, (long long)cid, 1);
+        uint8_t *dm_buf = NULL;
+        size_t dm_len = 0;
+        int hrc = bs_http_get_bytes(dm_url, NULL, &dm_buf, &dm_len);
+        int drc = -1;
+        if (hrc == 0 && dm_buf && dm_len > 0) {
+            drc = dm_load_seg(dm_buf, dm_len);
+        }
+        free(dm_buf);
+        app_log("[APP] DM cid=%lld hrc=%d bytes=%zu drc=%d", (long long)cid, hrc, dm_len, drc);
+
+        /* 后台加载真实热门评论列表 */
+        if (aid > 0) {
+            char *rjs = NULL;
+            int rrc = bs_comment_replies(aid, 0, &rjs);
+            PlayerComment cmts[APP_MAX_CMT];
+            int ccnt = 0;
+            if (rrc == 0 && rjs) {
+                ccnt = parse_comments_json(rjs, cmts, APP_MAX_CMT);
+            }
+            if (rjs) bs_http_free(rjs);
+            app_log("[APP] REPLY aid=%lld rc=%d cnt=%d", (long long)aid, rrc, ccnt);
+            pthread_mutex_lock(&g_app_mu);
+            if (ccnt > 0) memcpy(g_comments, cmts, (size_t)ccnt * sizeof(PlayerComment));
+            g_comments_cnt = ccnt;
+            g_comments_dirty = 1;
+            pthread_mutex_unlock(&g_app_mu);
+        }
+    }
     return NULL;
 }
 
@@ -613,6 +706,8 @@ void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const
         g_play_th_active = 0;
     }
 
+    g_speed_idx = 0;
+
     pthread_mutex_lock(&g_app_mu);
     snprintf(g_open_bvid, sizeof g_open_bvid, "%s", bvid);
     g_open_cid = cid;
@@ -621,17 +716,60 @@ void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const
     snprintf(g_pl_status, sizeof g_pl_status, "正在解析播放地址...");
     g_pl_dur_ms = dur_s > 0 ? (int64_t)dur_s * 1000LL : 0;
     g_player_dirty = 1;
+    g_comments_cnt = 0;
+    g_comments_dirty = 0;
     pthread_mutex_unlock(&g_app_mu);
 
     page_cinema_set_meta(title ? title : bvid);
+    pg_podcast_set_meta(title ? title : bvid, up ? up : "UP主");
     ui_show(PAGE_PLAYER);
     pg_player_set_video_ready(0);
+    pg_player_set_speed(k_speeds[g_speed_idx]);
+    pg_player_set_danmaku(vdec_danmaku_enabled());
     pg_player_set_meta(title ? title : bvid, up ? up : "UP主", "正在加载播放流...");
     pg_player_set_progress(0, dur_s > 0 ? (int64_t)dur_s * 1000LL : 0);
 
     if (pthread_create(&g_play_th, NULL, play_worker_fn, NULL) == 0) {
         g_play_th_active = 1;
     }
+}
+
+void app_ctrl_cycle_speed(void)
+{
+    g_speed_idx = (g_speed_idx + 1) % 5;
+    float sp = k_speeds[g_speed_idx];
+    pl_set_speed(sp);
+    pg_player_set_speed(sp);
+    page_cinema_set_speed(sp);
+    app_log("[APP] SPEED %.2fx", sp);
+}
+
+float app_ctrl_speed(void)
+{
+    return k_speeds[g_speed_idx];
+}
+
+void app_ctrl_toggle_danmaku(void)
+{
+    int on = vdec_danmaku_enabled() ? 0 : 1;
+    vdec_set_danmaku_enabled(on);
+    pg_player_set_danmaku(on);
+    page_cinema_set_danmaku(on);
+    app_log("[APP] DANMAKU on=%d", on);
+}
+
+int app_ctrl_danmaku_on(void)
+{
+    return vdec_danmaku_enabled();
+}
+
+void app_ctrl_enter_podcast(void)
+{
+    PlayConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    bs_play_last_config(&cfg);
+    pg_podcast_set_meta(g_pl_title, g_pl_up);
+    pg_podcast_enter_cfg(&cfg);
 }
 
 void app_ctrl_start(void)
@@ -664,10 +802,11 @@ void app_ctrl_stop(void)
 
 void app_ctrl_tick(void)
 {
-    int f_dirty = 0, s_dirty = 0, p_dirty = 0;
-    int s_cnt = 0;
+    int f_dirty = 0, s_dirty = 0, p_dirty = 0, c_dirty = 0;
+    int s_cnt = 0, c_cnt = 0;
     char t[192], u[64], st[96];
     int64_t dur_ms = 0;
+    PlayerComment c_copy[APP_MAX_CMT];
 
     pthread_mutex_lock(&g_app_mu);
     if (g_feed_dirty) {
@@ -688,6 +827,12 @@ void app_ctrl_tick(void)
         g_player_dirty = 0;
     } else {
         dur_ms = g_pl_dur_ms;
+    }
+    if (g_comments_dirty) {
+        c_dirty = 1;
+        c_cnt = g_comments_cnt;
+        if (c_cnt > 0) memcpy(c_copy, g_comments, (size_t)c_cnt * sizeof(PlayerComment));
+        g_comments_dirty = 0;
     }
     pthread_mutex_unlock(&g_app_mu);
 
@@ -753,6 +898,9 @@ void app_ctrl_tick(void)
     }
     if (p_dirty && ui_current() == PAGE_PLAYER) {
         pg_player_set_meta(t, u, st);
+    }
+    if (c_dirty && ui_current() == PAGE_PLAYER) {
+        pg_player_set_comments(c_copy, c_cnt);
     }
     if (ui_current() == PAGE_LOGIN) {
         page_login_tick();

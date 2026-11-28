@@ -13,7 +13,9 @@
 #include <time.h>
 
 static lv_obj_t *g_login_root = NULL;
+static lv_obj_t *g_qr_box = NULL;
 static lv_obj_t *g_qr = NULL;
+static lv_obj_t *g_badge_lbl = NULL;
 static lv_obj_t *g_status_lbl = NULL;
 static lv_obj_t *g_btn_lbl = NULL;
 
@@ -22,6 +24,7 @@ static pthread_t g_qr_th;
 static int g_qr_th_running = 0;
 static int g_qr_quit = 0;
 static int g_qr_dirty = 0;
+static int g_qr_url_dirty = 0;
 static int g_qr_done = 0;
 static char g_qr_url[512] = { 0 };
 static char g_qr_status[128] = { 0 };
@@ -29,7 +32,10 @@ static char g_qr_status[128] = { 0 };
 static void set_qr_state(const char *url, const char *status, int done)
 {
     pthread_mutex_lock(&g_qr_mu);
-    if (url) snprintf(g_qr_url, sizeof g_qr_url, "%s", url);
+    if (url && url[0]) {
+        snprintf(g_qr_url, sizeof g_qr_url, "%s", url);
+        g_qr_url_dirty = 1;
+    }
     if (status) snprintf(g_qr_status, sizeof g_qr_status, "%s", status);
     g_qr_done = done;
     g_qr_dirty = 1;
@@ -56,16 +62,22 @@ static void *qr_worker_fn(void *arg)
     }
     set_qr_state(url, "请打开手机 B 站扫码登录", 0);
 
+    int err_cnt = 0;
     while (!__atomic_load_n(&g_qr_quit, __ATOMIC_ACQUIRE)) {
-        sleep_check(2000);
+        sleep_check(1000);
         if (__atomic_load_n(&g_qr_quit, __ATOMIC_ACQUIRE)) break;
 
         int st = 0;
         int rc = bs_auth_qr_poll(&st);
         if (rc != 0) {
-            set_qr_state(NULL, "二维码连续失效，请点击刷新", 0);
+            if (st == -1 && err_cnt < 5) {
+                err_cnt++;
+                continue;
+            }
+            set_qr_state(NULL, "二维码已失效，请点击刷新", 0);
             break;
         }
+        err_cnt = 0;
         if (st == 1) {
             set_qr_state(NULL, "已扫码，请在手机端确认登录", 0);
         } else if (st == 2) {
@@ -104,6 +116,9 @@ static void refresh_or_logout_cb(lv_event_t *e)
     (void)e;
     if (bs_auth_is_login()) {
         bs_auth_clear();
+        if (g_qr_box) lv_obj_set_style_bg_color(g_qr_box, lv_color_white(), 0);
+        if (g_badge_lbl) lv_obj_add_flag(g_badge_lbl, LV_OBJ_FLAG_HIDDEN);
+        if (g_qr) lv_obj_remove_flag(g_qr, LV_OBJ_FLAG_HIDDEN);
         if (g_btn_lbl) lv_label_set_text(g_btn_lbl, "刷新二维码");
         start_qr_worker();
     } else {
@@ -128,6 +143,7 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     g_qr_url[0] = '\0';
     g_qr_status[0] = '\0';
     g_qr_dirty = 0;
+    g_qr_url_dirty = 0;
     g_qr_done = 0;
     pthread_mutex_unlock(&g_qr_mu);
 
@@ -140,17 +156,24 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     int qr_sz = side - m->pad - 4;
     if (qr_sz < m->barH * 2) qr_sz = side - 4;
 
-    lv_obj_t *qr_box = lv_obj_create(root);
-    th_style_panel_flat(qr_box, TH_BG, 4, 0);
-    lv_obj_set_pos(qr_box, m->pad, m->pad);
-    lv_obj_set_size(qr_box, side, side);
-    lv_obj_set_style_bg_color(qr_box, lv_color_white(), 0);
+    g_qr_box = lv_obj_create(root);
+    th_style_panel_flat(g_qr_box, TH_BG, 4, 0);
+    lv_obj_set_pos(g_qr_box, m->pad, m->pad);
+    lv_obj_set_size(g_qr_box, side, side);
 
-    g_qr = lv_qrcode_create(qr_box);
+    g_qr = lv_qrcode_create(g_qr_box);
     lv_qrcode_set_size(g_qr, qr_sz);
     lv_qrcode_set_dark_color(g_qr, lv_color_black());
     lv_qrcode_set_light_color(g_qr, lv_color_white());
     lv_obj_center(g_qr);
+
+    g_badge_lbl = lv_label_create(g_qr_box);
+    lv_obj_set_width(g_badge_lbl, side - m->pad);
+    lv_label_set_long_mode(g_badge_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(g_badge_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(g_badge_lbl, ft, 0);
+    lv_obj_set_style_text_color(g_badge_lbl, lv_color_white(), 0);
+    lv_obj_center(g_badge_lbl);
 
     int rx = m->pad * 2 + side;
     int rw = m->W - rx - m->pad;
@@ -212,12 +235,19 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_add_event_cb(b2, back_home_cb, LV_EVENT_CLICKED, NULL);
 
     if (bs_auth_is_login()) {
-        char msg[128];
+        char msg[128], btxt[96];
         const char *uid = bs_auth_uid();
         snprintf(msg, sizeof msg, "已登录 UID: %s", (uid && uid[0]) ? uid : "已认证");
+        snprintf(btxt, sizeof btxt, "已登录\nUID %s", (uid && uid[0]) ? uid : "会员");
         lv_label_set_text(g_status_lbl, msg);
-        lv_qrcode_update(g_qr, "https://www.bilibili.com", 24);
+        lv_label_set_text(g_badge_lbl, btxt);
+        lv_obj_set_style_bg_color(g_qr_box, th_color(TH_ACCENT), 0);
+        lv_obj_add_flag(g_qr, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(g_badge_lbl, LV_OBJ_FLAG_HIDDEN);
     } else {
+        lv_obj_set_style_bg_color(g_qr_box, lv_color_white(), 0);
+        lv_obj_add_flag(g_badge_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(g_qr, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(g_status_lbl, "正在获取登录二维码...");
         start_qr_worker();
     }
@@ -227,17 +257,19 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
 void page_login_tick(void)
 {
     if (!g_login_root) return;
-    int dirty = 0, done = 0;
+    int dirty = 0, url_dirty = 0, done = 0;
     char url[512] = { 0 };
     char status[128] = { 0 };
 
     pthread_mutex_lock(&g_qr_mu);
     if (g_qr_dirty) {
         dirty = 1;
+        url_dirty = g_qr_url_dirty;
         done = g_qr_done;
-        snprintf(url, sizeof url, "%s", g_qr_url);
+        if (url_dirty) snprintf(url, sizeof url, "%s", g_qr_url);
         snprintf(status, sizeof status, "%s", g_qr_status);
         g_qr_dirty = 0;
+        g_qr_url_dirty = 0;
         g_qr_done = 0;
     }
     pthread_mutex_unlock(&g_qr_mu);
@@ -246,7 +278,7 @@ void page_login_tick(void)
     if (g_status_lbl && status[0]) {
         lv_label_set_text(g_status_lbl, status);
     }
-    if (g_qr && url[0]) {
+    if (url_dirty && g_qr && url[0]) {
         lv_qrcode_update(g_qr, url, (uint32_t)strlen(url));
     }
     if (done) {
@@ -258,7 +290,9 @@ void page_login_tick(void)
 void page_login_destroy(void)
 {
     stop_qr_worker();
+    g_qr_box = NULL;
     g_qr = NULL;
+    g_badge_lbl = NULL;
     g_status_lbl = NULL;
     g_btn_lbl = NULL;
     g_login_root = NULL;

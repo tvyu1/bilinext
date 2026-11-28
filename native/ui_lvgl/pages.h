@@ -69,6 +69,8 @@ void      page_cinema_dblclick(void);
 void      page_cinema_visible_bars(int *top_h, int *bot_h);
 void      page_cinema_set_meta(const char *title);
 void      page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms);
+void      page_cinema_set_speed(float speed);
+void      page_cinema_set_danmaku(int on);
 
 lv_obj_t *page_login_create(lv_obj_t *parent);
 void      page_login_destroy(void);

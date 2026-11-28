@@ -12,12 +12,12 @@
 #include <time.h>
 
 typedef struct {
-    char sessdata[256];
+    char sessdata[512];
     char bili_jct[128];
     char dede_userid[64];
     char buvid3[128];
     char buvid4[128];
-    char cookie[768];
+    char cookie[1536];
     char qr_key[128];
     int  n_cookies;
     int  logged_in;
@@ -95,15 +95,47 @@ static void extract_param(const char *url, const char *name, char *out, int cap)
 {
     char pat[48];
     snprintf(pat, sizeof pat, "%s=", name);
-    const char *p = strstr(url, pat);
-    if (!p) return;
-    p += strlen(pat);
-    int i = 0;
-    while (p[i] && p[i] != '&' && i < cap - 1) {
-        out[i] = p[i];
-        i++;
+    size_t plen = strlen(pat);
+    const char *p = url;
+    while ((p = strstr(p, pat)) != NULL) {
+        if (p == url || p[-1] == '?' || p[-1] == '&') {
+            p += plen;
+            int i = 0;
+            while (p[i] && p[i] != '&' && i < cap - 1) {
+                out[i] = p[i];
+                i++;
+            }
+            out[i] = '\0';
+            return;
+        }
+        p += plen;
     }
-    out[i] = '\0';
+}
+
+static void extract_set_cookie(const char *hdrs, const char *name, char *out, int cap)
+{
+    if (!hdrs || !hdrs[0] || !name || !out || cap <= 1) return;
+    char pat[48];
+    snprintf(pat, sizeof pat, "%s=", name);
+    size_t plen = strlen(pat);
+    const char *line = hdrs;
+    while (*line) {
+        const char *nl = strchr(line, '\n');
+        size_t llen = nl ? (size_t)(nl - line) : strlen(line);
+        if (llen > plen && strncmp(line, pat, plen) == 0) {
+            const char *v = line + plen;
+            size_t rem = llen - plen;
+            int i = 0;
+            while ((size_t)i < rem && v[i] != ';' && v[i] != '\r' && v[i] != '\n' && i < cap - 1) {
+                out[i] = v[i];
+                i++;
+            }
+            out[i] = '\0';
+            if (i > 0) return;
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
 }
 
 int bs_auth_init(const char *userdisk_dir)
@@ -115,7 +147,7 @@ int bs_auth_init(const char *userdisk_dir)
 
     FILE *f = fopen(g_auth_path, "rb");
     if (f) {
-        char buf[1536];
+        char buf[2048];
         size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
         buf[n] = '\0';
@@ -127,7 +159,8 @@ int bs_auth_init(const char *userdisk_dir)
         if (!g_auth.buvid3[0] || !g_auth.buvid4[0]) gen_buvid();
         rebuild_cookie();
         chmod(g_auth_path, 0600);
-        auth_log("[T3.7] AUTH load cookies=%d", g_auth.n_cookies);
+        auth_log("[T3.7] AUTH load cookies=%d logged=%d uid=%s",
+                 g_auth.n_cookies, g_auth.logged_in, g_auth.dede_userid);
     } else {
         gen_buvid();
         rebuild_cookie();
@@ -177,7 +210,11 @@ int bs_auth_qr_start(char *url_out, size_t n)
     if (!url_out || n == 0) return -1;
     url_out[0] = '\0';
     char *js = NULL;
-    if (bs_http_get_json(BS_EP_QRCODE_GEN, NULL, &js) != 0) return -1;
+    int hrc = bs_http_get_json(BS_EP_QRCODE_GEN, NULL, &js);
+    if (hrc != 0) {
+        auth_log("[T3.7] QR_GEN http_rc=%d", hrc);
+        return -1;
+    }
 
     int rc = -1;
     if (json_lite_get_str(js, "url", url_out, (int)n) == 0 &&
@@ -185,6 +222,7 @@ int bs_auth_qr_start(char *url_out, size_t n)
         unescape_json_url(url_out);
         rc = 0;
     }
+    auth_log("[T3.7] QR_GEN rc=%d key=%.8s url_len=%zu", rc, g_auth.qr_key, strlen(url_out));
     bs_http_free(js);
     return rc;
 }
@@ -196,7 +234,10 @@ int bs_auth_qr_poll(int *state)
     snprintf(url, sizeof url, BS_EP_QRCODE_POLL_FMT, g_auth.qr_key);
 
     char *js = NULL;
-    if (bs_http_get_json(url, NULL, &js) != 0) {
+    char cookie_hdrs[2048] = { 0 };
+    int hrc = bs_http_get_json_cookies(url, NULL, &js, cookie_hdrs, sizeof cookie_hdrs);
+    if (hrc != 0) {
+        auth_log("[T3.7] QR_POLL http_rc=%d", hrc);
         *state = -1;
         return -1;
     }
@@ -207,25 +248,45 @@ int bs_auth_qr_poll(int *state)
     else json_lite_get_int(js, "code", &code);
 
     if (code == 0) {
-        *state = 2;
         g_auth.expire_streak = 0;
-        char cb_url[1024] = { 0 };
-        if (json_lite_get_str(js, "url", cb_url, sizeof cb_url) == 0) {
-            unescape_json_url(cb_url);
-            extract_param(cb_url, "SESSDATA", g_auth.sessdata, sizeof g_auth.sessdata);
-            extract_param(cb_url, "bili_jct", g_auth.bili_jct, sizeof g_auth.bili_jct);
-            extract_param(cb_url, "DedeUserID", g_auth.dede_userid, sizeof g_auth.dede_userid);
-            rebuild_cookie();
-            save_auth();
+        char s_val[512] = { 0 };
+        char j_val[128] = { 0 };
+        char u_val[64] = { 0 };
+
+        extract_set_cookie(cookie_hdrs, "SESSDATA", s_val, sizeof s_val);
+        extract_set_cookie(cookie_hdrs, "bili_jct", j_val, sizeof j_val);
+        extract_set_cookie(cookie_hdrs, "DedeUserID", u_val, sizeof u_val);
+
+        char *cb_url = (char *)calloc(4096, 1);
+        if (cb_url) {
+            if (json_lite_get_str(dp ? dp : js, "url", cb_url, 4096) == 0) {
+                unescape_json_url(cb_url);
+                if (!s_val[0]) extract_param(cb_url, "SESSDATA", s_val, sizeof s_val);
+                if (!j_val[0]) extract_param(cb_url, "bili_jct", j_val, sizeof j_val);
+                if (!u_val[0]) extract_param(cb_url, "DedeUserID", u_val, sizeof u_val);
+            }
+            free(cb_url);
         }
+
+        if (s_val[0]) snprintf(g_auth.sessdata, sizeof g_auth.sessdata, "%s", s_val);
+        if (j_val[0]) snprintf(g_auth.bili_jct, sizeof g_auth.bili_jct, "%s", j_val);
+        if (u_val[0]) snprintf(g_auth.dede_userid, sizeof g_auth.dede_userid, "%s", u_val);
+        rebuild_cookie();
+        save_auth();
         bs_wbi_refresh_keys(1);
-        auth_log("[T3.7] AUTH ok uid=%s", g_auth.dede_userid);
+        auth_log("[T3.7] AUTH ok uid=%s logged=%d sess_len=%zu hdr_len=%zu",
+                 g_auth.dede_userid, g_auth.logged_in, strlen(g_auth.sessdata), strlen(cookie_hdrs));
+        *state = g_auth.logged_in ? 2 : -1;
+        bs_http_free(js);
+        return g_auth.logged_in ? 0 : -1;
     } else if (code == 86090) {
         *state = 1;
         g_auth.expire_streak = 0;
+        auth_log("[T3.7] QR_POLL code=86090 (scanned, wait confirm)");
     } else if (code == 86038) {
         *state = 3;
         g_auth.expire_streak++;
+        auth_log("[T3.7] QR_POLL code=86038 (expired streak=%d)", g_auth.expire_streak);
         if (g_auth.expire_streak >= 3) {
             bs_http_free(js);
             return -1;

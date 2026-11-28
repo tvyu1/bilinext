@@ -26,7 +26,7 @@ static AVFrame *g_frame = NULL;
 static AVRational g_tb = { 1, 1000 };
 static int g_target_w = 0;
 static int g_target_h = 0;
-static int g_dm_on = 0;
+static int g_dm_on = 1;
 static int64_t g_drop_since_ms = 0;
 static int64_t g_last_reseek_ms = 0;
 static uint32_t g_wait_count = 0;
@@ -137,6 +137,11 @@ void vdec_set_frame_pool(FramePool *fp)
 void vdec_set_danmaku_enabled(int on)
 {
     __atomic_store_n(&g_dm_on, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int vdec_danmaku_enabled(void)
+{
+    return __atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE);
 }
 
 int vdec_open(const AVCodecParameters *par, AVRational tb)
@@ -292,9 +297,9 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
             }
         }
         pthread_mutex_unlock(&g_last_mu);
-        if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE) && y_max > y_min) {
             dm_tick(pts_ms);
-            dm_render(back + vy * fp_stride + vx * 4, tw, th, fp_stride);
+            dm_render(back + y_min * fp_stride + vx * 4, tw, y_max - y_min, fp_stride);
         }
         fp_commit(fp);
         perf_mark(PERF_COMMIT);
@@ -450,6 +455,10 @@ int vdec_blit_last_frame(uint8_t *dst_bgra, int fp_w, int fp_h)
             memcpy(dst_bgra + (size_t)dy * (size_t)dst_stride + (size_t)vx * 4u,
                    g_last_bgra + (size_t)row * (size_t)src_stride,
                    (size_t)tw * 4u);
+        }
+        if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE) && y_max > y_min) {
+            dm_render(dst_bgra + (size_t)y_min * (size_t)dst_stride + (size_t)vx * 4u,
+                      tw, y_max - y_min, dst_stride);
         }
     }
     pthread_mutex_unlock(&g_last_mu);
