@@ -4,12 +4,16 @@
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/font_atlas.h"
 #include "ui_lvgl/sprite_preview.h"
+#include "ui_lvgl/gesture.h"
 #include "ui_lvgl/app_controller.h"
+#include "common/clamp.h"
 
 #include <stdio.h>
 
 #ifndef HOST_TEST
+#include "bridge/action_queue.h"
 #include "bridge/lifecycle.h"
+#include "player/audio_out.h"
 #include "player/demux.h"
 #include "player/viewport.h"
 #endif
@@ -19,6 +23,7 @@ static int64_t g_bar_dur = 0;
 
 #ifndef HOST_TEST
 static lv_obj_t *g_player_root = NULL;
+static lv_obj_t *g_vslot = NULL;
 static lv_obj_t *g_bar = NULL;
 static lv_obj_t *g_time_lbl = NULL;
 static lv_obj_t *g_title_lbl = NULL;
@@ -29,16 +34,145 @@ static lv_obj_t *g_dm_btn = NULL;
 static lv_obj_t *g_dm_lbl = NULL;
 static lv_obj_t *g_cmt_btn = NULL;
 static lv_obj_t *g_cmt_btn_lbl = NULL;
+static lv_obj_t *g_tri_btn = NULL;
+static lv_obj_t *g_tri_lbl = NULL;
+static lv_obj_t *g_cache_btn = NULL;
+static lv_obj_t *g_cache_lbl = NULL;
 static lv_obj_t *g_detail_box = NULL;
 static lv_obj_t *g_cmt_box = NULL;
 static lv_obj_t *g_buf_lbl = NULL;
 static int g_paused = 0;
 static int g_show_cmt = 0;
 
+static lv_point_t g_gest_p0;
+static uint32_t g_gest_t0 = 0;
+static uint32_t g_gest_aq_t = 0;
+static int g_gest_mode = 0; /* 0=none 1=bright 2=vol 3=seek 4=speed 5=podcast */
+static int g_gest_suppress_click = 0;
+static int g_cur_bright = 80;
+static int g_cur_vol = 80;
+static int64_t g_seek_base = 0;
+static int64_t g_seek_target = 0;
+
+static void video_gesture_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *ind = lv_indev_active();
+    lv_point_t pt = { 0, 0 };
+    if (ind) lv_indev_get_point(ind, &pt);
+
+    lv_area_t va = { 0, 0, 0, 0 };
+    if (g_vslot) lv_obj_get_coords(g_vslot, &va);
+    int vw = (int)(va.x2 - va.x1);
+    int vh = (int)(va.y2 - va.y1);
+    if (vw <= 0 || vh <= 0) {
+        const LayoutMetrics *m = lm_get();
+        vw = m->videoW;
+        vh = m->videoH;
+    }
+    int lx = (int)pt.x - (int)va.x1;
+    int ly = (int)pt.y - (int)va.y1;
+    int64_t dur = g_bar_dur > 0 ? g_bar_dur : 180000LL;
+
+    if (code == LV_EVENT_PRESSED) {
+        g_gest_p0 = pt;
+        g_gest_t0 = lv_tick_get();
+        g_gest_mode = 0;
+        g_gest_suppress_click = 0;
+        g_seek_base = g_bar_pos;
+        g_seek_target = g_bar_pos;
+        int sv = ao_system_volume();
+        if (sv >= 0) g_cur_vol = sv;
+        gs_set_bounds(vw, vh, 400);
+        gs_set_start_values(g_cur_bright, g_cur_vol);
+        return;
+    }
+
+    if (code == LV_EVENT_PRESSING) {
+        int dx = (int)pt.x - (int)g_gest_p0.x;
+        int dy = (int)pt.y - (int)g_gest_p0.y;
+        int adx = dx < 0 ? -dx : dx;
+        int ady = dy < 0 ? -dy : dy;
+        const LayoutMetrics *m = lm_get();
+        int pad = m->pad > 0 ? m->pad : 8;
+        uint32_t hold = lv_tick_elaps(g_gest_t0);
+
+        gs_set_hold_ms((g_gest_mode == 0) ? (int)hold : 0);
+        int gx = lx;
+        if ((g_gest_mode == 0 && adx >= pad && adx > ady) || g_gest_mode == 3) {
+            gx = (vw * 3) / 4;
+        }
+        GsResult res;
+        gs_handle(gx, ly, 1, dx, dy, dur, &res);
+
+        if (res.action == GS_BRIGHT && (g_gest_mode == 0 || g_gest_mode == 1)) {
+            g_gest_mode = 1;
+            g_gest_suppress_click = 1;
+            g_cur_bright = res.value;
+            gs_indicator_show(1, res.value);
+            if (lv_tick_elaps(g_gest_aq_t) >= 150u) {
+                char pay[48];
+                snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
+                aq_push(AQ_SET_BRIGHTNESS, pay);
+                g_gest_aq_t = lv_tick_get();
+            }
+        } else if (res.action == GS_VOLUME && (g_gest_mode == 0 || g_gest_mode == 2)) {
+            g_gest_mode = 2;
+            g_gest_suppress_click = 1;
+            g_cur_vol = res.value;
+            ao_set_volume_percent(res.value);
+            gs_indicator_show(0, res.value);
+            if (lv_tick_elaps(g_gest_aq_t) >= 150u) {
+                char pay[48];
+                snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
+                aq_push(AQ_SET_VOLUME, pay);
+                g_gest_aq_t = lv_tick_get();
+            }
+        } else if (res.action == GS_SEEK && (g_gest_mode == 0 || g_gest_mode == 3)) {
+            if (g_gest_mode != 3) {
+                sp_begin();
+                g_gest_mode = 3;
+                g_gest_suppress_click = 1;
+            }
+            int64_t next = g_seek_base + (int64_t)res.delta_ms;
+            if (next < 0) next = 0;
+            if (next > dur) next = dur;
+            g_seek_target = next;
+            sp_update(next, dur);
+            pg_player_set_progress(next, g_bar_dur);
+        } else if (res.action == GS_SPEED && res.value == 200 && g_gest_mode == 0) {
+            g_gest_mode = 4;
+            g_gest_suppress_click = 1;
+            app_ctrl_set_temp_speed(2.0f);
+        } else if (res.action == GS_PODCAST && g_gest_mode == 0) {
+            g_gest_mode = 5;
+            g_gest_suppress_click = 1;
+            app_ctrl_enter_podcast();
+        }
+        return;
+    }
+
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        GsResult res;
+        gs_handle(lx, ly, 2, 0, 0, dur, &res);
+        if (g_gest_mode == 3) {
+            sp_end();
+            if (pl_is_running()) pl_seek(g_seek_target);
+        } else if (g_gest_mode == 4) {
+            app_ctrl_set_temp_speed(app_ctrl_speed());
+        }
+        g_gest_mode = 0;
+    }
+}
+
 static void video_click_cb(lv_event_t *e)
 {
     static uint32_t s_last_tick = 0;
     (void)e;
+    if (g_gest_suppress_click) {
+        g_gest_suppress_click = 0;
+        return;
+    }
     uint32_t now = lv_tick_get();
     if (s_last_tick && lv_tick_elaps(s_last_tick) < 350) {
         s_last_tick = 0;
@@ -109,6 +243,18 @@ static void cmt_btn_cb(lv_event_t *e)
     }
 }
 
+static void triple_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_triple();
+}
+
+static void cache_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_cache_current();
+}
+
 static void podcast_btn_cb(lv_event_t *e)
 {
     (void)e;
@@ -165,10 +311,35 @@ void pg_player_set_speed(float speed)
 void pg_player_set_danmaku(int on)
 {
 #ifndef HOST_TEST
-    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕:开" : "弹幕:关");
+    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕" : "无弹");
     if (g_dm_btn) lv_obj_set_style_bg_color(g_dm_btn, th_color(on ? TH_INFO : TH_BORDER), 0);
 #else
     (void)on;
+#endif
+}
+
+void pg_player_set_triple_state(int done)
+{
+#ifndef HOST_TEST
+    if (g_tri_lbl) lv_label_set_text(g_tri_lbl, done ? "已三连" : "三连");
+    if (g_tri_btn) lv_obj_set_style_bg_color(g_tri_btn, th_color(done ? TH_ACCENT : TH_BORDER), 0);
+#else
+    (void)done;
+#endif
+}
+
+void pg_player_set_cache_state(int state)
+{
+#ifndef HOST_TEST
+    if (g_cache_lbl) {
+        lv_label_set_text(g_cache_lbl, state == 2 ? "已缓存" : (state == 1 ? "缓存中" : "缓存"));
+    }
+    if (g_cache_btn) {
+        int col = (state == 2) ? TH_INFO : ((state == 1) ? TH_ACCENT : TH_BORDER);
+        lv_obj_set_style_bg_color(g_cache_btn, th_color(col), 0);
+    }
+#else
+    (void)state;
 #endif
 }
 
@@ -327,6 +498,8 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     g_player_root = root;
     g_paused = (ls_current() == LS_PAUSED) ? 1 : 0;
     g_show_cmt = 0;
+    g_gest_mode = 0;
+    g_gest_suppress_click = 0;
     th_style_panel_flat(root, TH_BG, 0, 0);
 
     int vx = 0, vy = 0, vw = 0, vh = 0;
@@ -334,10 +507,15 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     pl_set_viewport(vw, vh, 0);
 
     lv_obj_t *vslot = lv_obj_create(root);
+    g_vslot = vslot;
     th_style_panel_flat(vslot, TH_BG, 0, 0);
     lv_obj_set_pos(vslot, vx, vy);
     lv_obj_set_size(vslot, vw, vh);
     lv_obj_add_flag(vslot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(vslot, video_gesture_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(vslot, video_gesture_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(vslot, video_gesture_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(vslot, video_gesture_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(vslot, video_click_cb, LV_EVENT_CLICKED, NULL);
     ui_dbg_rect("PL_PLAYER", vslot);
 
@@ -382,13 +560,13 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
     }
 
     int row2_y = m->barH + gap;
-    int btn3_w = (inner_w - 2 * gap) / 3;
-    const char *k_row2[3] = { "弹幕:开", "评论", "听视频" };
-    for (int i = 0; i < 3; ++i) {
+    int btn5_w = (inner_w - 4 * gap) / 5;
+    const char *k_row2[5] = { "弹幕", "评论", "三连", "缓存", "听视频" };
+    for (int i = 0; i < 5; ++i) {
         lv_obj_t *tb = lv_button_create(panel);
         th_style_btn_compact(tb, TH_BORDER, 4);
-        lv_obj_set_pos(tb, i * (btn3_w + gap), row2_y);
-        lv_obj_set_size(tb, btn3_w, m->barH);
+        lv_obj_set_pos(tb, i * (btn5_w + gap), row2_y);
+        lv_obj_set_size(tb, btn5_w, m->barH);
         lv_obj_t *tl = lv_label_create(tb);
         lv_label_set_text(tl, k_row2[i]);
         lv_obj_set_style_text_font(tl, fm, 0);
@@ -402,6 +580,14 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
             g_cmt_btn = tb;
             g_cmt_btn_lbl = tl;
             lv_obj_add_event_cb(tb, cmt_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else if (i == 2) {
+            g_tri_btn = tb;
+            g_tri_lbl = tl;
+            lv_obj_add_event_cb(tb, triple_btn_cb, LV_EVENT_CLICKED, NULL);
+        } else if (i == 3) {
+            g_cache_btn = tb;
+            g_cache_lbl = tl;
+            lv_obj_add_event_cb(tb, cache_btn_cb, LV_EVENT_CLICKED, NULL);
         } else {
             lv_obj_add_event_cb(tb, podcast_btn_cb, LV_EVENT_CLICKED, NULL);
         }
@@ -475,8 +661,12 @@ lv_obj_t *page_player_create(lv_obj_t *parent)
 
     pg_player_set_speed(app_ctrl_speed());
     pg_player_set_danmaku(app_ctrl_danmaku_on());
+    pg_player_set_triple_state(app_ctrl_is_tripled());
+    pg_player_set_cache_state(app_ctrl_is_cached());
 
+    sp_set_centered(0);
     sp_attach(root);
+    gs_indicator_draw(root);
     return root;
 }
 #endif
@@ -492,15 +682,23 @@ int pg_player_build(void)
 void pg_player_destroy(void)
 {
 #ifndef HOST_TEST
-    sp_end();
+    sp_detach();
+    gs_indicator_detach();
     g_paused = 0;
     g_show_cmt = 0;
+    g_gest_mode = 0;
+    g_gest_suppress_click = 0;
+    g_vslot = NULL;
     g_pause_lbl = NULL;
     g_spd_lbl = NULL;
     g_dm_btn = NULL;
     g_dm_lbl = NULL;
     g_cmt_btn = NULL;
     g_cmt_btn_lbl = NULL;
+    g_tri_btn = NULL;
+    g_tri_lbl = NULL;
+    g_cache_btn = NULL;
+    g_cache_lbl = NULL;
     g_detail_box = NULL;
     g_cmt_box = NULL;
     g_buf_lbl = NULL;

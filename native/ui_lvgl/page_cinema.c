@@ -3,8 +3,13 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/font_atlas.h"
+#include "ui_lvgl/gesture.h"
+#include "ui_lvgl/sprite_preview.h"
 #include "ui_lvgl/app_controller.h"
+#include "bridge/action_queue.h"
 #include "bridge/lifecycle.h"
+#include "player/audio_out.h"
+#include "player/demux.h"
 #include "player/viewport.h"
 
 #include <math.h>
@@ -29,7 +34,19 @@ static int g_bars_visible = 1;
 static int g_top_h = 0;
 static int g_bot_h = 0;
 static int g_paused = 0;
+static int64_t g_cn_pos = 0;
+static int64_t g_cn_dur = 0;
 static char g_cached_title[192] = "影院播放";
+
+static lv_point_t g_cn_p0;
+static uint32_t g_cn_t0 = 0;
+static uint32_t g_cn_aq_t = 0;
+static int g_cn_mode = 0; /* 0=none 1=bright 2=vol 3=seek 4=speed 5=podcast */
+static int g_cn_suppress_click = 0;
+static int g_cn_bright = 80;
+static int g_cn_vol = 80;
+static int64_t g_cn_seek_base = 0;
+static int64_t g_cn_seek_target = 0;
 
 static void cn_log(const char *fmt, ...)
 {
@@ -56,10 +73,115 @@ static void fade_cb(lv_timer_t *t)
     lv_timer_pause(t);
 }
 
+static void cinema_gesture_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *ind = lv_indev_active();
+    lv_point_t pt = { 0, 0 };
+    if (ind) lv_indev_get_point(ind, &pt);
+
+    const LayoutMetrics *m = lm_get();
+    int w = m->W, h = m->H;
+    int64_t dur = g_cn_dur > 0 ? g_cn_dur : 180000LL;
+
+    if (code == LV_EVENT_PRESSED) {
+        g_cn_p0 = pt;
+        g_cn_t0 = lv_tick_get();
+        g_cn_mode = 0;
+        g_cn_suppress_click = 0;
+        g_cn_seek_base = g_cn_pos;
+        g_cn_seek_target = g_cn_pos;
+        int sv = ao_system_volume();
+        if (sv >= 0) g_cn_vol = sv;
+        gs_set_bounds(w, h, 400);
+        gs_set_start_values(g_cn_bright, g_cn_vol);
+        return;
+    }
+
+    if (code == LV_EVENT_PRESSING) {
+        int dx = (int)pt.x - (int)g_cn_p0.x;
+        int dy = (int)pt.y - (int)g_cn_p0.y;
+        int adx = dx < 0 ? -dx : dx;
+        int ady = dy < 0 ? -dy : dy;
+        int pad = m->pad > 0 ? m->pad : 8;
+        uint32_t hold = lv_tick_elaps(g_cn_t0);
+
+        gs_set_hold_ms((g_cn_mode == 0) ? (int)hold : 0);
+        int gx = (int)pt.x;
+        if ((g_cn_mode == 0 && adx >= pad && adx > ady) || g_cn_mode == 3) {
+            gx = (w * 3) / 4;
+        }
+        GsResult res;
+        gs_handle(gx, (int)pt.y, 1, dx, dy, dur, &res);
+
+        if (res.action == GS_BRIGHT && (g_cn_mode == 0 || g_cn_mode == 1)) {
+            g_cn_mode = 1;
+            g_cn_suppress_click = 1;
+            g_cn_bright = res.value;
+            gs_indicator_show(1, res.value);
+            if (lv_tick_elaps(g_cn_aq_t) >= 150u) {
+                char pay[48];
+                snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
+                aq_push(AQ_SET_BRIGHTNESS, pay);
+                g_cn_aq_t = lv_tick_get();
+            }
+        } else if (res.action == GS_VOLUME && (g_cn_mode == 0 || g_cn_mode == 2)) {
+            g_cn_mode = 2;
+            g_cn_suppress_click = 1;
+            g_cn_vol = res.value;
+            ao_set_volume_percent(res.value);
+            gs_indicator_show(0, res.value);
+            if (lv_tick_elaps(g_cn_aq_t) >= 150u) {
+                char pay[48];
+                snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
+                aq_push(AQ_SET_VOLUME, pay);
+                g_cn_aq_t = lv_tick_get();
+            }
+        } else if (res.action == GS_SEEK && (g_cn_mode == 0 || g_cn_mode == 3)) {
+            if (g_cn_mode != 3) {
+                sp_begin();
+                g_cn_mode = 3;
+                g_cn_suppress_click = 1;
+            }
+            int64_t next = g_cn_seek_base + (int64_t)res.delta_ms;
+            if (next < 0) next = 0;
+            if (next > dur) next = dur;
+            g_cn_seek_target = next;
+            sp_update(next, dur);
+            page_cinema_set_progress(next, g_cn_dur);
+        } else if (res.action == GS_SPEED && res.value == 200 && g_cn_mode == 0) {
+            g_cn_mode = 4;
+            g_cn_suppress_click = 1;
+            app_ctrl_set_temp_speed(2.0f);
+        } else if (res.action == GS_PODCAST && g_cn_mode == 0) {
+            g_cn_mode = 5;
+            g_cn_suppress_click = 1;
+            app_ctrl_enter_podcast();
+        }
+        return;
+    }
+
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        GsResult res;
+        gs_handle((int)pt.x, (int)pt.y, 2, 0, 0, dur, &res);
+        if (g_cn_mode == 3) {
+            sp_end();
+            if (pl_is_running()) pl_seek(g_cn_seek_target);
+        } else if (g_cn_mode == 4) {
+            app_ctrl_set_temp_speed(app_ctrl_speed());
+        }
+        g_cn_mode = 0;
+    }
+}
+
 static void cinema_touch_cb(lv_event_t *e)
 {
     static unsigned s_last_tick = 0;
     (void)e;
+    if (g_cn_suppress_click) {
+        g_cn_suppress_click = 0;
+        return;
+    }
     page_cinema_touch();
     unsigned now = (unsigned)lv_tick_get();
     if (s_last_tick && (unsigned)(now - s_last_tick) < 350u) {
@@ -137,6 +259,8 @@ void page_cinema_set_meta(const char *title)
 
 void page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms)
 {
+    g_cn_pos = pos_ms > 0 ? pos_ms : 0;
+    g_cn_dur = dur_ms > 0 ? dur_ms : 0;
     if (!g_time_lbl) return;
     char t1[16], t2[16], full[40];
     pg_player_format_ms(pos_ms, t1, sizeof t1);
@@ -158,7 +282,7 @@ void page_cinema_set_speed(float speed)
 
 void page_cinema_set_danmaku(int on)
 {
-    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕" : "无弹幕");
+    if (g_dm_lbl) lv_label_set_text(g_dm_lbl, on ? "弹幕" : "无弹");
     if (g_dm_btn) lv_obj_set_style_bg_color(g_dm_btn, th_color(on ? TH_INFO : TH_BORDER), 0);
 }
 
@@ -212,12 +336,18 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     g_cinema_root = root;
     g_bars_visible = 1;
     g_paused = (ls_current() == LS_PAUSED) ? 1 : 0;
+    g_cn_mode = 0;
+    g_cn_suppress_click = 0;
     th_style_panel_flat(root, TH_BG, 0, 0);
 
     g_video = lv_obj_create(root);
     th_style_panel_flat(g_video, TH_BG, 0, 0);
     lv_obj_set_style_bg_opa(g_video, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(g_video, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_video, cinema_gesture_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(g_video, cinema_gesture_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(g_video, cinema_gesture_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g_video, cinema_gesture_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(g_video, cinema_touch_cb, LV_EVENT_CLICKED, NULL);
 
     int top = (int)roundf(28.0f * m->s);
@@ -316,12 +446,17 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     page_cinema_set_speed(app_ctrl_speed());
     page_cinema_set_danmaku(app_ctrl_danmaku_on());
     page_cinema_set_mode(0);
+    sp_set_centered(1);
+    sp_attach(root);
+    gs_indicator_draw(root);
     g_fade = lv_timer_create(fade_cb, 3000, NULL);
     return root;
 }
 
 void page_cinema_destroy(void)
 {
+    sp_detach();
+    gs_indicator_detach();
     if (g_fade) {
         lv_timer_delete(g_fade);
         g_fade = NULL;
@@ -329,6 +464,8 @@ void page_cinema_destroy(void)
     g_bars_visible = 0;
     g_top_h = 0;
     g_bot_h = 0;
+    g_cn_mode = 0;
+    g_cn_suppress_click = 0;
     g_video = NULL;
     g_top = NULL;
     g_bot = NULL;

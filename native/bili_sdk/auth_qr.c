@@ -4,6 +4,7 @@
 #include "bili_sdk/wbi.h"
 #include "common/json_lite.h"
 
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,8 @@ typedef struct {
 } AuthState;
 
 static AuthState g_auth;
+static BsUserInfo g_profile;
+static pthread_mutex_t g_prof_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_auth_path[256] = "/userdisk/bilipen/auth.json";
 
 static void auth_log(const char *fmt, ...)
@@ -333,5 +336,120 @@ int bs_auth_clear(void)
     g_auth.dede_userid[0] = '\0';
     rebuild_cookie();
     save_auth();
+    pthread_mutex_lock(&g_prof_mu);
+    memset(&g_profile, 0, sizeof g_profile);
+    pthread_mutex_unlock(&g_prof_mu);
     return 0;
+}
+
+static void unescape_json_utf8(char *s)
+{
+    if (!s) return;
+    char *r = s, *w = s;
+    while (*r) {
+        if (r[0] == '\\' && r[1] == 'u' && r[2] && r[3] && r[4] && r[5]) {
+            int d0 = qr_hex_nib(r[2]), d1 = qr_hex_nib(r[3]);
+            int d2 = qr_hex_nib(r[4]), d3 = qr_hex_nib(r[5]);
+            if (d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0) {
+                unsigned cp = (unsigned)((d0 << 12) | (d1 << 8) | (d2 << 4) | d3);
+                if (cp < 0x80u) {
+                    *w++ = (char)cp;
+                } else if (cp < 0x800u) {
+                    *w++ = (char)(0xC0u | (cp >> 6));
+                    *w++ = (char)(0x80u | (cp & 0x3Fu));
+                } else {
+                    *w++ = (char)(0xE0u | (cp >> 12));
+                    *w++ = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                    *w++ = (char)(0x80u | (cp & 0x3Fu));
+                }
+                r += 6;
+                continue;
+            }
+        }
+        if (r[0] == '\\' && r[1] == '/') {
+            *w++ = '/';
+            r += 2;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
+static int parse_coins_field(const char *dp)
+{
+    if (!dp) return 0;
+    const char *mp = strstr(dp, "\"money\"");
+    if (!mp) return 0;
+    mp += 7;
+    while (*mp == ' ' || *mp == '\t' || *mp == ':') mp++;
+    return (int)strtod(mp, NULL);
+}
+
+int bs_auth_fetch_profile(BsUserInfo *out)
+{
+    if (!g_auth.logged_in) return -1;
+    char *js = NULL;
+    if (bs_http_get_json(BS_EP_NAV, NULL, &js) != 0 || !js) {
+        if (js) bs_http_free(js);
+        return -1;
+    }
+
+    int code = -1;
+    json_lite_get_int(js, "code", &code);
+    const char *dp = strstr(js, "\"data\"");
+    int is_login = (dp && (strstr(dp, "\"isLogin\":true") || strstr(dp, "\"isLogin\": true"))) ? 1 : 0;
+    if (code != 0 || !dp || !is_login) {
+        bs_http_free(js);
+        return -1;
+    }
+
+    BsUserInfo info;
+    memset(&info, 0, sizeof info);
+    info.valid = 1;
+    json_lite_get_i64(dp, "mid", &info.mid);
+    if (json_lite_get_str(dp, "uname", info.uname, sizeof info.uname) == 0) {
+        unescape_json_utf8(info.uname);
+    }
+    if (json_lite_get_str(dp, "face", info.face, sizeof info.face) == 0) {
+        unescape_json_url(info.face);
+    }
+    const char *lvp = strstr(dp, "\"level_info\"");
+    if (lvp) json_lite_get_int(lvp, "current_level", &info.level);
+    info.coins = parse_coins_field(dp);
+    json_lite_get_int(dp, "vipStatus", &info.vip_status);
+    const char *vp = strstr(dp, "\"vip\"");
+    const char *lp = vp ? strstr(vp, "\"label\"") : NULL;
+    if (lp && json_lite_get_str(lp, "text", info.vip_label, sizeof info.vip_label) == 0) {
+        unescape_json_utf8(info.vip_label);
+    }
+    bs_http_free(js);
+
+    char *sjs = NULL;
+    if (bs_http_get_json(BS_EP_NAV_STAT, NULL, &sjs) == 0 && sjs) {
+        const char *sdp = strstr(sjs, "\"data\"");
+        const char *src = sdp ? sdp : sjs;
+        json_lite_get_int(src, "following", &info.following);
+        json_lite_get_int(src, "follower", &info.follower);
+        json_lite_get_int(src, "dynamic_count", &info.dynamic_count);
+    }
+    if (sjs) bs_http_free(sjs);
+
+    pthread_mutex_lock(&g_prof_mu);
+    g_profile = info;
+    pthread_mutex_unlock(&g_prof_mu);
+    if (out) *out = info;
+    auth_log("[T3.7] NAV mid=%lld lv=%d coins=%d vip=%d",
+             (long long)info.mid, info.level, info.coins, info.vip_status);
+    return 0;
+}
+
+int bs_auth_cached_profile(BsUserInfo *out)
+{
+    if (!out) return -1;
+    pthread_mutex_lock(&g_prof_mu);
+    *out = g_profile;
+    int ok = g_profile.valid;
+    pthread_mutex_unlock(&g_prof_mu);
+    return ok ? 0 : -1;
 }

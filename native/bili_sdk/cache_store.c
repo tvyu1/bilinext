@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 static sqlite3 *g_db = NULL;
 static char g_cache_dir[512] = { 0 };
 static int64_t g_lru_seq = 0;
+static pthread_mutex_t g_cs_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *kind_filename(int kind)
 {
@@ -57,11 +59,24 @@ static int manifest_path(const char *bvid, int64_t cid, char *out, size_t cap)
     return (r > 0 && (size_t)r < cap) ? 0 : -1;
 }
 
+static void cs_close_unlocked(void)
+{
+    if (g_db) {
+        sqlite3_close(g_db);
+        g_db = NULL;
+    }
+    g_cache_dir[0] = '\0';
+}
+
 int cs_open(const char *dir)
 {
     if (!dir || !dir[0]) return -1;
-    if (g_db) cs_close();
-    if (ensure_dir(dir) != 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (g_db) cs_close_unlocked();
+    if (ensure_dir(dir) != 0) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
 
     snprintf(g_cache_dir, sizeof g_cache_dir, "%s", dir);
     char dbp[576];
@@ -69,6 +84,7 @@ int cs_open(const char *dir)
     if (sqlite3_open(dbp, &g_db) != SQLITE_OK) {
         if (g_db) sqlite3_close(g_db);
         g_db = NULL;
+        pthread_mutex_unlock(&g_cs_mu);
         return -1;
     }
 
@@ -84,6 +100,7 @@ int cs_open(const char *dir)
     if (sqlite3_exec(g_db, ddl, NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_close(g_db);
         g_db = NULL;
+        pthread_mutex_unlock(&g_cs_mu);
         return -1;
     }
 
@@ -95,27 +112,34 @@ int cs_open(const char *dir)
         }
         sqlite3_finalize(st);
     }
+    pthread_mutex_unlock(&g_cs_mu);
     return 0;
 }
 
 int cs_close(void)
 {
-    if (g_db) {
-        sqlite3_close(g_db);
-        g_db = NULL;
-    }
-    g_cache_dir[0] = '\0';
+    pthread_mutex_lock(&g_cs_mu);
+    cs_close_unlocked();
+    pthread_mutex_unlock(&g_cs_mu);
     return 0;
 }
 
 int cs_task_upsert(const char *bvid, int64_t cid, int status, int64_t bytes)
 {
-    if (!g_db || !bvid || !bvid[0] || cid <= 0 || bytes < 0) return -1;
+    if (!bvid || !bvid[0] || cid <= 0 || bytes < 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
     const char *sql =
         "INSERT INTO cache_tasks(bvid, cid, status, bytes, last_access) VALUES(?, ?, ?, ?, ?) "
         "ON CONFLICT(bvid, cid) DO UPDATE SET status=excluded.status, bytes=excluded.bytes, last_access=excluded.last_access;";
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
     g_lru_seq++;
     sqlite3_bind_text(st, 1, bvid, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)cid);
@@ -124,15 +148,24 @@ int cs_task_upsert(const char *bvid, int64_t cid, int status, int64_t bytes)
     sqlite3_bind_int64(st, 5, (sqlite3_int64)g_lru_seq);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    pthread_mutex_unlock(&g_cs_mu);
     return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
 int cs_task_get(const char *bvid, int64_t cid, int *status, int64_t *bytes)
 {
-    if (!g_db || !bvid || !bvid[0] || cid <= 0) return -1;
+    if (!bvid || !bvid[0] || cid <= 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
     const char *sql = "SELECT status, bytes FROM cache_tasks WHERE bvid=? AND cid=?;";
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
     sqlite3_bind_text(st, 1, bvid, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)cid);
     int rc = sqlite3_step(st);
@@ -143,20 +176,28 @@ int cs_task_get(const char *bvid, int64_t cid, int *status, int64_t *bytes)
         ret = 0;
     }
     sqlite3_finalize(st);
+    pthread_mutex_unlock(&g_cs_mu);
     return ret;
 }
 
 static void touch_access(const char *bvid, int64_t cid)
 {
-    if (!g_db || !bvid || !bvid[0] || cid <= 0) return;
+    if (!bvid || !bvid[0] || cid <= 0) return;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return;
+    }
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(g_db, "UPDATE cache_tasks SET last_access=? WHERE bvid=? AND cid=?;", -1, &st, NULL) != SQLITE_OK) return;
-    g_lru_seq++;
-    sqlite3_bind_int64(st, 1, (sqlite3_int64)g_lru_seq);
-    sqlite3_bind_text(st, 2, bvid, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(st, 3, (sqlite3_int64)cid);
-    sqlite3_step(st);
-    sqlite3_finalize(st);
+    if (sqlite3_prepare_v2(g_db, "UPDATE cache_tasks SET last_access=? WHERE bvid=? AND cid=?;", -1, &st, NULL) == SQLITE_OK) {
+        g_lru_seq++;
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)g_lru_seq);
+        sqlite3_bind_text(st, 2, bvid, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)cid);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    pthread_mutex_unlock(&g_cs_mu);
 }
 
 int cs_write_segment(const char *bvid, int64_t cid, int kind, int64_t off, const uint8_t *data, int len)
@@ -343,11 +384,17 @@ static void delete_task_files(const char *bvid, int64_t cid)
 
 int cs_lru_evict(int64_t limit_bytes)
 {
-    if (!g_db || limit_bytes < 0) return -1;
+    if (limit_bytes < 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
 
     int64_t total = 0;
     sqlite3_stmt *sum_st = NULL;
     if (sqlite3_prepare_v2(g_db, "SELECT COALESCE(SUM(bytes), 0) FROM cache_tasks;", -1, &sum_st, NULL) != SQLITE_OK) {
+        pthread_mutex_unlock(&g_cs_mu);
         return -1;
     }
     if (sqlite3_step(sum_st) == SQLITE_ROW) total = (int64_t)sqlite3_column_int64(sum_st, 0);
@@ -356,6 +403,7 @@ int cs_lru_evict(int64_t limit_bytes)
     while (total > limit_bytes) {
         sqlite3_stmt *q = NULL;
         if (sqlite3_prepare_v2(g_db, "SELECT bvid, cid, bytes FROM cache_tasks ORDER BY last_access ASC LIMIT 1;", -1, &q, NULL) != SQLITE_OK) {
+            pthread_mutex_unlock(&g_cs_mu);
             return -1;
         }
         int step = sqlite3_step(q);
@@ -381,7 +429,97 @@ int cs_lru_evict(int64_t limit_bytes)
         total -= bytes;
         if (total < 0) total = 0;
     }
+    pthread_mutex_unlock(&g_cs_mu);
     return 0;
+}
+
+int cs_task_count(void)
+{
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return 0;
+    }
+    sqlite3_stmt *st = NULL;
+    int cnt = 0;
+    if (sqlite3_prepare_v2(g_db, "SELECT COUNT(*) FROM cache_tasks WHERE status=1;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) cnt = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    pthread_mutex_unlock(&g_cs_mu);
+    return cnt;
+}
+
+int cs_list_tasks(CacheTaskInfo *out, int max_n)
+{
+    if (!out || max_n <= 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return 0;
+    }
+    sqlite3_stmt *st = NULL;
+    const char *sql = "SELECT bvid, cid, status, bytes FROM cache_tasks WHERE status=1 ORDER BY last_access DESC LIMIT ?;";
+    if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
+    sqlite3_bind_int(st, 1, max_n);
+    int cnt = 0;
+    while (cnt < max_n && sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char *bv = sqlite3_column_text(st, 0);
+        memset(&out[cnt], 0, sizeof out[cnt]);
+        snprintf(out[cnt].bvid, sizeof out[cnt].bvid, "%s", bv ? (const char *)bv : "");
+        out[cnt].cid = (int64_t)sqlite3_column_int64(st, 1);
+        out[cnt].status = sqlite3_column_int(st, 2);
+        out[cnt].bytes = (int64_t)sqlite3_column_int64(st, 3);
+        snprintf(out[cnt].title, sizeof out[cnt].title, "%s", out[cnt].bvid);
+        snprintf(out[cnt].up, sizeof out[cnt].up, "离线缓存");
+        cnt++;
+    }
+    sqlite3_finalize(st);
+    pthread_mutex_unlock(&g_cs_mu);
+
+    for (int i = 0; i < cnt; ++i) {
+        char *js = NULL;
+        if (cs_manifest_read(out[i].bvid, out[i].cid, &js) == 0 && js) {
+            char buf[192] = { 0 };
+            if (json_lite_get_str(js, "title", buf, sizeof buf) == 0 && buf[0]) {
+                snprintf(out[i].title, sizeof out[i].title, "%s", buf);
+            }
+            char ubuf[64] = { 0 };
+            if (json_lite_get_str(js, "up", ubuf, sizeof ubuf) == 0 && ubuf[0]) {
+                snprintf(out[i].up, sizeof out[i].up, "%s", ubuf);
+            }
+            int64_t dur = 0;
+            if (json_lite_get_i64(js, "dur_ms", &dur) == 0 && dur > 0) {
+                out[i].dur_ms = dur;
+            }
+            free(js);
+        }
+    }
+    return cnt;
+}
+
+int cs_delete_task(const char *bvid, int64_t cid)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return -1;
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
+    delete_task_files(bvid, cid);
+    sqlite3_stmt *del = NULL;
+    int ok = -1;
+    if (sqlite3_prepare_v2(g_db, "DELETE FROM cache_tasks WHERE bvid=? AND cid=?;", -1, &del, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(del, 1, bvid, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(del, 2, (sqlite3_int64)cid);
+        if (sqlite3_step(del) == SQLITE_DONE) ok = 0;
+        sqlite3_finalize(del);
+    }
+    pthread_mutex_unlock(&g_cs_mu);
+    return ok;
 }
 
 int cs_build_play_config(const char *bvid, int64_t cid, int64_t start_ms, PlayConfig *out)

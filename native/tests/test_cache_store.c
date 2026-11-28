@@ -64,5 +64,15 @@ void test_cache_store(void)
     CHECK_EQ_INT(cs_task_get("BV1TEST00002", 102, &st, &b), 0);
     CHECK_EQ_INT(b, 300);
 
+    /* 5. 任务列表、计数与删除 */
+    CHECK_EQ_INT(cs_task_count(), 1);
+    CacheTaskInfo list[4];
+    int listed = cs_list_tasks(list, 4);
+    CHECK_EQ_INT(listed, 1);
+    CHECK_EQ_INT(strcmp(list[0].bvid, "BV1TEST00002"), 0);
+    CHECK_EQ_INT(list[0].cid, 102);
+    CHECK_EQ_INT(cs_delete_task("BV1TEST00002", 102), 0);
+    CHECK_EQ_INT(cs_task_count(), 0);
+
     CHECK_EQ_INT(cs_close(), 0);
 }

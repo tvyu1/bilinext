@@ -46,6 +46,7 @@ typedef struct {
     uint8_t *sheet_raw[SP_MAX_SHEETS];
     size_t sheet_raw_len[SP_MAX_SHEETS];
     SheetDec sheet_dec[SP_MAX_SHEETS];
+    int centered;
 #ifndef HOST_TEST
     lv_obj_t *box;
     lv_obj_t *img;
@@ -360,7 +361,7 @@ static uint16_t be16(const uint8_t *p)
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
-static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, int *out_w, int *out_h)
+static int sp_jpeg_baseline_ds(const uint8_t *jpg, size_t len, uint8_t **out_bgra, int *out_w, int *out_h, int max_out_w)
 {
     if (!jpg || len < 4 || !out_bgra || !out_w || !out_h) return -1;
     if (jpg[0] != 0xFF || jpg[1] != 0xD8) return -1;
@@ -408,7 +409,7 @@ static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, 
             c.height = (int)be16(seg + 1);
             c.width = (int)be16(seg + 3);
             c.ncomp = (int)seg[5];
-            if (c.width <= 0 || c.height <= 0 || c.width > 4096 || c.height > 4096) return -1;
+            if (c.width <= 0 || c.height <= 0 || c.width > 8192 || c.height > 8192) return -1;
             if ((c.ncomp != 1 && c.ncomp != 3) || pay < (size_t)(6 + c.ncomp * 3)) return -3;
             c.max_hs = 1;
             c.max_vs = 1;
@@ -461,7 +462,14 @@ static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, 
 
     if (!got_sos) return -1;
 
-    uint8_t *bgra = (uint8_t *)malloc((size_t)c.width * (size_t)c.height * 4u);
+    int ds = 1;
+    if (max_out_w > 0) {
+        while ((c.width / ds) > max_out_w) ds++;
+    }
+    int dw = (c.width + ds - 1) / ds;
+    int dh = (c.height + ds - 1) / ds;
+
+    uint8_t *bgra = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4u);
     if (!bgra) return -1;
 
     int mcu_w = 8 * c.max_hs;
@@ -502,9 +510,13 @@ static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, 
             for (int py = 0; py < mcu_h; ++py) {
                 int iy = my * mcu_h + py;
                 if (iy >= c.height) break;
+                if (ds > 1 && (iy % ds) != 0) continue;
+                int dy = iy / ds;
                 for (int px = 0; px < mcu_w; ++px) {
                     int ix = mx * mcu_w + px;
                     if (ix >= c.width) break;
+                    if (ds > 1 && (ix % ds) != 0) continue;
+                    int dx = ix / ds;
 
                     int bx = px >> 3;
                     int by = py >> 3;
@@ -520,7 +532,7 @@ static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, 
                         G = clamp_u8(Y - ((88 * cb + 183 * cr) >> 8));
                         B = clamp_u8(Y + ((454 * cb) >> 8));
                     }
-                    uint8_t *dst = bgra + ((size_t)iy * (size_t)c.width + (size_t)ix) * 4u;
+                    uint8_t *dst = bgra + ((size_t)dy * (size_t)dw + (size_t)dx) * 4u;
                     dst[0] = (uint8_t)B;
                     dst[1] = (uint8_t)G;
                     dst[2] = (uint8_t)R;
@@ -532,14 +544,14 @@ static int sp_jpeg_baseline(const uint8_t *jpg, size_t len, uint8_t **out_bgra, 
     }
 
     *out_bgra = bgra;
-    *out_w = c.width;
-    *out_h = c.height;
+    *out_w = dw;
+    *out_h = dh;
     return 0;
 }
 
 int sp_decode_jpeg_bgra(const uint8_t *jpg, size_t len, uint8_t **out_bgra, int *out_w, int *out_h)
 {
-    return sp_jpeg_baseline(jpg, len, out_bgra, out_w, out_h);
+    return sp_jpeg_baseline_ds(jpg, len, out_bgra, out_w, out_h, 0);
 }
 
 /* ========================================================================
@@ -606,8 +618,12 @@ int sp_load_index(const char *videoshot_json)
                 if (!q2 || q2 >= end) break;
                 size_t n = (size_t)(q2 - (q1 + 1));
                 if (n > 0 && n < SP_MAX_URL) {
-                    memcpy(si.url[si.url_n], q1 + 1, n);
-                    si.url[si.url_n][n] = '\0';
+                    size_t w = 0;
+                    for (size_t k = 0; k < n && w + 1 < SP_MAX_URL; ++k) {
+                        if (q1[1 + k] == '\\' && k + 1 < n && q1[2 + k] == '/') continue;
+                        si.url[si.url_n][w++] = q1[1 + k];
+                    }
+                    si.url[si.url_n][w] = '\0';
                     si.url_n++;
                 }
                 p = q2 + 1;
@@ -653,6 +669,17 @@ int sp_cell_of(int64_t seek_ms, int64_t duration_ms, int *col, int *row)
     return 0;
 }
 
+void sp_set_centered(int centered)
+{
+    g_sp.centered = centered ? 1 : 0;
+}
+
+const char *sp_sheet_url(int sheet_idx)
+{
+    if (!g_sp.si.loaded || sheet_idx < 0 || sheet_idx >= g_sp.si.url_n) return NULL;
+    return g_sp.si.url[sheet_idx][0] ? g_sp.si.url[sheet_idx] : NULL;
+}
+
 void sp_calc_box(int *x, int *y, int *w, int *h)
 {
     const LayoutMetrics *m = lm_get();
@@ -660,9 +687,25 @@ void sp_calc_box(int *x, int *y, int *w, int *h)
     int cell_h = g_sp.si.loaded && g_sp.si.cell_h > 0 ? g_sp.si.cell_h : 45;
     int cw = (int)lroundf((float)cell_w * m->s);
     int ch = (int)lroundf((float)cell_h * m->s);
-    int bar_bw = m->W - m->videoW - 2 * m->pad;
-    int bx = m->videoW + m->pad + (bar_bw - cw) / 2;
-    int by = m->H - m->pad - m->barH - m->pad / 2 - ch;
+    int max_w = (int)lroundf(96.0f * m->s);
+    int max_h = (int)lroundf(54.0f * m->s);
+    if (cw > max_w && cw > 0 && ch > 0) {
+        ch = (ch * max_w) / cw;
+        cw = max_w;
+    }
+    if (ch > max_h && cw > 0 && ch > 0) {
+        cw = (cw * max_h) / ch;
+        ch = max_h;
+    }
+    int bx = 0, by = 0;
+    if (g_sp.centered) {
+        bx = (m->W - cw) / 2;
+        by = m->H - m->barH - m->pad * 2 - ch;
+    } else {
+        int bar_bw = m->W - m->videoW - 2 * m->pad;
+        bx = m->videoW + m->pad + (bar_bw - cw) / 2;
+        by = m->H - m->pad - m->barH - m->pad / 2 - ch;
+    }
     if (x) *x = bx;
     if (y) *y = by;
     if (w) *w = cw;
@@ -760,29 +803,33 @@ int sp_update(int64_t seek_ms, int64_t duration_ms)
         int sidx = (sheet_per > 0) ? (idx / sheet_per) : 0;
         if (sidx >= SP_MAX_SHEETS) sidx = 0;
         if (!g_sp.sheet_dec[sidx].bgra && g_sp.sheet_raw[sidx]) {
-            int drc = sp_jpeg_baseline(g_sp.sheet_raw[sidx], g_sp.sheet_raw_len[sidx],
-                                       &g_sp.sheet_dec[sidx].bgra,
-                                       &g_sp.sheet_dec[sidx].w,
-                                       &g_sp.sheet_dec[sidx].h);
+            int drc = sp_jpeg_baseline_ds(g_sp.sheet_raw[sidx], g_sp.sheet_raw_len[sidx],
+                                          &g_sp.sheet_dec[sidx].bgra,
+                                          &g_sp.sheet_dec[sidx].w,
+                                          &g_sp.sheet_dec[sidx].h, 1280);
             if (drc != 0) return drc;
         }
-        int cw = g_sp.si.cell_w;
-        int ch = g_sp.si.cell_h;
+        int bx = 0, by = 0, bw = 0, bh = 0;
+        sp_calc_box(&bx, &by, &bw, &bh);
+        int cw = bw > 0 ? bw : g_sp.si.cell_w;
+        int ch = bh > 0 ? bh : g_sp.si.cell_h;
         uint8_t *cell_buf = (uint8_t *)calloc((size_t)cw * (size_t)ch * 4u, 1);
         if (!cell_buf) return -1;
         if (g_sp.sheet_dec[sidx].bgra) {
             int sw = g_sp.sheet_dec[sidx].w;
             int sh = g_sp.sheet_dec[sidx].h;
-            int sx0 = (col * cw) < sw ? (col * cw) : 0;
-            int sy0 = (row * ch) < sh ? (row * ch) : 0;
+            int src_cw = (sw / g_sp.si.x_len) > 0 ? (sw / g_sp.si.x_len) : g_sp.si.cell_w;
+            int src_ch = (sh / g_sp.si.y_len) > 0 ? (sh / g_sp.si.y_len) : g_sp.si.cell_h;
+            int sx0 = (col * src_cw) < sw ? (col * src_cw) : 0;
+            int sy0 = (row * src_ch) < sh ? (row * src_ch) : 0;
             for (int y = 0; y < ch; ++y) {
-                int sy = sy0 + y;
+                int sy = sy0 + (y * src_ch) / ch;
                 if (sy >= sh) break;
-                int copy_w = (sx0 + cw <= sw) ? cw : (sw - sx0);
-                if (copy_w > 0) {
-                    memcpy(cell_buf + (size_t)y * (size_t)cw * 4u,
-                           g_sp.sheet_dec[sidx].bgra + ((size_t)sy * (size_t)sw + (size_t)sx0) * 4u,
-                           (size_t)copy_w * 4u);
+                const uint8_t *srow = g_sp.sheet_dec[sidx].bgra + (size_t)sy * (size_t)sw * 4u;
+                uint8_t *drow = cell_buf + (size_t)y * (size_t)cw * 4u;
+                for (int x = 0; x < cw; ++x) {
+                    int sx = sx0 + (x * src_cw) / cw;
+                    if (sx < sw) memcpy(drow + (size_t)x * 4u, srow + (size_t)sx * 4u, 4u);
                 }
             }
         }
@@ -804,10 +851,14 @@ int sp_update(int64_t seek_ms, int64_t duration_ms)
         sp_calc_box(&bx, &by, &bw, &bh);
         lv_obj_set_pos(g_sp.box, bx, by);
         lv_obj_set_size(g_sp.box, bw, bh);
+        lv_image_set_src(g_sp.img, NULL);
+        lv_image_cache_drop(&g_sp.img_dsc);
         memset(&g_sp.img_dsc, 0, sizeof g_sp.img_dsc);
+        g_sp.img_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
         g_sp.img_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
         g_sp.img_dsc.header.w = (uint32_t)hit->w;
         g_sp.img_dsc.header.h = (uint32_t)hit->h;
+        g_sp.img_dsc.header.stride = (uint32_t)hit->w * 4u;
         g_sp.img_dsc.data_size = (uint32_t)(hit->w * hit->h * 4);
         g_sp.img_dsc.data = hit->bgra;
         lv_image_set_src(g_sp.img, &g_sp.img_dsc);
@@ -820,17 +871,30 @@ int sp_update(int64_t seek_ms, int64_t duration_ms)
 int sp_end(void)
 {
     g_sp.dragging = 0;
-    sp_clear_lru();
 #ifndef HOST_TEST
+    if (g_sp.img) {
+        lv_image_set_src(g_sp.img, NULL);
+        lv_image_cache_drop(&g_sp.img_dsc);
+    }
+    sp_clear_lru();
     if (g_sp.box) {
         lv_obj_add_flag(g_sp.box, LV_OBJ_FLAG_HIDDEN);
         int hidden = lv_obj_has_flag(g_sp.box, LV_OBJ_FLAG_HIDDEN) ? 1 : 0;
         sp_log("[T4.3] SP_RELEASE cells=%d hidden=%d", sp_cached_cells(), hidden);
-        g_sp.box = NULL;
-        g_sp.img = NULL;
     } else {
         sp_log("[T4.3] SP_RELEASE cells=%d hidden=1", sp_cached_cells());
     }
+#else
+    sp_clear_lru();
 #endif
     return 0;
 }
+
+#ifndef HOST_TEST
+void sp_detach(void)
+{
+    sp_end();
+    g_sp.box = NULL;
+    g_sp.img = NULL;
+}
+#endif

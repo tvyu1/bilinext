@@ -5,7 +5,10 @@
 #define BS_REFERER_DEFAULT    "https://www.bilibili.com/"
 #define BS_USER_AGENT         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+#define BS_HTTPS_PREFIX       "https:"
 #define BS_EP_NAV             "https://api.bilibili.com/x/web-interface/nav"
+#define BS_EP_NAV_STAT        "https://api.bilibili.com/x/web-interface/nav/stat"
+#define BS_EP_VIDEOSHOT_FMT   "https://api.bilibili.com/x/player/videoshot?bvid=%s&cid=%lld&index=1"
 #define BS_EP_QRCODE_GEN      "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 #define BS_EP_QRCODE_POLL_FMT "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=%s"
 

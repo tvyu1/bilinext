@@ -216,7 +216,7 @@ int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms)
     if (!bvid || !bvid[0] || cid <= 0) return -1;
     char form[256];
     const char *jct = bs_auth_jct();
-    snprintf(form, sizeof form, "bvid=%s&cid=%" PRId64 "&played_time=%" PRId64 "&csrf=%s",
+    snprintf(form, sizeof form, "bvid=%s&cid=%" PRId64 "&played_time=%" PRId64 "&type=3&csrf=%s",
              bvid, cid, progress_ms / 1000LL, jct ? jct : "");
     char *js = NULL;
     int rc = bs_http_post_json(BS_EP_HEARTBEAT, NULL, form, &js);

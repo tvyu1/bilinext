@@ -5,11 +5,24 @@
 #include <stdint.h>
 #include "player/play_config.h"
 
+typedef struct {
+    char    bvid[32];
+    int64_t cid;
+    int     status;
+    int64_t bytes;
+    int64_t dur_ms;
+    char    title[192];
+    char    up[64];
+} CacheTaskInfo;
+
 /* 离线缓存索引与本地校验存储（T4.2 / C-08 / C-39 / C-42 / C-44） */
 int  cs_open(const char *dir);
 int  cs_close(void);
 int  cs_task_upsert(const char *bvid, int64_t cid, int status, int64_t bytes);
 int  cs_task_get(const char *bvid, int64_t cid, int *status, int64_t *bytes);
+int  cs_list_tasks(CacheTaskInfo *out, int max_n);
+int  cs_task_count(void);
+int  cs_delete_task(const char *bvid, int64_t cid);
 int  cs_write_segment(const char *bvid, int64_t cid, int kind, int64_t off, const uint8_t *data, int len);
 int  cs_manifest_write(const char *bvid, int64_t cid, const char *json);
 int  cs_manifest_read(const char *bvid, int64_t cid, char **out_json);

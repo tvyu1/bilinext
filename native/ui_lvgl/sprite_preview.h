@@ -20,9 +20,12 @@ int  sp_set_sheet_jpeg(int sheet_idx, const uint8_t *jpg, size_t len);
 void sp_calc_box(int *x, int *y, int *w, int *h);
 int  sp_cached_cells(void);
 int  sp_decode_count(void);
+const char *sp_sheet_url(int sheet_idx);
+void sp_set_centered(int centered);
 
 #ifndef HOST_TEST
 int  sp_attach(lv_obj_t *page_root);
+void sp_detach(void);
 #endif
 
 #endif /* UI_LVGL_SPRITE_PREVIEW_H */

@@ -559,6 +559,20 @@ export default {
                 }
               )
             }
+          } else if (act && act.kind === 1 && act.payload) {
+            try {
+              const volMod = this._probeVolumeModule()
+              if (volMod && typeof volMod.setVolume === 'function') {
+                volMod.setVolume(Math.max(0, Math.min(100, Number(act.payload.value) || 0)))
+              }
+            } catch (e) {}
+          } else if (act && act.kind === 2 && act.payload) {
+            try {
+              const br = typeof $falcon !== 'undefined' && $falcon.jsapi ? $falcon.jsapi.brightness : null
+              if (br && typeof br.setValue === 'function') {
+                br.setValue(Math.max(10, Math.min(255, Math.round(((Number(act.payload.value) || 50) * 255) / 100))))
+              }
+            } catch (e) {}
           }
         } catch (e) {}
       }, 200)

@@ -369,6 +369,7 @@ int ui_handle_back(void)
         return 1;
     }
     if (g_cur == PAGE_PLAYER) {
+        app_ctrl_on_stop_video();
 #ifndef HOST_TEST
         pl_stop();
 #endif

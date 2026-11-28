@@ -6,16 +6,27 @@ void app_ctrl_start(void) {}
 void app_ctrl_stop(void) {}
 void app_ctrl_tick(void) {}
 void app_ctrl_load_tab(int tab) { (void)tab; }
+void app_ctrl_refresh_tab(void) {}
 void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s)
 {
     (void)bvid; (void)cid; (void)title; (void)up; (void)dur_s;
 }
+void app_ctrl_open_offline_video(const char *bvid, int64_t cid, const char *title, const char *up, int64_t dur_ms)
+{
+    (void)bvid; (void)cid; (void)title; (void)up; (void)dur_ms;
+}
 void app_ctrl_search(const char *keyword) { (void)keyword; }
 void app_ctrl_cycle_speed(void) {}
+void app_ctrl_set_temp_speed(float sp) { (void)sp; }
 float app_ctrl_speed(void) { return 1.0f; }
 void app_ctrl_toggle_danmaku(void) {}
 int app_ctrl_danmaku_on(void) { return 1; }
 void app_ctrl_enter_podcast(void) {}
+void app_ctrl_triple(void) {}
+void app_ctrl_cache_current(void) {}
+void app_ctrl_on_stop_video(void) {}
+int app_ctrl_is_cached(void) { return 0; }
+int app_ctrl_is_tripled(void) { return 0; }
 
 #else
 
@@ -32,6 +43,8 @@ void app_ctrl_enter_podcast(void) {}
 #include "bili_sdk/api_player.h"
 #include "bili_sdk/api_search.h"
 #include "bili_sdk/auth_qr.h"
+#include "bili_sdk/cache_play.h"
+#include "bili_sdk/cache_store.h"
 #include "bili_sdk/http.h"
 #include "bili_sdk/image_url.h"
 #include "bili_sdk/wbi.h"
@@ -97,6 +110,7 @@ static int64_t g_pl_dur_ms = 0;
 static PlayerComment g_comments[APP_MAX_CMT];
 static int g_comments_cnt = 0;
 static int g_comments_dirty = 0;
+static int g_comments_loaded = 0;
 
 static const float k_speeds[5] = { 1.0f, 1.25f, 1.5f, 2.0f, 0.75f };
 static int g_speed_idx = 0;
@@ -104,6 +118,8 @@ static int g_speed_idx = 0;
 static pthread_t g_feed_th;
 static int g_feed_th_active = 0;
 static int g_feed_req_tab = 0;
+static int g_feed_req_page = 1;
+static int g_feed_page[3] = { 1, 1, 1 };
 
 static pthread_t g_search_th;
 static int g_search_th_active = 0;
@@ -113,8 +129,27 @@ static pthread_t g_play_th;
 static int g_play_th_active = 0;
 static char g_open_bvid[32] = { 0 };
 static int64_t g_open_cid = 0;
+static int64_t g_open_aid = 0;
+static int g_open_offline = 0;
+static int g_is_offline_play = 0;
+static int g_triple_state = 0;
+static int g_cache_state = 0; /* 0=未缓存 1=缓存中 2=已缓存 */
+
+static char *g_vs_json = NULL;
+static uint8_t *g_vs_jpg = NULL;
+static size_t g_vs_jpg_len = 0;
+static int g_vs_dirty = 0;
+
+static pthread_t g_tri_th;
+static int g_tri_th_active = 0;
+static pthread_t g_cache_th;
+static int g_cache_th_active = 0;
+static pthread_t g_hb_th;
+static int g_hb_th_active = 0;
+static int g_hb_running = 0;
 
 static uint32_t g_last_prog_ms = 0;
+static uint32_t g_last_hb_ms = 0;
 
 static void app_log(const char *fmt, ...)
 {
@@ -507,42 +542,47 @@ static int app_feed_cb(int tab, int page, HomeItem **out, int *n)
 
 static void *feed_worker_fn(void *arg)
 {
-    int tab = (int)(intptr_t)arg;
+    int packed = (int)(intptr_t)arg;
+    int tab = packed & 0xFF;
+    int page = (packed >> 8) & 0xFF;
+    if (page < 1) page = 1;
     char *js = NULL;
     int rc = -1;
 
     if (tab == 0) {
         bs_wbi_refresh_keys(0);
-        rc = bs_feed_recommend(1, &js);
+        rc = bs_feed_recommend(page, &js);
     } else if (tab == 1) {
-        rc = bs_hot_list(1, &js);
+        rc = bs_hot_list(page, &js);
     } else if (tab == 2) {
-        rc = bs_dyn_list(1, 1, &js);
+        rc = bs_dyn_list(page, 1, &js);
     }
 
     if (rc == 0 && js) {
         AppVideoItem parsed[APP_MAX_ITEMS];
         int cnt = parse_video_list(js, tab, parsed, APP_MAX_ITEMS);
-        app_log("[APP] FEED tab=%d rc=%d parsed=%d", tab, rc, cnt);
+        app_log("[APP] FEED tab=%d pg=%d rc=%d parsed=%d", tab, page, rc, cnt);
         if (cnt > 0) {
             pthread_mutex_lock(&g_app_mu);
-            if (g_feed_req_tab == tab) {
+            if (g_feed_req_tab == tab && g_feed_req_page == page) {
                 memcpy(g_feed_items, parsed, (size_t)cnt * sizeof(AppVideoItem));
                 g_feed_cnt = cnt;
                 g_feed_tab = tab;
                 g_feed_dirty = 1;
             }
             pthread_mutex_unlock(&g_app_mu);
+        } else if (page > 1 && tab >= 0 && tab <= 2) {
+            g_feed_page[tab] = 1;
         }
         bs_http_free(js);
     } else {
-        app_log("[APP] FEED_ERR tab=%d rc=%d", tab, rc);
+        app_log("[APP] FEED_ERR tab=%d pg=%d rc=%d", tab, page, rc);
         if (js) bs_http_free(js);
     }
     return NULL;
 }
 
-void app_ctrl_load_tab(int tab)
+static void start_feed_fetch(int tab, int page)
 {
     if (tab < 0 || tab > 2) return;
     if (tab == 2 && !bs_auth_is_login()) {
@@ -557,6 +597,7 @@ void app_ctrl_load_tab(int tab)
     }
     pthread_mutex_lock(&g_app_mu);
     g_feed_req_tab = tab;
+    g_feed_req_page = page;
     g_feed_tab = tab;
     g_feed_cnt = 0;
     g_feed_dirty = 0;
@@ -565,9 +606,26 @@ void app_ctrl_load_tab(int tab)
     if (ui_current() == PAGE_HOME) {
         page_home_show_loading(tab);
     }
-    if (pthread_create(&g_feed_th, NULL, feed_worker_fn, (void *)(intptr_t)tab) == 0) {
+    int packed = (tab & 0xFF) | ((page & 0xFF) << 8);
+    if (pthread_create(&g_feed_th, NULL, feed_worker_fn, (void *)(intptr_t)packed) == 0) {
         g_feed_th_active = 1;
     }
+}
+
+void app_ctrl_load_tab(int tab)
+{
+    if (tab < 0 || tab > 2) return;
+    g_feed_page[tab] = 1;
+    start_feed_fetch(tab, 1);
+}
+
+void app_ctrl_refresh_tab(void)
+{
+    int tab = g_feed_tab;
+    if (tab < 0 || tab > 2) tab = 0;
+    g_feed_page[tab]++;
+    if (g_feed_page[tab] > 20) g_feed_page[tab] = 1;
+    start_feed_fetch(tab, g_feed_page[tab]);
 }
 
 static void *search_worker_fn(void *arg)
@@ -616,18 +674,59 @@ void app_ctrl_search(const char *keyword)
     }
 }
 
+static void extract_first_vs_image(const char *json, char *out, size_t cap)
+{
+    out[0] = '\0';
+    const char *arr = strstr(json, "\"image\"");
+    if (!arr) return;
+    const char *p = strchr(arr, '[');
+    const char *end = p ? strchr(p, ']') : NULL;
+    if (!p || !end) return;
+    const char *q1 = strchr(p + 1, '"');
+    const char *q2 = (q1 && q1 < end) ? strchr(q1 + 1, '"') : NULL;
+    if (!q1 || !q2 || q2 >= end) return;
+    char raw[280];
+    size_t n = (size_t)(q2 - (q1 + 1));
+    if (n == 0 || n >= sizeof raw) return;
+    size_t w = 0;
+    for (size_t i = 0; i < n && w + 1 < sizeof raw; ++i) {
+        if (q1[1 + i] == '\\' && i + 1 < n && q1[2 + i] == '/') continue;
+        raw[w++] = q1[1 + i];
+    }
+    raw[w] = '\0';
+    if (raw[0] == '/' && raw[1] == '/') {
+        snprintf(out, cap, "%s%s", BS_HTTPS_PREFIX, raw);
+    } else {
+        snprintf(out, cap, "%s", raw);
+    }
+}
+
 static void *play_worker_fn(void *arg)
 {
     (void)arg;
     char bvid[32];
     int64_t cid = 0;
     int64_t aid = 0;
+    int offline = 0;
     pthread_mutex_lock(&g_app_mu);
     snprintf(bvid, sizeof bvid, "%s", g_open_bvid);
     cid = g_open_cid;
+    offline = g_open_offline;
     pthread_mutex_unlock(&g_app_mu);
 
-    /* 请求 view 接口确保同时拥有 64 位 cid 与 aid（aid 用于加载真实评论列表） */
+    if (offline) {
+        dm_clear();
+        int rc = cp_play_offline(bvid, cid, 0);
+        app_log("[APP] OFFLINE_PLAY bvid=%s cid=%lld rc=%d", bvid, (long long)cid, rc);
+        pthread_mutex_lock(&g_app_mu);
+        snprintf(g_pl_status, sizeof g_pl_status,
+                 rc == 0 ? "离线播放 360P" : "离线缓存校验失败(%d)", rc);
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return NULL;
+    }
+
+    /* 请求 view 接口确保同时拥有 64 位 cid 与 aid（aid 用于加载真实评论列表与三连） */
     {
         char url[256];
         snprintf(url, sizeof url, BS_EP_VIEW_FMT, bvid);
@@ -647,6 +746,16 @@ static void *play_worker_fn(void *arg)
         pthread_mutex_unlock(&g_app_mu);
         return NULL;
     }
+
+    int cst = 0;
+    int64_t cbytes = 0;
+    int cached = (cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == 1) ? 2 : 0;
+
+    pthread_mutex_lock(&g_app_mu);
+    g_open_cid = cid;
+    g_open_aid = aid;
+    if (g_cache_state == 0 && cached) g_cache_state = cached;
+    pthread_mutex_unlock(&g_app_mu);
 
     dm_clear();
     int rc = bs_play_begin(bvid, cid, 16, 0);
@@ -691,13 +800,44 @@ static void *play_worker_fn(void *arg)
             if (ccnt > 0) memcpy(g_comments, cmts, (size_t)ccnt * sizeof(PlayerComment));
             g_comments_cnt = ccnt;
             g_comments_dirty = 1;
+            g_comments_loaded = 1;
             pthread_mutex_unlock(&g_app_mu);
+        }
+
+        /* 后台加载雪碧图索引与首张缩略图张 */
+        char vs_url[256];
+        snprintf(vs_url, sizeof vs_url, BS_EP_VIDEOSHOT_FMT, bvid, (long long)cid);
+        char *vs_js = NULL;
+        if (bs_http_get_json(vs_url, NULL, &vs_js) == 0 && vs_js) {
+            char img_url[320] = { 0 };
+            extract_first_vs_image(vs_js, img_url, sizeof img_url);
+            uint8_t *sjpg = NULL;
+            size_t slen = 0;
+            if (img_url[0]) {
+                bs_http_get_bytes(img_url, NULL, &sjpg, &slen);
+            }
+            app_log("[APP] VIDEOSHOT cid=%lld jpg=%zu", (long long)cid, slen);
+            size_t vs_len = strlen(vs_js);
+            char *vs_copy = (char *)malloc(vs_len + 1u);
+            if (vs_copy) memcpy(vs_copy, vs_js, vs_len + 1u);
+            pthread_mutex_lock(&g_app_mu);
+            free(g_vs_json);
+            free(g_vs_jpg);
+            g_vs_json = vs_copy;
+            g_vs_jpg = sjpg;
+            g_vs_jpg_len = slen;
+            g_vs_dirty = 1;
+            pthread_mutex_unlock(&g_app_mu);
+            bs_http_free(vs_js);
+        } else if (vs_js) {
+            bs_http_free(vs_js);
         }
     }
     return NULL;
 }
 
-void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s)
+static void open_video_internal(const char *bvid, int64_t cid, const char *title, const char *up,
+                                int64_t dur_ms, int offline)
 {
     if (!bvid || !bvid[0]) return;
     pl_stop();
@@ -707,31 +847,58 @@ void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const
     }
 
     g_speed_idx = 0;
+    int cst = 0;
+    int64_t cbytes = 0;
+    int cached = (cid > 0 && cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == 1) ? 2 : 0;
 
     pthread_mutex_lock(&g_app_mu);
     snprintf(g_open_bvid, sizeof g_open_bvid, "%s", bvid);
     g_open_cid = cid;
+    g_open_aid = 0;
+    g_open_offline = offline ? 1 : 0;
+    g_is_offline_play = offline ? 1 : 0;
+    g_triple_state = 0;
+    g_cache_state = offline ? 2 : cached;
     snprintf(g_pl_title, sizeof g_pl_title, "%s", title ? title : bvid);
     snprintf(g_pl_up, sizeof g_pl_up, "%s", up ? up : "UP主");
-    snprintf(g_pl_status, sizeof g_pl_status, "正在解析播放地址...");
-    g_pl_dur_ms = dur_s > 0 ? (int64_t)dur_s * 1000LL : 0;
+    snprintf(g_pl_status, sizeof g_pl_status, offline ? "正在加载离线缓存..." : "正在解析播放地址...");
+    g_pl_dur_ms = dur_ms > 0 ? dur_ms : 0;
     g_player_dirty = 1;
     g_comments_cnt = 0;
     g_comments_dirty = 0;
+    g_comments_loaded = 0;
+    free(g_vs_json); g_vs_json = NULL;
+    free(g_vs_jpg); g_vs_jpg = NULL;
+    g_vs_jpg_len = 0;
+    g_vs_dirty = 0;
     pthread_mutex_unlock(&g_app_mu);
 
+    g_last_hb_ms = 0;
     page_cinema_set_meta(title ? title : bvid);
     pg_podcast_set_meta(title ? title : bvid, up ? up : "UP主");
     ui_show(PAGE_PLAYER);
     pg_player_set_video_ready(0);
     pg_player_set_speed(k_speeds[g_speed_idx]);
     pg_player_set_danmaku(vdec_danmaku_enabled());
-    pg_player_set_meta(title ? title : bvid, up ? up : "UP主", "正在加载播放流...");
-    pg_player_set_progress(0, dur_s > 0 ? (int64_t)dur_s * 1000LL : 0);
+    pg_player_set_triple_state(0);
+    pg_player_set_cache_state(offline ? 2 : cached);
+    pg_player_set_meta(title ? title : bvid, up ? up : "UP主",
+                       offline ? "正在加载离线缓存..." : "正在加载播放流...");
+    pg_player_set_progress(0, dur_ms > 0 ? dur_ms : 0);
 
     if (pthread_create(&g_play_th, NULL, play_worker_fn, NULL) == 0) {
         g_play_th_active = 1;
     }
+}
+
+void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s)
+{
+    open_video_internal(bvid, cid, title, up, dur_s > 0 ? (int64_t)dur_s * 1000LL : 0, 0);
+}
+
+void app_ctrl_open_offline_video(const char *bvid, int64_t cid, const char *title, const char *up, int64_t dur_ms)
+{
+    open_video_internal(bvid, cid, title, up, dur_ms, 1);
 }
 
 void app_ctrl_cycle_speed(void)
@@ -742,6 +909,14 @@ void app_ctrl_cycle_speed(void)
     pg_player_set_speed(sp);
     page_cinema_set_speed(sp);
     app_log("[APP] SPEED %.2fx", sp);
+}
+
+void app_ctrl_set_temp_speed(float sp)
+{
+    if (sp < 0.25f) return;
+    pl_set_speed(sp);
+    pg_player_set_speed(sp);
+    page_cinema_set_speed(sp);
 }
 
 float app_ctrl_speed(void)
@@ -772,6 +947,211 @@ void app_ctrl_enter_podcast(void)
     pg_podcast_enter_cfg(&cfg);
 }
 
+static void *triple_worker_fn(void *arg)
+{
+    int64_t *paid = (int64_t *)arg;
+    int64_t aid = paid ? *paid : 0;
+    free(paid);
+    int rc = bs_triple(aid);
+    app_log("[APP] TRIPLE aid=%lld rc=%d", (long long)aid, rc);
+    pthread_mutex_lock(&g_app_mu);
+    if (rc == 0) {
+        g_triple_state = 1;
+        snprintf(g_pl_status, sizeof g_pl_status, "一键三连成功!");
+    } else if (rc == -101) {
+        snprintf(g_pl_status, sizeof g_pl_status, "登录已过期，请重新扫码");
+    } else {
+        snprintf(g_pl_status, sizeof g_pl_status, "三连失败或已三连(%d)", rc);
+    }
+    g_player_dirty = 1;
+    pthread_mutex_unlock(&g_app_mu);
+    return NULL;
+}
+
+void app_ctrl_triple(void)
+{
+    if (!bs_auth_is_login()) {
+        pthread_mutex_lock(&g_app_mu);
+        snprintf(g_pl_status, sizeof g_pl_status, "请先扫码登录再三连");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    pthread_mutex_lock(&g_app_mu);
+    int64_t aid = g_open_aid;
+    pthread_mutex_unlock(&g_app_mu);
+    if (aid <= 0) {
+        pthread_mutex_lock(&g_app_mu);
+        snprintf(g_pl_status, sizeof g_pl_status, "视频信息加载中，请稍候");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    if (g_tri_th_active) {
+        pthread_join(g_tri_th, NULL);
+        g_tri_th_active = 0;
+    }
+    int64_t *paid = (int64_t *)malloc(sizeof *paid);
+    if (!paid) return;
+    *paid = aid;
+    if (pthread_create(&g_tri_th, NULL, triple_worker_fn, paid) == 0) {
+        g_tri_th_active = 1;
+    } else {
+        free(paid);
+    }
+}
+
+typedef struct {
+    char bvid[32];
+    int64_t cid;
+    char title[192];
+    char up[64];
+    PlayConfig cfg;
+} CacheJob;
+
+static void *cache_worker_fn(void *arg)
+{
+    CacheJob *job = (CacheJob *)arg;
+    int rc = cp_cache_stream_meta(job->bvid, job->cid, job->title, job->up,
+                                  &job->cfg, 24LL * 1024LL * 1024LL);
+    app_log("[APP] CACHE bvid=%s cid=%lld rc=%d", job->bvid, (long long)job->cid, rc);
+    pthread_mutex_lock(&g_app_mu);
+    if (strcmp(g_open_bvid, job->bvid) == 0 && g_open_cid == job->cid) {
+        if (rc == 0) {
+            g_cache_state = 2;
+            snprintf(g_pl_status, sizeof g_pl_status, "已缓存，可断网离线播放");
+        } else {
+            g_cache_state = 0;
+            snprintf(g_pl_status, sizeof g_pl_status, "缓存失败，请检查网络");
+        }
+        g_player_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+    free(job);
+    return NULL;
+}
+
+void app_ctrl_cache_current(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    int cur_st = g_cache_state;
+    if (cur_st == 1) {
+        snprintf(g_pl_status, sizeof g_pl_status, "正在缓存360P离线视频...");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    if (cur_st == 2) {
+        snprintf(g_pl_status, sizeof g_pl_status, "本视频已缓存，可在我的-离线缓存查看");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    char bv[32], title[192], up[64];
+    int64_t cid = g_open_cid;
+    snprintf(bv, sizeof bv, "%s", g_open_bvid);
+    snprintf(title, sizeof title, "%s", g_pl_title);
+    snprintf(up, sizeof up, "%s", g_pl_up);
+    pthread_mutex_unlock(&g_app_mu);
+
+    PlayConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    if (!bv[0] || cid <= 0 || bs_play_last_config(&cfg) != 0) {
+        pthread_mutex_lock(&g_app_mu);
+        snprintf(g_pl_status, sizeof g_pl_status, "请等待视频流就绪后再缓存");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+
+    if (g_cache_th_active) {
+        pthread_join(g_cache_th, NULL);
+        g_cache_th_active = 0;
+    }
+    CacheJob *job = (CacheJob *)calloc(1, sizeof(CacheJob));
+    if (!job) return;
+    snprintf(job->bvid, sizeof job->bvid, "%s", bv);
+    job->cid = cid;
+    snprintf(job->title, sizeof job->title, "%s", title);
+    snprintf(job->up, sizeof job->up, "%s", up);
+    job->cfg = cfg;
+
+    pthread_mutex_lock(&g_app_mu);
+    g_cache_state = 1;
+    snprintf(g_pl_status, sizeof g_pl_status, "正在缓存360P离线视频...");
+    g_player_dirty = 1;
+    pthread_mutex_unlock(&g_app_mu);
+
+    if (pthread_create(&g_cache_th, NULL, cache_worker_fn, job) == 0) {
+        g_cache_th_active = 1;
+    } else {
+        free(job);
+    }
+}
+
+typedef struct {
+    char bvid[32];
+    int64_t cid;
+    int64_t pos_ms;
+} HbJob;
+
+static void *hb_worker_fn(void *arg)
+{
+    HbJob *hb = (HbJob *)arg;
+    int rc = bs_heartbeat(hb->bvid, hb->cid, hb->pos_ms);
+    app_log("[APP] HEARTBEAT bvid=%s pos=%lld rc=%d", hb->bvid, (long long)hb->pos_ms, rc);
+    free(hb);
+    __atomic_store_n(&g_hb_running, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void launch_heartbeat(int64_t pos_ms)
+{
+    if (!bs_auth_is_login() || g_is_offline_play) return;
+    if (__atomic_load_n(&g_hb_running, __ATOMIC_ACQUIRE)) return;
+
+    pthread_mutex_lock(&g_app_mu);
+    char bv[32];
+    int64_t cid = g_open_cid;
+    snprintf(bv, sizeof bv, "%s", g_open_bvid);
+    pthread_mutex_unlock(&g_app_mu);
+    if (!bv[0] || cid <= 0) return;
+
+    if (g_hb_th_active) {
+        pthread_join(g_hb_th, NULL);
+        g_hb_th_active = 0;
+    }
+    HbJob *hb = (HbJob *)calloc(1, sizeof(HbJob));
+    if (!hb) return;
+    snprintf(hb->bvid, sizeof hb->bvid, "%s", bv);
+    hb->cid = cid;
+    hb->pos_ms = pos_ms > 0 ? pos_ms : 0;
+    __atomic_store_n(&g_hb_running, 1, __ATOMIC_RELEASE);
+    if (pthread_create(&g_hb_th, NULL, hb_worker_fn, hb) == 0) {
+        g_hb_th_active = 1;
+    } else {
+        __atomic_store_n(&g_hb_running, 0, __ATOMIC_RELEASE);
+        free(hb);
+    }
+}
+
+void app_ctrl_on_stop_video(void)
+{
+    if (pl_is_running()) {
+        launch_heartbeat(pl_master_pts_ms());
+    }
+}
+
+int app_ctrl_is_cached(void)
+{
+    return g_cache_state;
+}
+
+int app_ctrl_is_tripled(void)
+{
+    return g_triple_state;
+}
+
 void app_ctrl_start(void)
 {
     static const HomeFeedSource k_live_src = { app_feed_cb, NULL };
@@ -797,16 +1177,37 @@ void app_ctrl_stop(void)
         pthread_join(g_search_th, NULL);
         g_search_th_active = 0;
     }
+    if (g_tri_th_active) {
+        pthread_join(g_tri_th, NULL);
+        g_tri_th_active = 0;
+    }
+    if (g_cache_th_active) {
+        pthread_join(g_cache_th, NULL);
+        g_cache_th_active = 0;
+    }
+    if (g_hb_th_active) {
+        pthread_join(g_hb_th, NULL);
+        g_hb_th_active = 0;
+    }
+    pthread_mutex_lock(&g_app_mu);
+    free(g_vs_json); g_vs_json = NULL;
+    free(g_vs_jpg); g_vs_jpg = NULL;
+    g_vs_jpg_len = 0;
+    g_vs_dirty = 0;
+    pthread_mutex_unlock(&g_app_mu);
     page_home_bind(NULL);
 }
 
 void app_ctrl_tick(void)
 {
-    int f_dirty = 0, s_dirty = 0, p_dirty = 0, c_dirty = 0;
-    int s_cnt = 0, c_cnt = 0;
+    int f_dirty = 0, s_dirty = 0, p_dirty = 0, c_dirty = 0, v_dirty = 0, c_loaded = 0;
+    int s_cnt = 0, c_cnt = 0, tri_st = 0, cache_st = 0;
     char t[192], u[64], st[96];
     int64_t dur_ms = 0;
     PlayerComment c_copy[APP_MAX_CMT];
+    char *vs_js = NULL;
+    uint8_t *vs_jpg = NULL;
+    size_t vs_jpg_len = 0;
 
     pthread_mutex_lock(&g_app_mu);
     if (g_feed_dirty) {
@@ -818,23 +1219,45 @@ void app_ctrl_tick(void)
         s_cnt = g_search_cnt;
         g_search_dirty = 0;
     }
+    snprintf(t, sizeof t, "%s", g_pl_title);
+    snprintf(u, sizeof u, "%s", g_pl_up);
+    snprintf(st, sizeof st, "%s", g_pl_status);
+    dur_ms = g_pl_dur_ms;
+    tri_st = g_triple_state;
+    cache_st = g_cache_state;
     if (g_player_dirty) {
         p_dirty = 1;
-        snprintf(t, sizeof t, "%s", g_pl_title);
-        snprintf(u, sizeof u, "%s", g_pl_up);
-        snprintf(st, sizeof st, "%s", g_pl_status);
-        dur_ms = g_pl_dur_ms;
         g_player_dirty = 0;
-    } else {
-        dur_ms = g_pl_dur_ms;
     }
+    c_loaded = g_comments_loaded;
+    c_cnt = g_comments_cnt;
+    if (c_cnt > 0) memcpy(c_copy, g_comments, (size_t)c_cnt * sizeof(PlayerComment));
     if (g_comments_dirty) {
         c_dirty = 1;
-        c_cnt = g_comments_cnt;
-        if (c_cnt > 0) memcpy(c_copy, g_comments, (size_t)c_cnt * sizeof(PlayerComment));
         g_comments_dirty = 0;
     }
+    if (g_vs_dirty) {
+        v_dirty = 1;
+        vs_js = g_vs_json;
+        vs_jpg = g_vs_jpg;
+        vs_jpg_len = g_vs_jpg_len;
+        g_vs_json = NULL;
+        g_vs_jpg = NULL;
+        g_vs_jpg_len = 0;
+        g_vs_dirty = 0;
+    }
     pthread_mutex_unlock(&g_app_mu);
+
+    if (v_dirty) {
+        if (vs_js) {
+            sp_load_index(vs_js);
+            if (vs_jpg && vs_jpg_len > 0) {
+                sp_set_sheet_jpeg(0, vs_jpg, vs_jpg_len);
+            }
+        }
+        free(vs_js);
+        free(vs_jpg);
+    }
 
     static int s_prev_page = -1;
     int cur_page = ui_current();
@@ -846,6 +1269,22 @@ void app_ctrl_tick(void)
             }
         }
         pthread_mutex_unlock(&g_app_mu);
+    }
+    if (cur_page == PAGE_PLAYER && s_prev_page != PAGE_PLAYER && t[0]) {
+        pg_player_set_meta(t, u, st);
+        pg_player_set_speed(app_ctrl_speed());
+        pg_player_set_danmaku(app_ctrl_danmaku_on());
+        pg_player_set_triple_state(tri_st);
+        pg_player_set_cache_state(cache_st);
+        pg_player_set_video_ready(vdec_decoded_count() > 0);
+        pg_player_set_progress(pl_is_running() ? pl_master_pts_ms() : 0, dur_ms > 0 ? dur_ms : 180000LL);
+        if (c_loaded) pg_player_set_comments(c_copy, c_cnt);
+    }
+    if (cur_page == PAGE_CINEMA && s_prev_page != PAGE_CINEMA && t[0]) {
+        page_cinema_set_meta(t);
+        page_cinema_set_speed(app_ctrl_speed());
+        page_cinema_set_danmaku(app_ctrl_danmaku_on());
+        page_cinema_set_progress(pl_is_running() ? pl_master_pts_ms() : 0, dur_ms > 0 ? dur_ms : 180000LL);
     }
     s_prev_page = cur_page;
 
@@ -898,6 +1337,8 @@ void app_ctrl_tick(void)
     }
     if (p_dirty && ui_current() == PAGE_PLAYER) {
         pg_player_set_meta(t, u, st);
+        pg_player_set_triple_state(tri_st);
+        pg_player_set_cache_state(cache_st);
     }
     if (c_dirty && ui_current() == PAGE_PLAYER) {
         pg_player_set_comments(c_copy, c_cnt);
@@ -905,20 +1346,25 @@ void app_ctrl_tick(void)
     if (ui_current() == PAGE_LOGIN) {
         page_login_tick();
     }
-    if ((ui_current() == PAGE_PLAYER || ui_current() == PAGE_CINEMA) && pl_is_running()) {
+    if ((ui_current() == PAGE_PLAYER || ui_current() == PAGE_CINEMA || ui_current() == PAGE_PODCAST) &&
+        pl_is_running()) {
         if (ui_current() == PAGE_PLAYER && vdec_decoded_count() > 0) {
             pg_player_set_video_ready(1);
         }
         uint32_t now = lv_tick_get();
+        int64_t pos = pl_master_pts_ms();
         if (now - g_last_prog_ms >= 500u) {
             g_last_prog_ms = now;
-            int64_t pos = pl_master_pts_ms();
             int64_t dur = dur_ms > 0 ? dur_ms : 180000LL;
             if (ui_current() == PAGE_PLAYER) {
                 pg_player_set_progress(pos, dur);
-            } else {
+            } else if (ui_current() == PAGE_CINEMA) {
                 page_cinema_set_progress(pos, dur);
             }
+        }
+        if (now - g_last_hb_ms >= 15000u) {
+            g_last_hb_ms = now;
+            launch_heartbeat(pos);
         }
     }
 }

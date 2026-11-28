@@ -84,14 +84,98 @@ int cp_download_range(const char *url, const char *bvid, int64_t cid, int kind,
     return (wrc == 0) ? (int)sink.len : -1;
 }
 
-int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg, int64_t max_bytes_per_track)
+static void sanitize_json_field(const char *src, char *dst, size_t cap)
+{
+    if (!dst || cap == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < cap; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\' || c < 0x20u) dst[j++] = ' ';
+        else dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+}
+
+typedef struct {
+    FILE *fp;
+    int64_t written;
+} CpFileSink;
+
+static size_t cp_file_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    CpFileSink *s = (CpFileSink *)userdata;
+    size_t n = size * nmemb;
+    if (!s || !s->fp || n == 0) return 0;
+    size_t w = fwrite(ptr, 1, n, s->fp);
+    s->written += (int64_t)w;
+    return w;
+}
+
+static int cp_download_track_file(const char *url, const char *bvid, int64_t cid, int kind,
+                                  int64_t max_bytes, int64_t total_size)
+{
+    if (!url || !url[0] || !bvid || !bvid[0] || cid <= 0 || max_bytes <= 0) return -1;
+    uint8_t dummy = 0;
+    if (cs_write_segment(bvid, cid, kind, 0, &dummy, 0) != 0) return -1;
+    char path[640];
+    if (cs_segment_path(bvid, cid, kind, path, sizeof path) != 0) return -1;
+
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+
+    int64_t end = max_bytes - 1;
+    if (total_size > 0 && end >= total_size) end = total_size - 1;
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        fclose(f);
+        return -1;
+    }
+    CpFileSink sink = { f, 0 };
+    char range[64];
+    snprintf(range, sizeof range, "0-%lld", (long long)end);
+
+    struct curl_slist *hdrs = NULL;
+    hdrs = curl_slist_append(hdrs, "Referer: " BS_REFERER_DEFAULT);
+    hdrs = curl_slist_append(hdrs, "User-Agent: " BS_USER_AGENT);
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 120000L);
+    curl_easy_setopt(curl, CURLOPT_RANGE, range);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_file_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+
+    CURLcode rc = curl_easy_perform(curl);
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+    fclose(f);
+
+    if (rc != CURLE_OK || (http != 200 && http != 206) || sink.written <= 0) {
+        return -1;
+    }
+    return (int)sink.written;
+}
+
+int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const char *up,
+                         const PlayConfig *online_cfg, int64_t max_bytes_per_track)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !online_cfg || !online_cfg->audio_url[0]) return -1;
-    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : (512LL * 1024LL);
+    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : (24LL * 1024LL * 1024LL);
 
-    int a_len = cp_download_range(online_cfg->audio_url, bvid, cid, 0, 0, want, online_cfg->audio_size);
+    int a_len = cp_download_track_file(online_cfg->audio_url, bvid, cid, 0, want, online_cfg->audio_size);
     if (a_len <= 0 && online_cfg->audio_backup[0]) {
-        a_len = cp_download_range(online_cfg->audio_backup, bvid, cid, 0, 0, want, online_cfg->audio_size);
+        a_len = cp_download_track_file(online_cfg->audio_backup, bvid, cid, 0, want, online_cfg->audio_size);
     }
     if (a_len <= 0) return -1;
 
@@ -104,9 +188,9 @@ int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg,
     int64_t vsz = 0;
     int has_vid = 0;
     if (online_cfg->has_video && online_cfg->video_url[0]) {
-        int v_len = cp_download_range(online_cfg->video_url, bvid, cid, 1, 0, want, online_cfg->video_size);
+        int v_len = cp_download_track_file(online_cfg->video_url, bvid, cid, 1, want, online_cfg->video_size);
         if (v_len <= 0 && online_cfg->video_backup[0]) {
-            v_len = cp_download_range(online_cfg->video_backup, bvid, cid, 1, 0, want, online_cfg->video_size);
+            v_len = cp_download_track_file(online_cfg->video_backup, bvid, cid, 1, want, online_cfg->video_size);
         }
         if (v_len > 0 && cs_segment_path(bvid, cid, 1, vp, sizeof vp) == 0 &&
             cs_compute_md5_file(vp, vmd5, &vsz) == 0) {
@@ -114,21 +198,27 @@ int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg,
         }
     }
 
+    char stitle[192], sup[64];
+    sanitize_json_field((title && title[0]) ? title : bvid, stitle, sizeof stitle);
+    sanitize_json_field((up && up[0]) ? up : "UP主", sup, sizeof sup);
+
     char *manifest = (char *)malloc(4096);
     if (!manifest) return -1;
     if (has_vid) {
         snprintf(manifest, 4096,
                  "{\"bvid\":\"%s\",\"cid\":%" PRId64 ",\"dur_ms\":%" PRId64 ","
+                 "\"title\":\"%s\",\"up\":\"%s\","
                  "\"audio\":{\"path\":\"%s\",\"size\":%" PRId64 ",\"md5\":\"%s\"},"
                  "\"video\":{\"path\":\"%s\",\"size\":%" PRId64 ",\"md5\":\"%s\"},"
                  "\"danmaku\":null}",
-                 bvid, cid, online_cfg->dur_ms, ap, asz, amd5, vp, vsz, vmd5);
+                 bvid, cid, online_cfg->dur_ms, stitle, sup, ap, asz, amd5, vp, vsz, vmd5);
     } else {
         snprintf(manifest, 4096,
                  "{\"bvid\":\"%s\",\"cid\":%" PRId64 ",\"dur_ms\":%" PRId64 ","
+                 "\"title\":\"%s\",\"up\":\"%s\","
                  "\"audio\":{\"path\":\"%s\",\"size\":%" PRId64 ",\"md5\":\"%s\"},"
                  "\"video\":null,\"danmaku\":null}",
-                 bvid, cid, online_cfg->dur_ms, ap, asz, amd5);
+                 bvid, cid, online_cfg->dur_ms, stitle, sup, ap, asz, amd5);
     }
     int mw = cs_manifest_write(bvid, cid, manifest);
     free(manifest);
@@ -138,6 +228,11 @@ int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg,
     if (cs_verify(bvid, cid) != 0) return -1;
     cs_lru_evict(CP_DEFAULT_LIMIT_BYTES);
     return 0;
+}
+
+int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg, int64_t max_bytes_per_track)
+{
+    return cp_cache_stream_meta(bvid, cid, NULL, NULL, online_cfg, max_bytes_per_track);
 }
 
 int cp_play_offline(const char *bvid, int64_t cid, int64_t start_ms)
@@ -154,6 +249,13 @@ int cp_download_range(const char *url, const char *bvid, int64_t cid, int kind,
                       int64_t off, int64_t want, int64_t total_size)
 {
     (void)url; (void)bvid; (void)cid; (void)kind; (void)off; (void)want; (void)total_size;
+    return -1;
+}
+
+int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const char *up,
+                         const PlayConfig *online_cfg, int64_t max_bytes_per_track)
+{
+    (void)bvid; (void)cid; (void)title; (void)up; (void)online_cfg; (void)max_bytes_per_track;
     return -1;
 }
 

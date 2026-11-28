@@ -89,6 +89,10 @@ static void nav_click_cb(lv_event_t *e)
             app_ctrl_load_tab(idx);
             return;
         }
+        if (idx == g_cur_tab) {
+            app_ctrl_refresh_tab();
+            return;
+        }
         g_cur_tab = idx;
         refresh_nav_highlight();
         app_ctrl_load_tab(idx);
@@ -97,6 +101,14 @@ static void nav_click_cb(lv_event_t *e)
     } else if (idx == 4) {
         ui_show(PAGE_LOGIN);
     }
+}
+
+static void refresh_card_cb(lv_event_t *e)
+{
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
+    (void)e;
+    app_ctrl_refresh_tab();
 }
 
 static void card_click_cb(lv_event_t *e)
@@ -302,12 +314,28 @@ static void populate_tape(void)
         g_card_cnt++;
     }
 
-    /* 末尾留一个右内边距占位，确保最后一张卡片可完整滚入视野 */
+    /* 末尾追加“换一换”卡片与右内边距占位 */
     if (g_card_cnt > 0) {
+        int next_x = m->pad + g_card_cnt * (m->cardW + m->pad);
+        int next_w = m->navW + m->pad * 2;
+        lv_obj_t *nxt = lv_button_create(g_tape);
+        th_style_btn_compact(nxt, TH_CARD, 6);
+        lv_obj_set_pos(nxt, next_x, m->pad);
+        lv_obj_set_size(nxt, next_w, m->cardH);
+        lv_obj_set_style_border_color(nxt, th_color(TH_ACCENT), 0);
+        lv_obj_set_style_border_width(nxt, 1, 0);
+        lv_obj_t *nl = lv_label_create(nxt);
+        lv_label_set_text(nl, "换一换\n下一页");
+        lv_obj_set_style_text_align(nl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(nl, fb, 0);
+        lv_obj_set_style_text_color(nl, th_color(TH_INFO), 0);
+        lv_obj_center(nl);
+        lv_obj_add_event_cb(nxt, refresh_card_cb, LV_EVENT_SHORT_CLICKED, NULL);
+
         lv_obj_t *tail = lv_obj_create(g_tape);
         th_style_panel_flat(tail, TH_BG, 0, 0);
         lv_obj_set_style_bg_opa(tail, LV_OPA_TRANSP, 0);
-        lv_obj_set_pos(tail, m->pad + g_card_cnt * (m->cardW + m->pad), m->pad);
+        lv_obj_set_pos(tail, next_x + next_w, m->pad);
         lv_obj_set_size(tail, m->pad, 4);
     }
 
