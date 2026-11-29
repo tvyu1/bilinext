@@ -433,7 +433,7 @@ static JSValue js_touch_stop(JSContext *ctx, JSValueConst this_val, int argc, JS
  * M0 用它核对"代码读到的量程"与 getevent 一致（T1.4 验证项 B）。 */
 static JSValue js_touch_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    char buf[256];
+    char buf[384];
     int mx = 0, my = 0, lx = -1, ly = -1, ph = -1;
 
     (void)this_val; (void)argc; (void)argv;
@@ -441,8 +441,9 @@ static JSValue js_touch_stats(JSContext *ctx, JSValueConst this_val, int argc, J
     touch_last(&lx, &ly, &ph);
     snprintf(buf, sizeof buf,
              "{\"status\":%d,\"running\":%d,\"maxX\":%d,\"maxY\":%d,\"events\":%u,"
-             "\"lx\":%d,\"ly\":%d,\"phase\":%d}",
-             touch_status(), touch_running(), mx, my, touch_event_count(), lx, ly, ph);
+             "\"lx\":%d,\"ly\":%d,\"phase\":%d,\"dev\":\"%s\"}",
+             touch_status(), touch_running(), mx, my, touch_event_count(),
+             lx, ly, ph, touch_device_path());
     bili_log("[T1.4] touchStats %s", buf);
     return JS_NewString(ctx, buf);
 }

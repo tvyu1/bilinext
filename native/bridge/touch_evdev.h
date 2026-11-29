@@ -4,7 +4,9 @@
 /*
  * 触摸兜底通路（T1.4 / gang.txt §3.2）：
  *   A 路径（首选）：JS 裸触摸事件 -> bili.feedTouch(x, y, phase)
- *   B 路径（兜底）：只读打开 /dev/input/event2，解析 slot 0 的 ABS_MT_* 事件
+ *   B 路径（兜底）：按 cfg.json(device.tp) -> /dev/input/by-path/hyn_ts
+ *                   -> /dev/input/by-path/axs_ts -> /dev/input/event2 顺序只读打开，
+ *                   解析 slot 0 的 ABS_MT_* 事件（缺失 ABS_MT_TRACKING_ID 时兼容 BTN_TOUCH）
  *
  * 铁律（C-09）：**全程不调用 EVIOCGRAB**，绝不独占抓取；只 open(O_RDONLY) + ioctl(EVIOCGABS)。
  */
@@ -34,5 +36,10 @@ unsigned touch_event_count(void);
 int touch_status(void);
 /* 诊断：量程与设备名（成功启动后有效） */
 void touch_get_abs(int *maxX, int *maxY);
+
+/* 测试/诊断：覆写 cfg.json 与候选节点路径（NULL 恢复默认），解析当前可用触摸设备路径。 */
+void touch_set_paths(const char *cfg_path, const char *dev0, const char *dev1, const char *dev2);
+int  touch_resolve_device_path(char *out, int cap);
+const char *touch_device_path(void);
 
 #endif /* BRIDGE_TOUCH_EVDEV_H */

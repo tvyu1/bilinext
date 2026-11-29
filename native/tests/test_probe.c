@@ -64,6 +64,23 @@ void test_probe(void)
     /* 空指针：必须安全返回 -1 */
     CHECK_EQ_INT(probe_display(NULL), -1);
 
+    /* A6PRO 560x170：cfg.json 与 sysfs 物理 170,560 探测 */
+    CHECK_EQ_INT(write_file(g_cfg, "{\"screen\":{\"width\":560,\"height\":170,\"direction\":270,\"bpp\":16}}\n"), 0);
+    probe_set_paths(g_cfg, g_fb_missing, g_sysfs);
+    CHECK_EQ_INT(probe_display(&di), 0);
+    CHECK_EQ_INT(di.source, 0);
+    CHECK_EQ_INT(di.w, 560);
+    CHECK_EQ_INT(di.h, 170);
+    CHECK_EQ_INT(di.dir, 270);
+
+    probe_set_paths("/nonexistent/cfg.json", g_fb_missing, g_sysfs);
+    CHECK_EQ_INT(write_file(g_sysfs, "170,560\n"), 0);
+    CHECK_EQ_INT(probe_display(&di), 0);
+    CHECK_EQ_INT(di.source, 1);
+    CHECK_EQ_INT(di.w, 560);
+    CHECK_EQ_INT(di.h, 170);
+    CHECK_EQ_INT(di.dir, 270);
+
     /* 还原默认路径，避免影响其它用例 */
     probe_set_paths(NULL, NULL, NULL);
     remove(g_cfg);
