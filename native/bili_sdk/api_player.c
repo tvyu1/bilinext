@@ -48,7 +48,6 @@ static int unescape_str_span(const char *s, const char *limit, char *out, int ca
     return (i > 0) ? 0 : -1;
 }
 
-/* 从真实 B 站 dash 对象里提取 H.264 视频轨与音频轨，交由 pc_from_playurl_json 构造 PlayConfig */
 static int extract_first_str_in(const char *start, const char *end, const char *key, char *out, int cap)
 {
     char pat[48];
@@ -68,9 +67,9 @@ static int url_cdn_score(const char *u)
     if (strstr(u, ".mcdn.bilivideo.cn") || strstr(u, "mountaintoys.cn") ||
         strstr(u, "szbdyd.com") || strstr(u, ".pcdn.") ||
         strstr(u, ":8082/") || strstr(u, ":4483/") || strstr(u, ":4480/")) {
-        return 0; /* PCDN 或非标端口容易超时/拒连 */
+        return 0;
     }
-    if (strstr(u, ".bilivideo.com/")) return 2; /* 官方自建 CDN 节点最稳 */
+    if (strstr(u, ".bilivideo.com/")) return 2;
     return 1;
 }
 
@@ -146,30 +145,6 @@ static int pick_best_pair(const char *obj, const char *obj_end,
     return 0;
 }
 
-static const char *find_obj_end(const char *obj, const char *limit)
-{
-    if (!obj || obj >= limit || *obj != '{') return NULL;
-    int depth = 0, in_str = 0;
-    for (const char *p = obj; p < limit; ++p) {
-        if (in_str) {
-            if (*p == '\\' && p + 1 < limit) {
-                ++p;
-                continue;
-            }
-            if (*p == '"') in_str = 0;
-            continue;
-        }
-        if (*p == '"') {
-            in_str = 1;
-        } else if (*p == '{') {
-            depth++;
-        } else if (*p == '}') {
-            if (--depth == 0) return p;
-        }
-    }
-    return NULL;
-}
-
 static int parse_dash_to_norm(const char *json, int prefer_qn, char *norm, size_t cap)
 {
     const char *dash = strstr(json, "\"dash\"");
@@ -192,7 +167,7 @@ static int parse_dash_to_norm(const char *json, int prefer_qn, char *norm, size_
         while (cur && cur < vlimit) {
             const char *obj = strchr(cur, '{');
             if (!obj || obj >= vlimit) break;
-            const char *obj_end = find_obj_end(obj, vlimit);
+            const char *obj_end = json_find_obj_end(obj, vlimit);
             if (!obj_end) break;
 
             char codecs[64] = { 0 };
@@ -214,7 +189,7 @@ static int parse_dash_to_norm(const char *json, int prefer_qn, char *norm, size_
     if (asec) {
         const char *alimit = json + strlen(json);
         const char *obj = strchr(asec, '{');
-        const char *obj_end = find_obj_end(obj, alimit);
+        const char *obj_end = json_find_obj_end(obj, alimit);
         if (obj && obj_end) {
             pick_best_pair(obj, obj_end, a_url, sizeof a_url, a_bak, sizeof a_bak);
         }
@@ -254,59 +229,6 @@ int bs_playurl_to_config(const char *playurl_json, int prefer_qn, PlayConfig *ou
 static PlayConfig g_last_play_cfg;
 static int g_has_last_play_cfg = 0;
 
-static void unescape_utf8_in_place(char *s)
-{
-    if (!s) return;
-    char *r = s, *w = s;
-    while (*r) {
-        if (r[0] == '\\' && r[1] == 'u' && r[2] && r[3] && r[4] && r[5]) {
-            int d0 = hex_nibble(r[2]), d1 = hex_nibble(r[3]);
-            int d2 = hex_nibble(r[4]), d3 = hex_nibble(r[5]);
-            if (d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0) {
-                unsigned cp = (unsigned)((d0 << 12) | (d1 << 8) | (d2 << 4) | d3);
-                if (cp < 0x80u) {
-                    *w++ = (char)cp;
-                } else if (cp < 0x800u) {
-                    *w++ = (char)(0xC0u | (cp >> 6));
-                    *w++ = (char)(0x80u | (cp & 0x3Fu));
-                } else {
-                    *w++ = (char)(0xE0u | (cp >> 12));
-                    *w++ = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-                    *w++ = (char)(0x80u | (cp & 0x3Fu));
-                }
-                r += 6;
-                continue;
-            }
-        }
-        if (r[0] == '\\' && r[1] == '/') {
-            *w++ = '/';
-            r += 2;
-            continue;
-        }
-        *w++ = *r++;
-    }
-    *w = '\0';
-}
-
-static const char *find_arr_end(const char *arr)
-{
-    if (!arr || *arr != '[') return NULL;
-    int depth = 0, in_str = 0;
-    for (const char *p = arr; *p; ++p) {
-        if (in_str) {
-            if (*p == '\\' && p[1]) { ++p; continue; }
-            if (*p == '"') in_str = 0;
-            continue;
-        }
-        if (*p == '"') in_str = 1;
-        else if (*p == '[') depth++;
-        else if (*p == ']') {
-            if (--depth == 0) return p;
-        }
-    }
-    return NULL;
-}
-
 int bs_parse_video_detail_json(const char *json, BsVideoDetail *out)
 {
     if (!json || !out) return -1;
@@ -319,25 +241,36 @@ int bs_parse_video_detail_json(const char *json, BsVideoDetail *out)
     json_lite_get_i64(root, "aid", &out->aid);
     json_lite_get_i64(root, "cid", &out->cid);
     json_lite_get_int(root, "duration", &out->duration_s);
+    json_lite_get_i64(root, "pubdate", &out->pubdate);
     json_lite_get_str(root, "bvid", out->bvid, sizeof out->bvid);
     json_lite_get_str(root, "title", out->title, sizeof out->title);
-    unescape_utf8_in_place(out->title);
+    json_unescape_utf8(out->title);
+    json_lite_get_str(root, "desc", out->desc, sizeof out->desc);
+    json_unescape_utf8(out->desc);
 
     const char *own = strstr(root, "\"owner\"");
     if (own) {
-        json_lite_get_str(own, "name", out->up, sizeof out->up);
-        unescape_utf8_in_place(out->up);
+        const char *oend = json_find_obj_end(strchr(own, '{'), root + strlen(root));
+        size_t olen = oend ? (size_t)(oend - own + 1) : 256u;
+        char *osub = (char *)malloc(olen + 1u);
+        if (osub) {
+            memcpy(osub, own, olen);
+            osub[olen] = '\0';
+            json_lite_get_i64(osub, "mid", &out->up_mid);
+            json_lite_get_str(osub, "name", out->up, sizeof out->up);
+            json_unescape_utf8(out->up);
+            free(osub);
+        }
     }
 
-    const char *pages = strstr(root, "\"pages\"");
-    const char *lb = pages ? strchr(pages, '[') : NULL;
-    const char *rb = lb ? find_arr_end(lb) : NULL;
+    const char *rb = NULL;
+    const char *lb = json_find_array_bounds(root, "pages", &rb);
     if (lb && rb) {
         const char *cur = lb + 1;
         while (cur < rb && out->page_cnt < BS_MAX_PARTS) {
             const char *obj = strchr(cur, '{');
             if (!obj || obj >= rb) break;
-            const char *end = find_obj_end(obj, rb);
+            const char *end = json_find_obj_end(obj, rb);
             if (!end) break;
 
             size_t olen = (size_t)(end - obj + 1);
@@ -352,7 +285,7 @@ int bs_parse_video_detail_json(const char *json, BsVideoDetail *out)
             json_lite_get_int(sub, "page", &pg->page);
             json_lite_get_int(sub, "duration", &pg->duration_s);
             json_lite_get_str(sub, "part", pg->part, sizeof pg->part);
-            unescape_utf8_in_place(pg->part);
+            json_unescape_utf8(pg->part);
             free(sub);
 
             if (pg->cid > 0) {
@@ -388,73 +321,233 @@ int bs_parse_playinfo_json(const char *json, int64_t dur_ms, BsPlayInfo *out)
     json_lite_get_i64(root, "last_play_cid", &out->last_play_cid);
 
     const char *sub = strstr(root, "\"subtitle\"");
-    const char *subs = sub ? strstr(sub, "\"subtitles\"") : NULL;
-    const char *lb = subs ? strchr(subs, '[') : NULL;
-    const char *rb = lb ? find_arr_end(lb) : NULL;
+    const char *rb = NULL;
+    const char *lb = sub ? json_find_array_bounds(sub, "subtitles", &rb) : NULL;
     if (lb && rb) {
-        const char *obj = strchr(lb + 1, '{');
-        if (obj && obj < rb) {
-            const char *end = find_obj_end(obj, rb);
-            if (end && json_lite_get_str(obj, "subtitle_url", out->subtitle_url, sizeof out->subtitle_url) == 0 &&
-                out->subtitle_url[0]) {
-                unescape_utf8_in_place(out->subtitle_url);
-                out->has_subtitle = 1;
+        const char *cur = lb + 1;
+        while (cur < rb && out->subtitle_cnt < BS_MAX_SUBTITLES) {
+            const char *obj = strchr(cur, '{');
+            if (!obj || obj >= rb) break;
+            const char *end = json_find_obj_end(obj, rb);
+            if (!end) break;
+
+            size_t len = (size_t)(end - obj + 1);
+            char *item = (char *)malloc(len + 1u);
+            if (!item) break;
+            memcpy(item, obj, len);
+            item[len] = '\0';
+
+            BsSubtitleTrack *tr = &out->subtitles[out->subtitle_cnt];
+            memset(tr, 0, sizeof *tr);
+            json_lite_get_str(item, "lan", tr->lan, sizeof tr->lan);
+            json_lite_get_str(item, "lan_doc", tr->lan_doc, sizeof tr->lan_doc);
+            json_unescape_utf8(tr->lan_doc);
+            json_lite_get_str(item, "subtitle_url", tr->subtitle_url, sizeof tr->subtitle_url);
+            json_unescape_utf8(tr->subtitle_url);
+            free(item);
+
+            if (tr->subtitle_url[0]) {
+                if (!tr->lan_doc[0]) snprintf(tr->lan_doc, sizeof tr->lan_doc, "%s", tr->lan[0] ? tr->lan : "字幕");
+                if (out->subtitle_cnt == 0) {
+                    out->has_subtitle = 1;
+                    snprintf(out->subtitle_url, sizeof out->subtitle_url, "%.255s", tr->subtitle_url);
+                }
+                out->subtitle_cnt++;
             }
+            cur = end + 1;
         }
     }
     return 0;
 }
 
-int bs_video_detail(const char *bvid, BsVideoDetail *out)
+int bs_parse_ai_conclusion_json(const char *json, BsAiSummary *out)
 {
-#ifdef HOST_TEST
-    (void)bvid; (void)out;
+    if (!json || !out) return -1;
+    memset(out, 0, sizeof *out);
+    int code = 0;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+
+    const char *dp = strstr(json, "\"data\"");
+    if (!dp) return -1;
+    int dcode = -1;
+    if (json_lite_get_int(dp, "code", &dcode) != 0 || dcode != 0) {
+        return 0; /* 无总结：available == 0，不作为通信错误 */
+    }
+
+    const char *mr = strstr(dp, "\"model_result\"");
+    if (!mr) return 0;
+    json_lite_get_str(mr, "summary", out->summary, sizeof out->summary);
+    json_unescape_utf8(out->summary);
+
+    const char *rb = NULL;
+    const char *lb = json_find_array_bounds(mr, "outline", &rb);
+    if (lb && rb) {
+        const char *cur = lb + 1;
+        while (cur < rb && out->outline_cnt < BS_MAX_AI_OUTLINE) {
+            const char *obj = strchr(cur, '{');
+            if (!obj || obj >= rb) break;
+            const char *end = json_find_obj_end(obj, rb);
+            if (!end) break;
+
+            size_t len = (size_t)(end - obj + 1);
+            char *sec = (char *)malloc(len + 1u);
+            if (!sec) break;
+            memcpy(sec, obj, len);
+            sec[len] = '\0';
+
+            BsAiOutline *ol = &out->outlines[out->outline_cnt];
+            memset(ol, 0, sizeof *ol);
+            json_lite_get_i64(sec, "timestamp", &ol->timestamp_s);
+            json_lite_get_str(sec, "title", ol->title, sizeof ol->title);
+            json_unescape_utf8(ol->title);
+            if (ol->title[0]) {
+                out->outline_cnt++;
+            }
+
+            /* 若含 part_outline 且仍有空余槽位，展开关键时间戳 */
+            const char *prb = NULL;
+            const char *plb = json_find_array_bounds(sec, "part_outline", &prb);
+            if (plb && prb) {
+                const char *pcur = plb + 1;
+                while (pcur < prb && out->outline_cnt < BS_MAX_AI_OUTLINE) {
+                    const char *pobj = strchr(pcur, '{');
+                    if (!pobj || pobj >= prb) break;
+                    const char *pend = json_find_obj_end(pobj, prb);
+                    if (!pend) break;
+                    size_t plen = (size_t)(pend - pobj + 1);
+                    char *psub = (char *)malloc(plen + 1u);
+                    if (!psub) break;
+                    memcpy(psub, pobj, plen);
+                    psub[plen] = '\0';
+                    BsAiOutline *pol = &out->outlines[out->outline_cnt];
+                    memset(pol, 0, sizeof *pol);
+                    json_lite_get_i64(psub, "timestamp", &pol->timestamp_s);
+                    json_lite_get_str(psub, "content", pol->title, sizeof pol->title);
+                    json_unescape_utf8(pol->title);
+                    free(psub);
+                    if (pol->title[0]) out->outline_cnt++;
+                    pcur = pend + 1;
+                }
+            }
+
+            free(sec);
+            cur = end + 1;
+        }
+    }
+    if (out->summary[0] || out->outline_cnt > 0) out->available = 1;
+    return 0;
+}
+
+int bs_parse_online_total_json(const char *json, char *out_total, int cap)
+{
+    if (!json || !out_total || cap <= 1) return -1;
+    out_total[0] = '\0';
+    int code = 0;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+    const char *dp = strstr(json, "\"data\"");
+    const char *root = dp ? dp : json;
+    if (json_lite_get_str(root, "total", out_total, cap) == 0 && out_total[0]) {
+        json_unescape_utf8(out_total);
+        return 0;
+    }
+    int count = 0;
+    if (json_lite_get_int(root, "count", &count) == 0 && count > 0) {
+        snprintf(out_total, (size_t)cap, "%d", count);
+        return 0;
+    }
     return -1;
-#else
-    if (!bvid || !bvid[0] || !out) return -1;
-    char q[96], sq[384], url[512];
-    snprintf(q, sizeof q, "bvid=%s", bvid);
+}
+
+int bs_parse_video_tags_json(const char *json, char tags[][48], int max_n)
+{
+    if (!json || !tags || max_n <= 0) return -1;
+    int code = 0;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+    const char *rb = NULL;
+    const char *lb = json_find_array_bounds(json, "data", &rb);
+    if (!lb || !rb) return 0;
+
+    int cnt = 0;
+    const char *cur = lb + 1;
+    while (cur < rb && cnt < max_n) {
+        const char *obj = strchr(cur, '{');
+        if (!obj || obj >= rb) break;
+        const char *end = json_find_obj_end(obj, rb);
+        if (!end) break;
+
+        size_t len = (size_t)(end - obj + 1);
+        char *sub = (char *)malloc(len + 1u);
+        if (!sub) break;
+        memcpy(sub, obj, len);
+        sub[len] = '\0';
+
+        tags[cnt][0] = '\0';
+        json_lite_get_str(sub, "tag_name", tags[cnt], 48);
+        json_unescape_utf8(tags[cnt]);
+        free(sub);
+
+        if (tags[cnt][0]) cnt++;
+        cur = end + 1;
+    }
+    return cnt;
+}
+
+#ifndef HOST_TEST
+
+static int fetch_video_detail_common(const char *bvid, int64_t aid, BsVideoDetail *out)
+{
+    if (!out) return -1;
     char *js = NULL;
-    if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
-        snprintf(url, sizeof url, BS_EP_VIEW_WBI_FMT, sq);
-        if (bs_http_get_json(url, NULL, &js) != 0) js = NULL;
-        else {
-            int code = 0;
-            if (json_lite_get_int(js, "code", &code) == 0 && (code == -352 || code == -412)) {
-                bs_http_free(js); js = NULL;
-                bs_wbi_refresh_keys(1);
-                if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
-                    snprintf(url, sizeof url, BS_EP_VIEW_WBI_FMT, sq);
-                    if (bs_http_get_json(url, NULL, &js) != 0) js = NULL;
+    char url[512];
+    if (bvid && bvid[0]) {
+        char q[96], sq[384];
+        snprintf(q, sizeof q, "bvid=%s", bvid);
+        if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
+            snprintf(url, sizeof url, BS_EP_VIEW_WBI_FMT, sq);
+            if (bs_http_get_json(url, NULL, &js) != 0) js = NULL;
+            else {
+                int code = 0;
+                if (json_lite_get_int(js, "code", &code) == 0 && (code == -352 || code == -412)) {
+                    bs_http_free(js); js = NULL;
+                    bs_wbi_refresh_keys(1);
+                    if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
+                        snprintf(url, sizeof url, BS_EP_VIEW_WBI_FMT, sq);
+                        if (bs_http_get_json(url, NULL, &js) != 0) js = NULL;
+                    }
                 }
             }
         }
-    }
-    if (!js) {
-        snprintf(url, sizeof url, BS_EP_VIEW_FMT, bvid);
+        if (!js) {
+            snprintf(url, sizeof url, BS_EP_VIEW_FMT, bvid);
+            if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+                if (js) bs_http_free(js);
+                return -1;
+            }
+        }
+    } else if (aid > 0) {
+        snprintf(url, sizeof url, BS_EP_VIEW_AID_FMT, (long long)aid);
         if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
             if (js) bs_http_free(js);
             return -1;
         }
+    } else {
+        return -1;
     }
+
     int rc = bs_parse_video_detail_json(js, out);
     bs_http_free(js);
-    if (rc == 0 && out->page_cnt == 0) {
-        snprintf(url, sizeof url, BS_EP_PAGELIST_FMT, bvid);
+    if (rc == 0 && out->page_cnt == 0 && out->bvid[0]) {
+        snprintf(url, sizeof url, BS_EP_PAGELIST_FMT, out->bvid);
         char *pjs = NULL;
         if (bs_http_get_json(url, NULL, &pjs) == 0 && pjs) {
-            /* 若 view 未带 pages，以 pagelist 兜底 */
-            BsVideoDetail tmp;
-            memset(&tmp, 0, sizeof tmp);
-            const char *dp = strstr(pjs, "\"data\"");
-            const char *lb = dp ? strchr(dp, '[') : NULL;
-            const char *rb = lb ? find_arr_end(lb) : NULL;
+            const char *rb = NULL;
+            const char *lb = json_find_array_bounds(pjs, "data", &rb);
             if (lb && rb) {
                 const char *cur = lb + 1;
                 while (cur < rb && out->page_cnt < BS_MAX_PARTS) {
                     const char *obj = strchr(cur, '{');
                     if (!obj || obj >= rb) break;
-                    const char *end = find_obj_end(obj, rb);
+                    const char *end = json_find_obj_end(obj, rb);
                     if (!end) break;
                     BsVideoPage *pg = &out->pages[out->page_cnt];
                     memset(pg, 0, sizeof *pg);
@@ -462,7 +555,7 @@ int bs_video_detail(const char *bvid, BsVideoDetail *out)
                     json_lite_get_int(obj, "page", &pg->page);
                     json_lite_get_int(obj, "duration", &pg->duration_s);
                     json_lite_get_str(obj, "part", pg->part, sizeof pg->part);
-                    unescape_utf8_in_place(pg->part);
+                    json_unescape_utf8(pg->part);
                     if (pg->cid > 0) out->page_cnt++;
                     cur = end + 1;
                 }
@@ -471,15 +564,20 @@ int bs_video_detail(const char *bvid, BsVideoDetail *out)
         }
     }
     return rc;
-#endif
+}
+
+int bs_video_detail(const char *bvid, BsVideoDetail *out)
+{
+    return (bvid && bvid[0]) ? fetch_video_detail_common(bvid, 0, out) : -1;
+}
+
+int bs_video_detail_by_aid(int64_t aid, BsVideoDetail *out)
+{
+    return (aid > 0) ? fetch_video_detail_common(NULL, aid, out) : -1;
 }
 
 int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out)
 {
-#ifdef HOST_TEST
-    (void)bvid; (void)cid; (void)dur_ms; (void)out;
-    return -1;
-#else
     if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
     char q[128], sq[512], url[640];
     snprintf(q, sizeof q, "bvid=%s&cid=%" PRId64, bvid, cid);
@@ -493,20 +591,14 @@ int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out)
     int rc = bs_parse_playinfo_json(js, dur_ms, out);
     bs_http_free(js);
     return rc;
-#endif
 }
 
 int bs_related_videos(const char *bvid, char **out_json)
 {
-#ifdef HOST_TEST
-    (void)bvid; (void)out_json;
-    return -1;
-#else
     if (!bvid || !bvid[0] || !out_json) return -1;
     char url[192];
     snprintf(url, sizeof url, BS_EP_RELATED_FMT, bvid);
     return bs_http_get_json(url, NULL, out_json);
-#endif
 }
 
 int bs_play_last_config(PlayConfig *out)
@@ -516,13 +608,9 @@ int bs_play_last_config(PlayConfig *out)
     return 0;
 }
 
-int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms)
+int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out)
 {
-#ifdef HOST_TEST
-    (void)bvid; (void)cid; (void)prefer_qn; (void)start_ms;
-    return -1;
-#else
-    if (!bvid || !bvid[0] || cid <= 0) return -1;
+    if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
     int qn = prefer_qn > 0 ? prefer_qn : 16;
     char q[192], sq[512], url[640];
     snprintf(q, sizeof q, "bvid=%s&cid=%" PRId64 "&qn=%d&fnval=16&fnver=0&fourk=0", bvid, cid, qn);
@@ -555,10 +643,16 @@ int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms
         }
     }
 
-    PlayConfig cfg;
     char err[64] = { 0 };
-    int rc = bs_playurl_to_config(json, qn, &cfg, err, sizeof err);
+    int rc = bs_playurl_to_config(json, qn, out, err, sizeof err);
     bs_http_free(json);
+    return rc;
+}
+
+int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms)
+{
+    PlayConfig cfg;
+    int rc = bs_playurl_fetch(bvid, cid, prefer_qn, &cfg);
     if (rc != 0) return rc;
 
     cfg.start_ms = start_ms > 0 ? start_ms : 0;
@@ -566,15 +660,10 @@ int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms
     g_last_play_cfg = cfg;
     g_has_last_play_cfg = 1;
     return 0;
-#endif
 }
 
 int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms)
 {
-#ifdef HOST_TEST
-    (void)bvid; (void)cid; (void)progress_ms;
-    return -1;
-#else
     if (!bvid || !bvid[0] || cid <= 0) return -1;
     char form[256];
     const char *jct = bs_auth_jct();
@@ -584,5 +673,93 @@ int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms)
     int rc = bs_http_post_json(BS_EP_HEARTBEAT, NULL, form, &js);
     if (js) bs_http_free(js);
     return rc;
-#endif
 }
+
+int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out)
+{
+    if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
+    memset(out, 0, sizeof *out);
+    char q[192], sq[512], url[640];
+    if (up_mid > 0) {
+        snprintf(q, sizeof q, "bvid=%s&cid=%" PRId64 "&up_mid=%" PRId64, bvid, cid, up_mid);
+    } else {
+        snprintf(q, sizeof q, "bvid=%s&cid=%" PRId64, bvid, cid);
+    }
+    if (bs_wbi_sign(q, sq, sizeof sq) != 0) return -1;
+    snprintf(url, sizeof url, BS_EP_AI_CONCLUSION_FMT, sq);
+    char *js = NULL;
+    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+        if (js) bs_http_free(js);
+        return -1;
+    }
+    int rc = bs_parse_ai_conclusion_json(js, out);
+    bs_http_free(js);
+    return rc;
+}
+
+int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap)
+{
+    if (!bvid || !bvid[0] || cid <= 0 || !out_total) return -1;
+    char url[256];
+    snprintf(url, sizeof url, BS_EP_ONLINE_TOTAL_FMT, bvid, (long long)cid);
+    char *js = NULL;
+    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+        if (js) bs_http_free(js);
+        return -1;
+    }
+    int rc = bs_parse_online_total_json(js, out_total, cap);
+    bs_http_free(js);
+    return rc;
+}
+
+int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n)
+{
+    if (!bvid || !bvid[0] || !tags || max_n <= 0) return -1;
+    char url[256];
+    snprintf(url, sizeof url, BS_EP_VIDEO_TAGS_FMT, bvid, (long long)(cid > 0 ? cid : 0));
+    char *js = NULL;
+    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+        if (js) bs_http_free(js);
+        return -1;
+    }
+    int n = bs_parse_video_tags_json(js, tags, max_n);
+    bs_http_free(js);
+    return n;
+}
+
+int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json)
+{
+    if (!subtitle_url || !subtitle_url[0] || !out_json) return -1;
+    char full_url[384];
+    if (strncmp(subtitle_url, "//", 2) == 0) {
+        snprintf(full_url, sizeof full_url, "%s%s", BS_HTTPS_PREFIX, subtitle_url);
+    } else {
+        snprintf(full_url, sizeof full_url, "%s", subtitle_url);
+    }
+    return bs_http_get_json(full_url, NULL, out_json);
+}
+
+#else
+
+int bs_video_detail(const char *bvid, BsVideoDetail *out) { (void)bvid; (void)out; return -1; }
+int bs_video_detail_by_aid(int64_t aid, BsVideoDetail *out) { (void)aid; (void)out; return -1; }
+int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out)
+{ (void)bvid; (void)cid; (void)dur_ms; (void)out; return -1; }
+int bs_related_videos(const char *bvid, char **out_json) { (void)bvid; (void)out_json; return -1; }
+int bs_play_last_config(PlayConfig *out) { (void)out; return -1; }
+int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out)
+{ (void)bvid; (void)cid; (void)prefer_qn; (void)out; return -1; }
+int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms)
+{ (void)bvid; (void)cid; (void)prefer_qn; (void)start_ms; return -1; }
+int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms)
+{ (void)bvid; (void)cid; (void)progress_ms; return -1; }
+int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out)
+{ (void)bvid; (void)cid; (void)up_mid; (void)out; return -1; }
+int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap)
+{ (void)bvid; (void)cid; (void)out_total; (void)cap; return -1; }
+int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n)
+{ (void)bvid; (void)cid; (void)tags; (void)max_n; return -1; }
+int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json)
+{ (void)subtitle_url; (void)out_json; return -1; }
+
+#endif

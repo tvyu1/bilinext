@@ -1,6 +1,7 @@
 #ifndef UI_LVGL_PAGE_PLAYER_H
 #define UI_LVGL_PAGE_PLAYER_H
 
+#include "bili_sdk/api_player.h"
 #include <stdint.h>
 
 typedef struct {
@@ -14,12 +15,13 @@ typedef struct {
 typedef struct {
     char    bvid[32];
     int64_t cid;
+    int64_t ep_id;
     char    title[192];
     char    sub[64];
     int     dur_s;
 } PlayerListEntry;
 
-/* T3.3 播放器工作台态页（C-36 / C-42） */
+/* T3.3 / P1 / PGC 播放器工作台态页（C-36 / C-42） */
 int  pg_player_build(void);
 void pg_player_destroy(void);
 void pg_player_set_progress(int64_t pos_ms, int64_t dur_ms); /* 入参一律毫秒 */
@@ -38,6 +40,11 @@ void pg_player_set_related(const PlayerListEntry *items, int n);
 void pg_player_set_fav_folders(const char * const *titles, const int64_t *ids,
                                const int *counts, const int *states, int n);
 void pg_player_set_dm_settings(int opacity_pct, int max_tracks, int speed_pct, int font_delta, int loop_mode);
+void pg_player_set_follow_state(int followed, int is_pgc);
+void pg_player_set_pgc_mode(int is_pgc, int followed, const char *badge_info);
+void pg_player_set_aux_info(const char *desc, const BsAiSummary *ai,
+                            const char tags[][48], int tag_cnt);
+void pg_player_set_subtitle_label(const char *label, int available);
 void pg_player_open_fav_picker(void);
 void pg_player_close_fav_picker(void);
 int  pg_player_bar_ratio_q10(void);                           /* 0..1024，供单测 */

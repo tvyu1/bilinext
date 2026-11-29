@@ -83,6 +83,7 @@ qsort
 raise
 read
 realloc
+rename
 rmdir
 sched_getaffinity
 setvbuf

@@ -45,6 +45,7 @@ static int g_heap_cap = 0;
 static DmActive g_active[DM_MAX_TRACKS];
 static uint32_t g_missing_glyphs = 0;
 static DmConfig g_dm_cfg = { 85, 0, 100, 0 }; /* max_tracks=0 跟随 lm->trackCount */
+static int g_sub_avoid = 0;
 
 static GlyphSlot g_lru[DM_LRU_SLOTS];
 static int g_lru_bytes = 0;
@@ -363,8 +364,75 @@ int dm_track_count(void)
     int mt = __atomic_load_n(&g_dm_cfg.max_tracks, __ATOMIC_RELAXED);
     if (mt > 0) return mt > DM_MAX_TRACKS ? DM_MAX_TRACKS : mt;
     int tc = lm_get()->trackCount;
-    if (tc <= 0) return 4;
+    if (tc <= 0) tc = 4;
+    if (__atomic_load_n(&g_sub_avoid, __ATOMIC_ACQUIRE) && tc >= 3) {
+        tc -= 1; /* 字幕激活时自动模式预留底部轨道空间 */
+    }
     return tc > DM_MAX_TRACKS ? DM_MAX_TRACKS : tc;
+}
+
+void dm_set_subtitle_active(int on)
+{
+    __atomic_store_n(&g_sub_avoid, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int dm_measure_text_px(const char *s, int px)
+{
+    if (!s || !s[0] || px <= 0) return 0;
+    pthread_mutex_lock(&g_dm_mu);
+    int w = measure_text_px(s, px);
+    pthread_mutex_unlock(&g_dm_mu);
+    return w;
+}
+
+static void draw_text_locked(uint8_t *bgra, int w, int h, int stride,
+                             int x, int y, int px, uint32_t color, int opa_pct, const char *text)
+{
+    uint8_t r = (uint8_t)((color >> 16) & 0xFF);
+    uint8_t g = (uint8_t)((color >> 8) & 0xFF);
+    uint8_t b = (uint8_t)(color & 0xFF);
+    int cx = x;
+    const char *p = text;
+    while (p && *p) {
+        uint32_t cp = utf8_next(&p);
+        if (!cp) break;
+        const GlyphSlot *gl = get_glyph(cp, px);
+        if (gl && gl->alpha) {
+            int gx = cx + gl->left;
+            int gy = y + px - gl->top;
+            for (int row = 0; row < gl->h; row++) {
+                int py = gy + row;
+                if (py < 0 || py >= h) continue;
+                for (int col = 0; col < gl->w; col++) {
+                    int pxx = gx + col;
+                    if (pxx < 0 || pxx >= w) continue;
+                    uint8_t al = gl->alpha[row * gl->w + col];
+                    if (al > 16) {
+                        uint8_t sa = (uint8_t)(((int)al * opa_pct) / 100);
+                        if (sa > 8) {
+                            if (pxx + 1 < w && py + 1 < h) {
+                                blend_px(bgra + (py + 1) * stride + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(sa / 2));
+                            }
+                            blend_px(bgra + py * stride + pxx * 4, b, g, r, sa);
+                        }
+                    }
+                }
+            }
+            cx += gl->advance > 0 ? gl->advance : px / 2;
+        } else {
+            draw_fallback_glyph(bgra, w, h, stride, cx, y + 1, px, color, opa_pct);
+            cx += (cp < 0x80 ? (px * 3) / 5 : px) + 1;
+        }
+    }
+}
+
+void dm_draw_text_bgra(uint8_t *bgra, int w, int h, int stride,
+                       int x, int y, int px, uint32_t color, int opa_pct, const char *text)
+{
+    if (!bgra || w <= 0 || h <= 0 || stride < w * 4 || !text || !text[0] || px <= 0) return;
+    pthread_mutex_lock(&g_dm_mu);
+    draw_text_locked(bgra, w, h, stride, x, y, px, color, opa_pct, text);
+    pthread_mutex_unlock(&g_dm_mu);
 }
 
 void dm_clear(void)
@@ -504,6 +572,8 @@ int dm_render(uint8_t *bgra, int w, int h, int stride)
     int opa = cfg.opacity_pct;
     int row_h = font_px + 4;
 
+    int eff_h = __atomic_load_n(&g_sub_avoid, __ATOMIC_ACQUIRE) ? ((h * 76) / 100) : h;
+
     for (int t = 0; t < max_tracks; t++) {
         if (!g_active[t].active) continue;
         const DmActive *a = &g_active[t];
@@ -514,44 +584,9 @@ int dm_render(uint8_t *bgra, int w, int h, int stride)
         int span = w + a->text_w;
         int x0 = w - (int)((elapsed * (int64_t)span) / dur_ms);
         int y0 = t * row_h + 2;
-        if (y0 + font_px > h) continue;
+        if (y0 + font_px > eff_h) continue;
 
-        uint8_t r = (uint8_t)((a->elem.color >> 16) & 0xFF);
-        uint8_t g = (uint8_t)((a->elem.color >> 8) & 0xFF);
-        uint8_t b = (uint8_t)(a->elem.color & 0xFF);
-        int cx = x0;
-        const char *p = a->elem.content;
-        while (p && *p) {
-            uint32_t cp = utf8_next(&p);
-            if (!cp) break;
-            const GlyphSlot *gl = get_glyph(cp, font_px);
-            if (gl && gl->alpha) {
-                int gx = cx + gl->left;
-                int gy = y0 + font_px - gl->top;
-                for (int row = 0; row < gl->h; row++) {
-                    int py = gy + row;
-                    if (py < 0 || py >= h) continue;
-                    for (int col = 0; col < gl->w; col++) {
-                        int pxx = gx + col;
-                        if (pxx < 0 || pxx >= w) continue;
-                        uint8_t al = gl->alpha[row * gl->w + col];
-                        if (al > 16) {
-                            uint8_t sa = (uint8_t)(((int)al * opa) / 100);
-                            if (sa > 8) {
-                                if (pxx + 1 < w && py + 1 < h) {
-                                    blend_px(bgra + (py + 1) * stride + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(sa / 2));
-                                }
-                                blend_px(bgra + py * stride + pxx * 4, b, g, r, sa);
-                            }
-                        }
-                    }
-                }
-                cx += gl->advance > 0 ? gl->advance : font_px / 2;
-            } else {
-                draw_fallback_glyph(bgra, w, h, stride, cx, y0 + 1, font_px, a->elem.color, opa);
-                cx += (cp < 0x80 ? (font_px * 3) / 5 : font_px) + 1;
-            }
-        }
+        draw_text_locked(bgra, w, h, stride, x0, y0, font_px, a->elem.color, opa, a->elem.content);
         rendered++;
     }
     pthread_mutex_unlock(&g_dm_mu);

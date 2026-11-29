@@ -32,6 +32,7 @@ set(TEST_SRC
     test_sprite_preview.c
     test_podcast_layout.c
     test_cache_store.c
+    test_subtitle.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
@@ -44,6 +45,7 @@ set(TEST_SRC
     ../player/av_sync.c
     ../player/perf_stat.c
     ../player/danmaku.c
+    ../player/subtitle.c
     ../player/dm_seg.pb.c
     ../ui_lvgl/layout_metrics.c
     ../ui_lvgl/theme.c
@@ -53,13 +55,18 @@ set(TEST_SRC
     ../ui_lvgl/page_home.c
     ../ui_lvgl/page_player.c
     ../ui_lvgl/page_search.c
+    ../ui_lvgl/page_space.c
     ../ui_lvgl/sprite_preview.c
     ../ui_lvgl/page_podcast.c
     ../ui_lvgl/app_controller.c
     ../ui_lvgl/gesture.c
     ../bili_sdk/wbi.c
     ../bili_sdk/api_player.c
+    ../bili_sdk/api_feed.c
     ../bili_sdk/api_interact.c
+    ../bili_sdk/api_search.c
+    ../bili_sdk/api_space.c
+    ../bili_sdk/api_pgc.c
     ../bili_sdk/image_url.c
     ../bili_sdk/cache_store.c
     ../third_party/src/nanopb-0.4.9.3/pb_common.c

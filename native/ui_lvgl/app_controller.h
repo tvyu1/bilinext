@@ -7,6 +7,9 @@ typedef struct {
     char    bvid[32];
     int64_t cid;
     int64_t aid;
+    int64_t ep_id;
+    int64_t season_id;
+    int     is_pgc;
     int64_t start_ms;
     int     dur_s;
     int     offline;
@@ -14,17 +17,36 @@ typedef struct {
     char    up[64];
 } AppQueueItem;
 
-/* 正常用户模式业务控制器：驱动真机首页/热门/动态/搜索/播放/扫码全链路 */
+/* 正常用户模式业务控制器 */
 void app_ctrl_start(void);
 void app_ctrl_stop(void);
 void app_ctrl_tick(void);
+
+/* 首页 / 热门榜单 / 动态 UP 筛选 / 无缝翻页 */
 void app_ctrl_load_tab(int tab);
 void app_ctrl_refresh_tab(void);
+void app_ctrl_load_more_home(void);
+void app_ctrl_set_hot_sub(int sub);
+void app_ctrl_set_dyn_up(int64_t mid);
+
+/* 起播与连播队列 */
 void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s);
 void app_ctrl_open_video_at(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s, int64_t start_ms);
+void app_ctrl_open_video_by_aid(int64_t aid);
+void app_ctrl_open_pgc(int64_t season_id, int64_t ep_id, const char *title);
 void app_ctrl_open_offline_video(const char *bvid, int64_t cid, const char *title, const char *up, int64_t dur_ms);
 void app_ctrl_set_play_queue(const AppQueueItem *items, int n, int cur_idx, int kind);
+
+/* 搜索（热搜 / 默认词 / 联想 / 分类排序翻页 / 直达 / 标签跳转） */
 void app_ctrl_search(const char *keyword);
+void app_ctrl_search_init(void);
+void app_ctrl_search_set_kind(int kind);
+void app_ctrl_search_cycle_sort(void);
+void app_ctrl_search_load_more(void);
+void app_ctrl_search_reset_hot(void);
+void app_ctrl_search_tag(const char *tag);
+
+/* 播放器控制与 P1/PGC 辅助 */
 void  app_ctrl_cycle_speed(void);
 void  app_ctrl_set_temp_speed(float sp);
 float app_ctrl_speed(void);
@@ -48,7 +70,24 @@ void  app_ctrl_cycle_dm_tracks(void);
 void  app_ctrl_cycle_dm_speed(void);
 void  app_ctrl_cycle_dm_font(void);
 void  app_ctrl_cycle_loop_mode(void);
+void  app_ctrl_cycle_subtitle(void);
+void  app_ctrl_seek_ms(int64_t pos_ms);
+void  app_ctrl_toggle_follow_up(void);
+void  app_ctrl_toggle_pgc_follow(void);
+void  app_ctrl_open_current_up(void);
+
+/* UP 主空间 */
+void  app_ctrl_open_space(int64_t mid, const char *name);
+void  app_ctrl_space_load_more_arcs(void);
+void  app_ctrl_space_load_seasons(void);
+void  app_ctrl_space_open_season(int64_t id, int is_series, const char *name);
+void  app_ctrl_space_play_season_archive(int idx);
+void  app_ctrl_space_toggle_follow(void);
+
+/* 离线缓存队列与续传 */
 void  app_ctrl_cache_current(void);
+void  app_ctrl_cache_enqueue_all_parts(void);
+void  app_ctrl_cache_resume_item(const char *bvid, int64_t cid, const char *title, const char *up);
 int   app_ctrl_clear_all_cache(void);
 int64_t app_ctrl_cycle_cache_quota(void);
 void  app_ctrl_on_stop_video(void);

@@ -16,17 +16,26 @@ enum {
     PAGE_SEARCH,
     PAGE_PODCAST,
     PAGE_LOGIN,
+    PAGE_SPACE,
     PAGE_COUNT
 };
 
+enum {
+    HOT_SUB_POPULAR = 0,
+    HOT_SUB_RANK    = 1,
+    HOT_SUB_WEEKLY  = 2,
+    HOT_SUB_PRECIOUS = 3
+};
+
 typedef struct {
-    long long id;
+    long long   id;
     const char *bvid;
     const char *title;
     const char *cover;
     const char *up;
-    int dur_s;
-    int tab;
+    int         dur_s;
+    int         tab;
+    int64_t     up_mid;
 } HomeItem;
 
 typedef struct {
@@ -59,6 +68,10 @@ void      page_home_destroy(void);
 void      page_home_set_tab(int tab);
 void      page_home_show_loading(int tab);
 void      page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent);
+void      page_home_append_items(const HomeItem *items, int n, int has_more);
+void      page_home_set_hot_sub(int sub);
+void      page_home_set_dyn_ups(const char * const *names, const int64_t *mids, int n, int64_t active_mid);
+void      page_home_set_load_more_state(int loading, int has_more);
 
 lv_obj_t *page_cinema_create(lv_obj_t *parent);
 void      page_cinema_destroy(void);

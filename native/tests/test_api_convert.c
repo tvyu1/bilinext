@@ -1,6 +1,10 @@
 #include "test_main.h"
 #include "bili_sdk/api_player.h"
 #include "bili_sdk/api_interact.h"
+#include "bili_sdk/api_feed.h"
+#include "bili_sdk/api_search.h"
+#include "bili_sdk/api_space.h"
+#include "bili_sdk/api_pgc.h"
 
 #include <string.h>
 
@@ -118,4 +122,133 @@ void test_api_convert(void)
     CHECK_EQ_INT(more, 1);
     CHECK(items[0].aid == 701);
     CHECK_EQ_INT(strcmp(items[0].up, "UF1"), 0);
+
+    /* 9. ID 直达识别 (BV / av / ss / ep) 与搜索联想词（data.result.tag 与 根 result.tag） */
+    BsDirectTarget dt;
+    CHECK_EQ_INT(bs_parse_direct_id("BV1xx411c7mD", &dt), 1);
+    CHECK_EQ_INT(dt.kind, BS_DIRECT_BVID);
+    CHECK_EQ_INT(strcmp(dt.bvid, "BV1xx411c7mD"), 0);
+    CHECK_EQ_INT(bs_parse_direct_id("av170001", &dt), 1);
+    CHECK(dt.kind == BS_DIRECT_AID && dt.id == 170001);
+    CHECK_EQ_INT(bs_parse_direct_id("ss28281", &dt), 1);
+    CHECK(dt.kind == BS_DIRECT_SS && dt.id == 28281);
+    CHECK_EQ_INT(bs_parse_direct_id("ep45678", &dt), 1);
+    CHECK(dt.kind == BS_DIRECT_EP && dt.id == 45678);
+    CHECK_EQ_INT(bs_parse_direct_id("普通关键字", &dt), 0);
+
+    BsSearchTerm sterms[4];
+    const char *sug_wbi = "{\"code\":0,\"data\":{\"result\":{\"tag\":[{\"value\":\"<em class=\\\"suggest_high_light\\\">原神</em>\",\"name\":\"原神攻略\"}]}}}";
+    CHECK_EQ_INT(bs_parse_suggest_json(sug_wbi, sterms, 4), 1);
+    CHECK_EQ_INT(strcmp(sterms[0].keyword, "原神"), 0);
+    CHECK_EQ_INT(strcmp(sterms[0].show_name, "原神攻略"), 0);
+
+    const char *sug_legacy = "{\"code\":0,\"result\":{\"tag\":[{\"value\":\"嵌入式\",\"name\":\"嵌入式开发\"}]}}";
+    CHECK_EQ_INT(bs_parse_suggest_json(sug_legacy, sterms, 4), 1);
+    CHECK_EQ_INT(strcmp(sterms[0].keyword, "嵌入式"), 0);
+
+    /* 10. 分类搜索（video / up / bangumi）与 v_voucher 风控拦截 */
+    BsSearchResultItem sres[4];
+    int smore = 0;
+    char serr[64] = { 0 };
+    const char *svid_js =
+        "{\"code\":0,\"data\":{\"page\":1,\"numPages\":3,\"result\":["
+        "{\"bvid\":\"BV1SR1\",\"aid\":91,\"mid\":1001,\"title\":\"<em class=\\\"keyword\\\">LVGL</em>教程\","
+        "\"author\":\"作者A\",\"duration\":\"12:34\",\"play\":5200,\"pic\":\"//i0.hdslb.com/a.jpg\"}]}}";
+    CHECK_EQ_INT(bs_parse_search_type_json(svid_js, BS_SEARCH_TYPE_VIDEO, sres, 4, &smore, serr, sizeof serr), 1);
+    CHECK_EQ_INT(smore, 1);
+    CHECK_EQ_INT(sres[0].dur_s, 754);
+    CHECK_EQ_INT(strcmp(sres[0].title, "LVGL教程"), 0);
+    CHECK(sres[0].mid == 1001);
+
+    const char *sup_js = "{\"code\":0,\"data\":{\"page\":1,\"numPages\":1,\"result\":[{\"mid\":2002,\"uname\":\"UP主甲\",\"usign\":\"简介\",\"fans\":33000,\"videos\":18}]}}";
+    CHECK_EQ_INT(bs_parse_search_type_json(sup_js, BS_SEARCH_TYPE_UP, sres, 4, &smore, serr, sizeof serr), 1);
+    CHECK(sres[0].mid == 2002 && sres[0].stat_num == 33000 && sres[0].sub_num == 18);
+
+    const char *sbgm_js = "{\"code\":0,\"data\":{\"page\":1,\"numPages\":2,\"result\":[{\"season_id\":3344,\"media_type\":1,\"title\":\"<em>凡人</em>\",\"areas\":\"中国大陆\",\"media_score\":{\"score\":9.6},\"index_show\":\"全100话\"}]}}";
+    CHECK_EQ_INT(bs_parse_search_type_json(sbgm_js, BS_SEARCH_TYPE_BANGUMI, sres, 4, &smore, serr, sizeof serr), 1);
+    CHECK(sres[0].season_id == 3344 && strcmp(sres[0].badge, "全100话") == 0);
+
+    const char *vouch_js = "{\"code\":0,\"data\":{\"v_voucher\":\"voucher_123\"}}";
+    CHECK_EQ_INT(bs_parse_search_type_json(vouch_js, BS_SEARCH_TYPE_VIDEO, sres, 4, &smore, serr, sizeof serr), -2);
+    CHECK(strlen(serr) > 0);
+
+    /* 11. AI 总结（data.code==0 与 data.code==-1）、在看人数、标签、动态 UP 列表 */
+    BsAiSummary ai;
+    const char *ai_ok = "{\"code\":0,\"data\":{\"code\":0,\"model_result\":{\"summary\":\"核心总结\",\"outline\":[{\"timestamp\":65,\"title\":\"第一章\"}]}}}";
+    CHECK_EQ_INT(bs_parse_ai_conclusion_json(ai_ok, &ai), 0);
+    CHECK_EQ_INT(ai.available, 1);
+    CHECK_EQ_INT(strcmp(ai.summary, "核心总结"), 0);
+    CHECK_EQ_INT(ai.outline_cnt, 1);
+    CHECK_EQ_INT(ai.outlines[0].timestamp_s, 65);
+
+    const char *ai_none = "{\"code\":0,\"data\":{\"code\":-1}}";
+    CHECK_EQ_INT(bs_parse_ai_conclusion_json(ai_none, &ai), 0);
+    CHECK_EQ_INT(ai.available, 0);
+
+    char onl[32];
+    CHECK_EQ_INT(bs_parse_online_total_json("{\"code\":0,\"data\":{\"total\":\"1.2万\"}}", onl, sizeof onl), 0);
+    CHECK_EQ_INT(strcmp(onl, "1.2万"), 0);
+
+    char tags[6][48];
+    CHECK_EQ_INT(bs_parse_video_tags_json("{\"code\":0,\"data\":[{\"tag_name\":\"嵌入式\"},{\"tag_name\":\"C11\"}]}", tags, 6), 2);
+    CHECK_EQ_INT(strcmp(tags[0], "嵌入式"), 0);
+
+    BsDynUpItem dups[4];
+    const char *du_js = "{\"code\":0,\"data\":{\"up_list\":{\"items\":[{\"mid\":5566,\"uname\":\"动态UP\",\"has_update\":true}]}}}";
+    CHECK_EQ_INT(bs_parse_dyn_uplist_json(du_js, dups, 4), 1);
+    CHECK(dups[0].mid == 5566 && dups[0].has_update == 1);
+
+    const char *du_arr = "{\"code\":0,\"data\":{\"up_list\":[{\"mid\":7788,\"name\":\"数组UP\",\"has_update\":false}]}}";
+    CHECK_EQ_INT(bs_parse_dyn_uplist_json(du_arr, dups, 4), 1);
+    CHECK(dups[0].mid == 7788 && strcmp(dups[0].uname, "数组UP") == 0);
+
+    /* 12. UP 主空间与关注列表 */
+    BsSpaceInfo sp;
+    memset(&sp, 0, sizeof sp);
+    CHECK_EQ_INT(bs_parse_space_info_json("{\"code\":0,\"data\":{\"mid\":888,\"name\":\"测主\",\"sign\":\"签名\",\"level\":6,\"is_followed\":true}}", &sp), 0);
+    CHECK_EQ_INT(bs_parse_space_stat_json("{\"code\":0,\"data\":{\"follower\":12345,\"following\":20}}", &sp), 0);
+    CHECK(sp.mid == 888 && sp.fans == 12345 && sp.is_followed == 1);
+
+    int fol = 0;
+    CHECK_EQ_INT(bs_parse_up_relation_json("{\"code\":0,\"data\":{\"attribute\":2}}", &fol), 0);
+    CHECK_EQ_INT(fol, 1);
+
+    BsSpaceSeason seas[4];
+    const char *sea_js = "{\"code\":0,\"data\":{\"items_lists\":{\"seasons_list\":[{\"meta\":{\"season_id\":77,\"name\":\"合集A\",\"total\":5}}],\"series_list\":[{\"meta\":{\"series_id\":88,\"name\":\"系列B\",\"total\":3}}]}}}";
+    CHECK_EQ_INT(bs_parse_space_seasons_json(sea_js, seas, 4), 2);
+    CHECK(seas[0].id == 77 && seas[0].is_series == 0);
+    CHECK(seas[1].id == 88 && seas[1].is_series == 1);
+
+    BsFollowingItem fws[4];
+    int fmore = 0;
+    CHECK_EQ_INT(bs_parse_followings_json("{\"code\":0,\"data\":{\"total\":25,\"list\":[{\"mid\":99,\"uname\":\"关注UP\",\"attribute\":2}]}}", 1, 20, fws, 4, &fmore), 1);
+    CHECK(fmore == 1 && fws[0].mid == 99);
+
+    /* 13. PGC 剧集、360P 播放地址、大会员受限文案与追番列表 */
+    BsPgcSeason pgc;
+    const char *pgc_js =
+        "{\"code\":0,\"result\":{\"season_id\":28281,\"title\":\"测试番剧\",\"evaluate\":\"剧情简介\","
+        "\"rating\":{\"score\":9.5},\"new_ep\":{\"index_show\":\"全12话\"},\"user_status\":{\"follow\":1},"
+        "\"episodes\":[{\"id\":45678,\"aid\":111,\"cid\":222,\"bvid\":\"BV1PGC1\",\"title\":\"1\",\"long_title\":\"第一话\",\"duration\":1440000,\"status\":2}]}}";
+    CHECK_EQ_INT(bs_parse_pgc_season_json(pgc_js, &pgc), 0);
+    CHECK(pgc.season_id == 28281 && pgc.is_followed == 1 && pgc.ep_cnt == 1);
+    CHECK(pgc.eps[0].ep_id == 45678 && pgc.eps[0].dur_s == 1440);
+
+    int64_t pgc_last_ms = 0;
+    char pgc_err[128] = { 0 };
+    const char *pgc_play_ok =
+        "{\"code\":0,\"result\":{\"watch_progress\":{\"current_watch_progress\":42},"
+        "\"video_info\":{\"timelength\":120000,\"dash\":{\"video\":[{\"id\":16,\"baseUrl\":\"https://pv.m4s\"}],\"audio\":[{\"id\":30216,\"baseUrl\":\"https://pa.m4s\"}]}}}}";
+    CHECK_EQ_INT(bs_pgc_playurl_to_config(pgc_play_ok, 16, &cfg, &pgc_last_ms, pgc_err, sizeof pgc_err), 0);
+    CHECK(pgc_last_ms == 42000 && strcmp(cfg.video_url, "https://pv.m4s") == 0);
+
+    const char *pgc_vip = "{\"code\":0,\"result\":{\"not_playable_reason\":{\"message\":\"本集需大会员专享\"}}}";
+    CHECK_EQ_INT(bs_pgc_playurl_to_config(pgc_vip, 16, &cfg, &pgc_last_ms, pgc_err, sizeof pgc_err), -2);
+    CHECK_EQ_INT(strcmp(pgc_err, "本集需大会员专享"), 0);
+
+    BsPgcFollowItem pfol[4];
+    int pfmore = 0;
+    const char *pfol_js = "{\"code\":0,\"data\":{\"total\":1,\"list\":[{\"season_id\":28281,\"title\":\"测试番剧\",\"season_type\":1,\"progress\":\"看到第2话\",\"new_ep\":{\"index_show\":\"更新至12话\"}}]}}";
+    CHECK_EQ_INT(bs_parse_pgc_follow_list_json(pfol_js, 1, 20, pfol, 4, &pfmore), 1);
+    CHECK(pfol[0].season_id == 28281 && strcmp(pfol[0].index_show, "更新至12话") == 0);
 }

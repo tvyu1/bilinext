@@ -136,6 +136,7 @@ add_library(jsapi_bili SHARED
     player/video_decode.c
     player/viewport.c
     player/danmaku.c
+    player/subtitle.c
     player/dm_seg.pb.c
     player/play_config.c
     player/avio_http.c
@@ -153,6 +154,7 @@ add_library(jsapi_bili SHARED
     ui_lvgl/sprite_preview.c
     ui_lvgl/page_podcast.c
     ui_lvgl/page_login.c
+    ui_lvgl/page_space.c
     ui_lvgl/app_controller.c
     ui_lvgl/gesture.c
     bili_sdk/http.c
@@ -162,6 +164,8 @@ add_library(jsapi_bili SHARED
     bili_sdk/api_feed.c
     bili_sdk/api_interact.c
     bili_sdk/api_search.c
+    bili_sdk/api_space.c
+    bili_sdk/api_pgc.c
     bili_sdk/image_url.c
     bili_sdk/cache_store.c
     bili_sdk/cache_play.c

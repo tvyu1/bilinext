@@ -223,18 +223,69 @@ int cs_write_segment(const char *bvid, int64_t cid, int kind, int64_t off, const
 
 int cs_manifest_write(const char *bvid, int64_t cid, const char *json)
 {
-    char dir[576], path[640];
+    char dir[576], path[640], tmp[656];
     if (!json || !json[0]) return -1;
     if (task_dir(bvid, cid, dir, sizeof dir) != 0) return -1;
     if (ensure_dir(dir) != 0) return -1;
     if (manifest_path(bvid, cid, path, sizeof path) != 0) return -1;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
 
-    FILE *f = fopen(path, "wb");
+    FILE *f = fopen(tmp, "wb");
     if (!f) return -1;
     size_t n = strlen(json);
     size_t w = fwrite(json, 1, n, f);
-    fclose(f);
-    return (w == n) ? 0 : -1;
+    int crc = fclose(f);
+    if (w != n || crc != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+int64_t cs_partial_file_size(const char *bvid, int64_t cid, int kind)
+{
+    char path[640];
+    if (cs_segment_path(bvid, cid, kind, path, sizeof path) != 0) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 0) return 0;
+    return (int64_t)st.st_size;
+}
+
+int cs_save_task_meta(const char *bvid, int64_t cid, const char *title, const char *up,
+                      int status, int64_t bytes, int64_t total_bytes, int64_t dur_ms)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return -1;
+    char stitle[192], sup[64];
+    const char *ts = (title && title[0]) ? title : bvid;
+    const char *us = (up && up[0]) ? up : "UP主";
+    size_t j = 0;
+    for (size_t i = 0; ts[i] && j + 1 < sizeof stitle; ++i) {
+        unsigned char c = (unsigned char)ts[i];
+        stitle[j++] = (c == '"' || c == '\\' || c < 0x20u) ? ' ' : (char)c;
+    }
+    stitle[j] = '\0';
+    j = 0;
+    for (size_t i = 0; us[i] && j + 1 < sizeof sup; ++i) {
+        unsigned char c = (unsigned char)us[i];
+        sup[j++] = (c == '"' || c == '\\' || c < 0x20u) ? ' ' : (char)c;
+    }
+    sup[j] = '\0';
+
+    /* 仅当不存在完整清单或处于非 DONE 状态时写入元数据清单 */
+    if (status != CS_ST_DONE) {
+        char buf[512];
+        snprintf(buf, sizeof buf,
+                 "{\"bvid\":\"%s\",\"cid\":%" PRId64 ",\"dur_ms\":%" PRId64 ","
+                 "\"total_bytes\":%" PRId64 ",\"title\":\"%s\",\"up\":\"%s\"}",
+                 bvid, cid, dur_ms > 0 ? dur_ms : 0,
+                 total_bytes > 0 ? total_bytes : 0, stitle, sup);
+        cs_manifest_write(bvid, cid, buf);
+    }
+    return cs_task_upsert(bvid, cid, status, bytes);
 }
 
 int cs_manifest_read(const char *bvid, int64_t cid, char **out_json)
@@ -375,11 +426,15 @@ int cs_verify(const char *bvid, int64_t cid)
 
 static void delete_task_files(const char *bvid, int64_t cid)
 {
-    char path[640], dir[576];
+    char path[640], tmp[656], dir[576];
     for (int k = 0; k <= 2; ++k) {
         if (cs_segment_path(bvid, cid, k, path, sizeof path) == 0) unlink(path);
     }
-    if (manifest_path(bvid, cid, path, sizeof path) == 0) unlink(path);
+    if (manifest_path(bvid, cid, path, sizeof path) == 0) {
+        unlink(path);
+        snprintf(tmp, sizeof tmp, "%s.tmp", path);
+        unlink(tmp);
+    }
     if (task_dir(bvid, cid, dir, sizeof dir) == 0) rmdir(dir);
 }
 
@@ -460,7 +515,10 @@ int cs_list_tasks(CacheTaskInfo *out, int max_n)
         return 0;
     }
     sqlite3_stmt *st = NULL;
-    const char *sql = "SELECT bvid, cid, status, bytes FROM cache_tasks WHERE status=1 ORDER BY last_access DESC LIMIT ?;";
+    const char *sql =
+        "SELECT bvid, cid, status, bytes FROM cache_tasks "
+        "ORDER BY CASE status WHEN 2 THEN 0 WHEN 0 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END, "
+        "last_access DESC LIMIT ?;";
     if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_cs_mu);
         return -1;
@@ -492,11 +550,19 @@ int cs_list_tasks(CacheTaskInfo *out, int max_n)
             if (json_lite_get_str(js, "up", ubuf, sizeof ubuf) == 0 && ubuf[0]) {
                 snprintf(out[i].up, sizeof out[i].up, "%s", ubuf);
             }
-            int64_t dur = 0;
+            int64_t dur = 0, tb = 0;
             if (json_lite_get_i64(js, "dur_ms", &dur) == 0 && dur > 0) {
                 out[i].dur_ms = dur;
             }
+            if (json_lite_get_i64(js, "total_bytes", &tb) == 0 && tb > 0) {
+                out[i].total_bytes = tb;
+            }
             free(js);
+        }
+        if (out[i].status != CS_ST_DONE && out[i].bytes == 0) {
+            int64_t psz = cs_partial_file_size(out[i].bvid, out[i].cid, 0) +
+                          cs_partial_file_size(out[i].bvid, out[i].cid, 1);
+            if (psz > 0) out[i].bytes = psz;
         }
     }
     return cnt;

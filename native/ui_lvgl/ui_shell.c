@@ -3,6 +3,7 @@
 #include "ui_lvgl/page_search.h"
 #include "ui_lvgl/page_podcast.h"
 #include "ui_lvgl/page_login.h"
+#include "ui_lvgl/page_space.h"
 #include "ui_lvgl/app_controller.h"
 #include "ui_lvgl/gesture.h"
 #include "ui_lvgl/layout_metrics.h"
@@ -21,6 +22,7 @@
 #endif
 
 static int g_cur = -1;
+static int g_prev_page = PAGE_HOME;
 static pthread_mutex_t g_comp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_touch_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -239,6 +241,7 @@ void ui_deinit(void)
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
     else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
     else if (g_cur == PAGE_LOGIN) page_login_destroy();
+    else if (g_cur == PAGE_SPACE) pg_space_destroy();
 
     memset(g_page, 0, sizeof g_page);
     g_cur = -1;
@@ -316,6 +319,15 @@ void ui_show(int id)
     else if (g_cur == PAGE_SEARCH) pg_search_destroy();
     else if (g_cur == PAGE_PODCAST) page_podcast_destroy();
     else if (g_cur == PAGE_LOGIN) page_login_destroy();
+    else if (g_cur == PAGE_SPACE) pg_space_destroy();
+
+    if (id == PAGE_SPACE) {
+        if (g_cur == PAGE_SEARCH || g_cur == PAGE_LOGIN || g_cur == PAGE_HOME) {
+            g_prev_page = g_cur;
+        } else {
+            g_prev_page = PAGE_HOME;
+        }
+    }
 
     lv_obj_t *scr = lv_obj_create(NULL);
     switch (id) {
@@ -325,6 +337,7 @@ void ui_show(int id)
     case PAGE_SEARCH:  g_page[id] = page_search_create(scr); break;
     case PAGE_PODCAST: g_page[id] = page_podcast_create(scr); break;
     case PAGE_LOGIN:   g_page[id] = page_login_create(scr); break;
+    case PAGE_SPACE:   g_page[id] = page_space_create(scr); break;
     default:           lv_obj_delete(scr); return;
     }
 
@@ -374,6 +387,11 @@ int ui_handle_back(void)
         pl_stop();
 #endif
         ui_show(PAGE_HOME);
+        return 1;
+    }
+    if (g_cur == PAGE_SPACE) {
+        int dst = (g_prev_page >= 0 && g_prev_page < PAGE_COUNT && g_prev_page != PAGE_SPACE) ? g_prev_page : PAGE_HOME;
+        ui_show(dst);
         return 1;
     }
     if (g_cur == PAGE_SEARCH || g_cur == PAGE_LOGIN) {

@@ -4,7 +4,9 @@
 #include "player/play_config.h"
 #include <stdint.h>
 
-#define BS_MAX_PARTS 32
+#define BS_MAX_PARTS      32
+#define BS_MAX_SUBTITLES  4
+#define BS_MAX_AI_OUTLINE 16
 
 typedef struct {
     int64_t cid;
@@ -16,30 +18,65 @@ typedef struct {
 typedef struct {
     int64_t aid;
     int64_t cid;
+    int64_t up_mid;
     int     duration_s;
+    int64_t pubdate;
     char    bvid[32];
     char    title[192];
     char    up[64];
+    char    desc[512];
     int     page_cnt;
     BsVideoPage pages[BS_MAX_PARTS];
 } BsVideoDetail;
 
 typedef struct {
+    char lan[24];
+    char lan_doc[48];
+    char subtitle_url[320];
+} BsSubtitleTrack;
+
+typedef struct {
     int64_t last_play_time_ms; /* 毫秒；<=0 或距结尾<=5s 归一化为 0 */
     int64_t last_play_cid;
-    int     has_subtitle;      /* P1 预留 */
-    char    subtitle_url[256]; /* P1 预留 */
+    int     has_subtitle;      /* >=1 表示存在字幕轨 */
+    char    subtitle_url[256]; /* 首轨原串（兼容既有契约） */
+    int     subtitle_cnt;
+    BsSubtitleTrack subtitles[BS_MAX_SUBTITLES];
 } BsPlayInfo;
 
-/* T3.8 播放接口与唯一 PlayConfig 转换点（C-44 / C-42） */
+typedef struct {
+    int64_t timestamp_s;
+    char    title[128];
+} BsAiOutline;
+
+typedef struct {
+    int         available;
+    char        summary[512];
+    int         outline_cnt;
+    BsAiOutline outlines[BS_MAX_AI_OUTLINE];
+} BsAiSummary;
+
+/* T3.8 / P1 播放接口与唯一 PlayConfig 转换点（C-44 / C-42） */
 int bs_playurl_to_config(const char *playurl_json, int prefer_qn, PlayConfig *out, char *err, int cap);
 int bs_parse_video_detail_json(const char *json, BsVideoDetail *out);
 int bs_parse_playinfo_json(const char *json, int64_t dur_ms, BsPlayInfo *out);
+int bs_parse_ai_conclusion_json(const char *json, BsAiSummary *out);
+int bs_parse_online_total_json(const char *json, char *out_total, int cap);
+int bs_parse_video_tags_json(const char *json, char tags[][48], int max_n);
+
 int bs_video_detail(const char *bvid, BsVideoDetail *out);
+int bs_video_detail_by_aid(int64_t aid, BsVideoDetail *out);
 int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out);
 int bs_related_videos(const char *bvid, char **out_json);
+int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out);
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms);
 int bs_play_last_config(PlayConfig *out);
 int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms);
+
+/* P1 播放辅助接口 */
+int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out);
+int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap);
+int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n);
+int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json);
 
 #endif /* BILI_SDK_API_PLAYER_H */

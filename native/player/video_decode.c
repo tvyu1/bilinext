@@ -2,6 +2,7 @@
 #include "player/audio_clock.h"
 #include "player/av_sync.h"
 #include "player/danmaku.h"
+#include "player/subtitle.h"
 #include "player/perf_stat.h"
 #include "player/viewport.h"
 #include "ui_lvgl/layout_metrics.h"
@@ -227,7 +228,7 @@ int vdec_open(const AVCodecParameters *par, AVRational tb)
 
 static void render_frame(AVFrame *fr, int64_t pts_ms)
 {
-    if (!ls_render_allowed()) return;
+    if (!ls_render_allowed() || !ui_is_video_page()) return;
 
     VpRect vp = vp_current();
     int tw = vp.w > 0 ? vp.w : g_target_w;
@@ -330,6 +331,9 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
         if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE) && y_max > y_min) {
             dm_tick(pts_ms);
             dm_render(back + y_min * fp_stride + vx * 4, tw, y_max - y_min, fp_stride);
+        }
+        if (y_max > y_min) {
+            sub_render(back + y_min * fp_stride + vx * 4, fp_stride, tw, y_max - y_min, pts_ms);
         }
         fp_commit(fp);
         perf_mark(PERF_COMMIT);
@@ -545,6 +549,13 @@ int vdec_blit_last_frame(uint8_t *dst_bgra, int fp_w, int fp_h)
         if (__atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE) && y_max > y_min) {
             dm_render(dst_bgra + (size_t)y_min * (size_t)dst_stride + (size_t)vx * 4u,
                       tw, y_max - y_min, dst_stride);
+        }
+        if (y_max > y_min) {
+            int64_t m_pts = ac_master_ms();
+            if (m_pts >= 0) {
+                sub_render(dst_bgra + (size_t)y_min * (size_t)dst_stride + (size_t)vx * 4u,
+                           dst_stride, tw, y_max - y_min, m_pts);
+            }
         }
     }
     pthread_mutex_unlock(&g_last_mu);

@@ -86,9 +86,28 @@ void test_cache_store(void)
     CHECK(cs_get_quota_bytes() == q50);
 
     CacheTaskInfo list[4];
-    int listed = cs_list_tasks(list, 4);
-    CHECK_EQ_INT(listed, 1);
+    CHECK_EQ_INT(cs_list_tasks(list, 4), 1);
     CHECK_EQ_INT(strcmp(list[0].bvid, "BV1TEST00004"), 0);
+
+    /* 6. P1 断点续传元数据、状态枚举、部分文件长度与原子 manifest (.tmp 不残留) */
+    CHECK_EQ_INT(cs_save_task_meta("BV1RESUME01", 201, "续传标题", "测试UP",
+                                   CS_ST_PARTIAL, 1024, 4096, 125000), 0);
+    uint8_t pchunk[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    CHECK_EQ_INT(cs_write_segment("BV1RESUME01", 201, 0, 0, pchunk, 8), 0);
+    CHECK_EQ_INT(cs_partial_file_size("BV1RESUME01", 201, 0), 8);
+    CHECK_EQ_INT(cs_task_get("BV1RESUME01", 201, &st, &b), 0);
+    CHECK_EQ_INT(st, CS_ST_PARTIAL);
+
+    CHECK_EQ_INT(cs_manifest_write("BV1RESUME01", 201, "{\"bvid\":\"BV1RESUME01\",\"cid\":201}"), 0);
+    char tmp_path[256];
+    snprintf(tmp_path, sizeof tmp_path, "%s/BV1RESUME01_201/manifest.json.tmp", dir);
+    FILE *ftmp = fopen(tmp_path, "rb");
+    CHECK(ftmp == NULL);
+    if (ftmp) fclose(ftmp);
+
+    CHECK_EQ_INT(cs_task_upsert("BV1QUEUE002", 202, CS_ST_QUEUED, 0), 0);
+    CHECK_EQ_INT(cs_list_tasks(list, 4), 3); /* QUEUED + PARTIAL + DONE 均应列出 */
+
     CHECK_EQ_INT(cs_clear_all(), 0);
     CHECK_EQ_INT(cs_task_count(), 0);
     CHECK_EQ_INT(cs_total_bytes(), 0);
