@@ -107,6 +107,8 @@ typedef struct {
     void *audio_op;
     void *video_op;
     int is_file_src;
+    int net_eof;
+    int reached_eof;
     uint32_t a_pkts;
     uint32_t v_pkts;
     PacketQueue audio_q;
@@ -438,6 +440,8 @@ static void *net_thread_fn(void *arg)
 
         if (do_seek) {
             pl_log("[T2.1] DEMUX_SEEK target_ms=%" PRId64, seek_ms);
+            __atomic_store_n(&g_pl.net_eof, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_pl.reached_eof, 0, __ATOMIC_RELEASE);
             vdec_abort_wait(1);
             pq_flush(&g_pl.audio_q);
             seek_format_ms(a_fmt, a_idx, seek_ms, AVSEEK_FLAG_BACKWARD);
@@ -457,6 +461,7 @@ static void *net_thread_fn(void *arg)
         }
 
         if (a_eof && v_eof) {
+            __atomic_store_n(&g_pl.net_eof, 1, __ATOMIC_RELEASE);
             pthread_mutex_lock(&g_pl.mu);
             while (!g_pl.quit && !g_pl.seek_req && !g_pl.video_reseek_req) {
                 pthread_cond_wait(&g_pl.net_cv, &g_pl.mu);
@@ -641,6 +646,9 @@ static void *audio_thread_fn(void *arg)
         int prc = pq_pop(&g_pl.audio_q, &pkt, &ser);
         if (prc < 0) break;
         if (prc == 1) {
+            if (__atomic_load_n(&g_pl.net_eof, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_pl.reached_eof, 1, __ATOMIC_RELEASE);
+            }
             if (pq_wait_resume(&g_pl.audio_q) != 0) break;
             continue;
         }
@@ -795,6 +803,8 @@ int pl_start(const PlayConfig *cfg)
     g_pl.audio_op = NULL;
     g_pl.video_op = NULL;
     g_pl.is_file_src = (cfg->src_kind == 1) ? 1 : 0;
+    __atomic_store_n(&g_pl.net_eof, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pl.reached_eof, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_pl.a_pkts, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pl.v_pkts, 0, __ATOMIC_RELAXED);
     g_pl.net_started = 0;
@@ -916,6 +926,8 @@ int pl_seek(int64_t ms)
     if (ms < 0) ms = 0;
     g_pl.seek_target_ms = ms;
     g_pl.seek_req = 1;
+    __atomic_store_n(&g_pl.net_eof, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pl.reached_eof, 0, __ATOMIC_RELEASE);
     vdec_abort_wait(1);
     pthread_cond_broadcast(&g_pl.net_cv);
     pthread_mutex_unlock(&g_pl.mu);
@@ -945,6 +957,11 @@ int pl_is_running(void)
     int r = g_pl.running;
     pthread_mutex_unlock(&g_pl.mu);
     return r;
+}
+
+int pl_is_eof(void)
+{
+    return __atomic_load_n(&g_pl.reached_eof, __ATOMIC_ACQUIRE);
 }
 
 int pl_has_error(void)

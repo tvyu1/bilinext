@@ -3,6 +3,17 @@
 
 #include <stdint.h>
 
+typedef struct {
+    char    bvid[32];
+    int64_t cid;
+    int64_t aid;
+    int64_t start_ms;
+    int     dur_s;
+    int     offline;
+    char    title[192];
+    char    up[64];
+} AppQueueItem;
+
 /* 正常用户模式业务控制器：驱动真机首页/热门/动态/搜索/播放/扫码全链路 */
 void app_ctrl_start(void);
 void app_ctrl_stop(void);
@@ -10,7 +21,9 @@ void app_ctrl_tick(void);
 void app_ctrl_load_tab(int tab);
 void app_ctrl_refresh_tab(void);
 void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s);
+void app_ctrl_open_video_at(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s, int64_t start_ms);
 void app_ctrl_open_offline_video(const char *bvid, int64_t cid, const char *title, const char *up, int64_t dur_ms);
+void app_ctrl_set_play_queue(const AppQueueItem *items, int n, int cur_idx, int kind);
 void app_ctrl_search(const char *keyword);
 void  app_ctrl_cycle_speed(void);
 void  app_ctrl_set_temp_speed(float sp);
@@ -19,7 +32,25 @@ void  app_ctrl_toggle_danmaku(void);
 int   app_ctrl_danmaku_on(void);
 void  app_ctrl_enter_podcast(void);
 void  app_ctrl_triple(void);
+void  app_ctrl_toggle_like(void);
+void  app_ctrl_coin(void);
+void  app_ctrl_toview_add(void);
+void  app_ctrl_load_fav_folders(void);
+void  app_ctrl_fav_toggle(int64_t media_id, int add);
+void  app_ctrl_select_part(int idx);
+void  app_ctrl_open_related(int idx);
+void  app_ctrl_comments_set_sort(int sort_hot);
+void  app_ctrl_comments_load_more(void);
+void  app_ctrl_comments_open_sub(int64_t rpid);
+void  app_ctrl_comments_back_root(void);
+void  app_ctrl_cycle_dm_opacity(void);
+void  app_ctrl_cycle_dm_tracks(void);
+void  app_ctrl_cycle_dm_speed(void);
+void  app_ctrl_cycle_dm_font(void);
+void  app_ctrl_cycle_loop_mode(void);
 void  app_ctrl_cache_current(void);
+int   app_ctrl_clear_all_cache(void);
+int64_t app_ctrl_cycle_cache_quota(void);
 void  app_ctrl_on_stop_video(void);
 int   app_ctrl_is_cached(void);
 int   app_ctrl_is_tripled(void);

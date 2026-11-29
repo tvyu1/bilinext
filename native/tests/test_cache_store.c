@@ -64,15 +64,34 @@ void test_cache_store(void)
     CHECK_EQ_INT(cs_task_get("BV1TEST00002", 102, &st, &b), 0);
     CHECK_EQ_INT(b, 300);
 
-    /* 5. 任务列表、计数与删除 */
+    /* 5. 任务列表、总字节与配额 LRU（最小配额 50MB）与一键清空 */
     CHECK_EQ_INT(cs_task_count(), 1);
+    CHECK_EQ_INT(cs_total_bytes(), 300);
+    CHECK(cs_get_quota_bytes() == 500LL * 1024LL * 1024LL);
+
+    const int64_t q50 = 50LL * 1024LL * 1024LL;
+    const int64_t sz35 = 35LL * 1024LL * 1024LL;
+    CHECK_EQ_INT(cs_task_upsert("BV1TEST00003", 103, 1, sz35), 0);
+    CHECK_EQ_INT(cs_task_upsert("BV1TEST00004", 104, 1, sz35), 0);
+    CHECK(cs_total_bytes() == 300 + 2 * sz35);
+    CHECK_EQ_INT(cs_set_quota_bytes(q50), 0); /* > 50MB -> LRU 淘汰最旧 102 与 103，保留 104 (35MB) */
+    CHECK(cs_get_quota_bytes() == q50);
+    CHECK_EQ_INT(cs_task_count(), 1);
+    CHECK_EQ_INT(cs_task_get("BV1TEST00002", 102, &st, &b), -1);
+    CHECK_EQ_INT(cs_task_get("BV1TEST00004", 104, &st, &b), 0);
+
+    /* 确认重开目录后配额配置持久化 */
+    CHECK_EQ_INT(cs_close(), 0);
+    CHECK_EQ_INT(cs_open(dir), 0);
+    CHECK(cs_get_quota_bytes() == q50);
+
     CacheTaskInfo list[4];
     int listed = cs_list_tasks(list, 4);
     CHECK_EQ_INT(listed, 1);
-    CHECK_EQ_INT(strcmp(list[0].bvid, "BV1TEST00002"), 0);
-    CHECK_EQ_INT(list[0].cid, 102);
-    CHECK_EQ_INT(cs_delete_task("BV1TEST00002", 102), 0);
+    CHECK_EQ_INT(strcmp(list[0].bvid, "BV1TEST00004"), 0);
+    CHECK_EQ_INT(cs_clear_all(), 0);
     CHECK_EQ_INT(cs_task_count(), 0);
+    CHECK_EQ_INT(cs_total_bytes(), 0);
 
     CHECK_EQ_INT(cs_close(), 0);
 }

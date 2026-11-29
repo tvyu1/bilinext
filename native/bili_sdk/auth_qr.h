@@ -26,6 +26,8 @@ int         bs_auth_is_login(void);
 const char *bs_auth_cookie(void);
 int         bs_auth_refresh(void);
 int         bs_auth_clear(void);
+int         bs_auth_logout(void);
+int         bs_auth_ensure_buvid(void);
 const char *bs_auth_jct(void);
 const char *bs_auth_uid(void);
 int         bs_auth_fetch_profile(BsUserInfo *out);

@@ -59,6 +59,7 @@ set(TEST_SRC
     ../ui_lvgl/gesture.c
     ../bili_sdk/wbi.c
     ../bili_sdk/api_player.c
+    ../bili_sdk/api_interact.c
     ../bili_sdk/image_url.c
     ../bili_sdk/cache_store.c
     ../third_party/src/nanopb-0.4.9.3/pb_common.c

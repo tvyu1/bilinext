@@ -14,6 +14,7 @@ int     pl_avio_open(const char *url, const char *backup, int64_t size, void **c
 void    pl_avio_close(void *ctx, void *opaque);
 
 int     pl_is_running(void);
+int     pl_is_eof(void);
 int     pl_has_error(void);
 int     pl_thread_count(void);
 void    pl_get_stats(uint32_t *audio_pkts, uint32_t *video_pkts);

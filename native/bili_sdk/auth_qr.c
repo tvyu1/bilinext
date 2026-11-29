@@ -18,8 +18,10 @@ typedef struct {
     char dede_userid[64];
     char buvid3[128];
     char buvid4[128];
+    char b_nut[32];
     char cookie[1536];
     char qr_key[128];
+    int  buvid_spi_ok;
     int  n_cookies;
     int  logged_in;
     int  expire_streak;
@@ -28,6 +30,7 @@ typedef struct {
 static AuthState g_auth;
 static BsUserInfo g_profile;
 static pthread_mutex_t g_prof_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_auth_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_auth_path[256] = "/userdisk/bilipen/auth.json";
 
 static void auth_log(const char *fmt, ...)
@@ -52,14 +55,15 @@ static void rebuild_cookie(void)
     int pos = 0;
     g_auth.cookie[0] = '\0';
 
-    const struct { const char *k; const char *v; } kv[5] = {
+    const struct { const char *k; const char *v; } kv[6] = {
         { "SESSDATA",   g_auth.sessdata },
         { "bili_jct",   g_auth.bili_jct },
         { "DedeUserID", g_auth.dede_userid },
         { "buvid3",     g_auth.buvid3 },
-        { "buvid4",     g_auth.buvid4 }
+        { "buvid4",     g_auth.buvid4 },
+        { "b_nut",      g_auth.b_nut }
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         if (!kv[i].v[0]) continue;
         int r = snprintf(g_auth.cookie + pos, sizeof(g_auth.cookie) - (size_t)pos,
                          "%s%s=%s", pos ? "; " : "", kv[i].k, kv[i].v);
@@ -78,9 +82,9 @@ static void save_auth(void)
     if (!f) return;
     fprintf(f,
             "{\"SESSDATA\":\"%s\",\"bili_jct\":\"%s\",\"DedeUserID\":\"%s\","
-            "\"buvid3\":\"%s\",\"buvid4\":\"%s\"}\n",
+            "\"buvid3\":\"%s\",\"buvid4\":\"%s\",\"b_nut\":\"%s\",\"buvid_spi_ok\":%d}\n",
             g_auth.sessdata, g_auth.bili_jct, g_auth.dede_userid,
-            g_auth.buvid3, g_auth.buvid4);
+            g_auth.buvid3, g_auth.buvid4, g_auth.b_nut, g_auth.buvid_spi_ok);
     fclose(f);
     chmod(g_auth_path, 0600); /* T3.7 判据 5 */
 }
@@ -92,6 +96,8 @@ static void gen_buvid(void)
              t & 0xFFFFFFFFul, (t * 2654435761ul) & 0xFFFFFFFFFFFFul);
     snprintf(g_auth.buvid4, sizeof g_auth.buvid4, "%08lX-8F22-4190-B022-%012lX-001",
              (t ^ 0xA5A55A5Aul) & 0xFFFFFFFFul, (t * 1140071481ul) & 0xFFFFFFFFFFFFul);
+    snprintf(g_auth.b_nut, sizeof g_auth.b_nut, "%lu", t);
+    g_auth.buvid_spi_ok = 0;
 }
 
 static void extract_param(const char *url, const char *name, char *out, int cap)
@@ -159,7 +165,10 @@ int bs_auth_init(const char *userdisk_dir)
         json_lite_get_str(buf, "DedeUserID", g_auth.dede_userid, sizeof g_auth.dede_userid);
         json_lite_get_str(buf, "buvid3", g_auth.buvid3, sizeof g_auth.buvid3);
         json_lite_get_str(buf, "buvid4", g_auth.buvid4, sizeof g_auth.buvid4);
+        json_lite_get_str(buf, "b_nut", g_auth.b_nut, sizeof g_auth.b_nut);
+        json_lite_get_int(buf, "buvid_spi_ok", &g_auth.buvid_spi_ok);
         if (!g_auth.buvid3[0] || !g_auth.buvid4[0]) gen_buvid();
+        else if (!g_auth.b_nut[0]) snprintf(g_auth.b_nut, sizeof g_auth.b_nut, "%lu", (unsigned long)time(NULL));
         rebuild_cookie();
         chmod(g_auth_path, 0600);
         auth_log("[T3.7] AUTH load cookies=%d logged=%d uid=%s",
@@ -331,15 +340,78 @@ int bs_auth_refresh(void)
 
 int bs_auth_clear(void)
 {
+    pthread_mutex_lock(&g_auth_mu);
     g_auth.sessdata[0] = '\0';
     g_auth.bili_jct[0] = '\0';
     g_auth.dede_userid[0] = '\0';
     rebuild_cookie();
     save_auth();
+    pthread_mutex_unlock(&g_auth_mu);
     pthread_mutex_lock(&g_prof_mu);
     memset(&g_profile, 0, sizeof g_profile);
     pthread_mutex_unlock(&g_prof_mu);
     return 0;
+}
+
+int bs_auth_logout(void)
+{
+    char form[192] = { 0 };
+    pthread_mutex_lock(&g_auth_mu);
+    if (g_auth.logged_in && g_auth.bili_jct[0]) {
+        snprintf(form, sizeof form, "biliCSRF=%s", g_auth.bili_jct);
+    }
+    pthread_mutex_unlock(&g_auth_mu);
+    if (form[0]) {
+        char *js = NULL;
+        int hrc = bs_http_post_json(BS_EP_LOGOUT, NULL, form, &js);
+        int code = -1;
+        if (hrc == 0 && js) json_lite_get_int(js, "code", &code);
+        auth_log("[T3.7] LOGOUT hrc=%d code=%d", hrc, code);
+        if (js) bs_http_free(js);
+    }
+    return bs_auth_clear();
+}
+
+int bs_auth_ensure_buvid(void)
+{
+    int need_spi = 0;
+    pthread_mutex_lock(&g_auth_mu);
+    need_spi = (!g_auth.buvid_spi_ok || !g_auth.buvid3[0] || !g_auth.buvid4[0]);
+    pthread_mutex_unlock(&g_auth_mu);
+    if (!need_spi) return 0;
+
+    char *js = NULL;
+    if (bs_http_get_json(BS_EP_SPI, NULL, &js) == 0 && js) {
+        char b3[128] = { 0 }, b4[128] = { 0 };
+        json_lite_get_str(js, "b_3", b3, sizeof b3);
+        json_lite_get_str(js, "b_4", b4, sizeof b4);
+        bs_http_free(js);
+        if (b3[0] && b4[0]) {
+            pthread_mutex_lock(&g_auth_mu);
+            snprintf(g_auth.buvid3, sizeof g_auth.buvid3, "%s", b3);
+            snprintf(g_auth.buvid4, sizeof g_auth.buvid4, "%s", b4);
+            snprintf(g_auth.b_nut, sizeof g_auth.b_nut, "%lu", (unsigned long)time(NULL));
+            g_auth.buvid_spi_ok = 1;
+            rebuild_cookie();
+            save_auth();
+            pthread_mutex_unlock(&g_auth_mu);
+
+            char act_body[512];
+            snprintf(act_body, sizeof act_body,
+                     "{\"payload\":\"{\\\"3064\\\":1,\\\"39c8\\\":\\\"333.1387.fp.risk\\\","
+                     "\\\"3c43\\\":{\\\"adca\\\":\\\"Linux\\\"}}\"}");
+            char *act_js = NULL;
+            int arc = bs_http_post_json_body(BS_EP_BUVID_ACTIVATE, NULL, act_body, &act_js);
+            int acode = -1;
+            if (arc == 0 && act_js) json_lite_get_int(act_js, "code", &acode);
+            if (act_js) bs_http_free(act_js);
+            auth_log("[T3.7] SPI_BUVID ok b3=%.12s act_rc=%d code=%d", b3, arc, acode);
+            return 0;
+        }
+    } else if (js) {
+        bs_http_free(js);
+    }
+    return -1;
 }
 
 static void unescape_json_utf8(char *s)

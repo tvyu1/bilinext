@@ -10,6 +10,7 @@ int  bs_http_get_json(const char *url, const char *referer, char **out);
 int  bs_http_get_json_cookies(const char *url, const char *referer, char **out,
                               char *cookie_hdrs, size_t cookie_cap);
 int  bs_http_post_json(const char *url, const char *referer, const char *form, char **out);
+int  bs_http_post_json_body(const char *url, const char *referer, const char *json_body, char **out);
 int  bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len);
 void bs_http_free(char *p);
 

@@ -1,8 +1,11 @@
 #include "player/danmaku.h"
 #include "player/dm_seg.pb.h"
 #include "ui_lvgl/layout_metrics.h"
+#include "common/clamp.h"
+#include "common/json_lite.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,6 +44,7 @@ static int g_heap_len = 0;
 static int g_heap_cap = 0;
 static DmActive g_active[DM_MAX_TRACKS];
 static uint32_t g_missing_glyphs = 0;
+static DmConfig g_dm_cfg = { 85, 0, 100, 0 }; /* max_tracks=0 跟随 lm->trackCount */
 
 static GlyphSlot g_lru[DM_LRU_SLOTS];
 static int g_lru_bytes = 0;
@@ -248,7 +252,7 @@ static void blend_px(uint8_t *dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a)
 }
 
 static void draw_fallback_glyph(uint8_t *bgra, int buf_w, int buf_h, int stride,
-                                int gx, int gy, int px, uint32_t color)
+                                int gx, int gy, int px, uint32_t color, int opacity_pct)
 {
     int gw = (px * 3) / 5;
     int gh = (px * 4) / 5;
@@ -257,6 +261,7 @@ static void draw_fallback_glyph(uint8_t *bgra, int buf_w, int buf_h, int stride,
     uint8_t r = (uint8_t)((color >> 16) & 0xFF);
     uint8_t g = (uint8_t)((color >> 8) & 0xFF);
     uint8_t b = (uint8_t)(color & 0xFF);
+    uint8_t fa = (uint8_t)((220 * opacity_pct) / 100);
 
     for (int row = 0; row < gh; row++) {
         int py = gy + row;
@@ -265,16 +270,98 @@ static void draw_fallback_glyph(uint8_t *bgra, int buf_w, int buf_h, int stride,
             int pxx = gx + col;
             if (pxx < 0 || pxx >= buf_w) continue;
             if (row == 0 || row == gh - 1 || col == 0 || col == gw - 1 || row == gh / 2) {
-                blend_px(bgra + py * stride + pxx * 4, b, g, r, 220);
+                blend_px(bgra + py * stride + pxx * 4, b, g, r, fa);
             }
         }
     }
+}
+
+/* ---------------------------------------------------------------- 显示设置 */
+
+static DmConfig clamp_cfg(const DmConfig *in)
+{
+    DmConfig c = { 85, 0, 100, 0 };
+    if (!in) return c;
+    c.opacity_pct = lm_clampi(in->opacity_pct, 40, 100);
+    if (in->max_tracks <= 0) c.max_tracks = 0;
+    else c.max_tracks = lm_clampi(in->max_tracks, 1, DM_MAX_TRACKS);
+    c.speed_pct = lm_clampi(in->speed_pct, 60, 160);
+    c.font_delta = lm_clampi(in->font_delta, -4, 4);
+    return c;
+}
+
+static int eff_duration_ms(const DmConfig *c)
+{
+    int sp = (c && c->speed_pct > 0) ? c->speed_pct : 100;
+    int d = (DM_DURATION_MS * 100) / sp;
+    return lm_clampi(d, 2500, 8000);
+}
+
+static int eff_font_px(const DmConfig *c)
+{
+    int base = lm_get()->dmFont > 0 ? lm_get()->dmFont : 14;
+    int fd = c ? c->font_delta : 0;
+    return lm_clampi(base + fd, 10, 22);
+}
+
+void dm_get_config(DmConfig *out)
+{
+    if (!out) return;
+    pthread_mutex_lock(&g_dm_mu);
+    *out = g_dm_cfg;
+    if (out->max_tracks <= 0) {
+        int tc = lm_get()->trackCount;
+        out->max_tracks = (tc > 0 && tc <= DM_MAX_TRACKS) ? tc : 4;
+    }
+    pthread_mutex_unlock(&g_dm_mu);
+}
+
+void dm_set_config(const DmConfig *cfg)
+{
+    DmConfig c = clamp_cfg(cfg);
+    pthread_mutex_lock(&g_dm_mu);
+    g_dm_cfg = c;
+    pthread_mutex_unlock(&g_dm_mu);
+}
+
+int dm_load_config(const char *path)
+{
+    if (!path || !path[0]) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    char buf[256];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+
+    DmConfig c = { 85, 0, 100, 0 };
+    json_lite_get_int(buf, "opacity_pct", &c.opacity_pct);
+    json_lite_get_int(buf, "max_tracks", &c.max_tracks);
+    json_lite_get_int(buf, "speed_pct", &c.speed_pct);
+    json_lite_get_int(buf, "font_delta", &c.font_delta);
+    dm_set_config(&c);
+    return 0;
+}
+
+int dm_save_config(const char *path)
+{
+    if (!path || !path[0]) return -1;
+    DmConfig c;
+    dm_get_config(&c);
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fprintf(f, "{\"opacity_pct\":%d,\"max_tracks\":%d,\"speed_pct\":%d,\"font_delta\":%d}\n",
+            c.opacity_pct, c.max_tracks, c.speed_pct, c.font_delta);
+    fclose(f);
+    return 0;
 }
 
 /* ---------------------------------------------------------------- 公开接口 */
 
 int dm_track_count(void)
 {
+    int mt = __atomic_load_n(&g_dm_cfg.max_tracks, __ATOMIC_RELAXED);
+    if (mt > 0) return mt > DM_MAX_TRACKS ? DM_MAX_TRACKS : mt;
     int tc = lm_get()->trackCount;
     if (tc <= 0) return 4;
     return tc > DM_MAX_TRACKS ? DM_MAX_TRACKS : tc;
@@ -289,6 +376,26 @@ void dm_clear(void)
     g_heap_cap = 0;
     memset(g_active, 0, sizeof g_active);
     pthread_mutex_unlock(&g_dm_mu);
+}
+
+static int heap_contains(const DmElem *el)
+{
+    for (int i = 0; i < g_heap_len; ++i) {
+        if (el->id > 0 && g_heap[i].id == el->id) return 1;
+        if (g_heap[i].progress_ms == el->progress_ms &&
+            strcmp(g_heap[i].content, el->content) == 0) {
+            return 1;
+        }
+    }
+    for (int t = 0; t < DM_MAX_TRACKS; ++t) {
+        if (!g_active[t].active) continue;
+        if (el->id > 0 && g_active[t].elem.id == el->id) return 1;
+        if (g_active[t].elem.progress_ms == el->progress_ms &&
+            strcmp(g_active[t].elem.content, el->content) == 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int dm_load_seg(const uint8_t *buf, size_t len)
@@ -312,30 +419,50 @@ int dm_load_seg(const uint8_t *buf, size_t len)
     return 0;
 }
 
+int dm_append_seg(const uint8_t *buf, size_t len)
+{
+    DmElem *elems = NULL;
+    int count = 0;
+    if (dm_seg_decode(buf, len, &elems, &count) != 0) return -1;
+
+    pthread_mutex_lock(&g_dm_mu);
+    for (int i = 0; i < count; i++) {
+        if (!heap_contains(&elems[i])) {
+            heap_push(&elems[i]);
+        }
+    }
+    pthread_mutex_unlock(&g_dm_mu);
+
+    free(elems);
+    return 0;
+}
+
 static int64_t g_last_tick_pts = 0;
 
 int dm_tick(int64_t pts_ms)
 {
     int max_tracks = dm_track_count();
-    int font_px = lm_get()->dmFont > 0 ? lm_get()->dmFont : 14;
 
     pthread_mutex_lock(&g_dm_mu);
+    DmConfig cfg = g_dm_cfg;
+    int dur_ms = eff_duration_ms(&cfg);
+    int font_px = eff_font_px(&cfg);
     g_last_tick_pts = pts_ms;
 
     /* 清理过期弹幕 */
     for (int t = 0; t < DM_MAX_TRACKS; t++) {
         if (!g_active[t].active) continue;
         if (t >= max_tracks || pts_ms < g_active[t].start_ms ||
-            (pts_ms - g_active[t].start_ms) > DM_DURATION_MS) {
+            (pts_ms - g_active[t].start_ms) > dur_ms) {
             g_active[t].active = 0;
         }
     }
 
-    /* 到期出堆并分配空闲轨道 */
+    /* 到期出堆并严格从顶部轨道向下分配，兼顾底部字幕区域 */
     while (g_heap_len > 0 && (int64_t)g_heap[0].progress_ms <= pts_ms) {
         DmElem el;
         heap_pop(&el);
-        if (pts_ms - (int64_t)el.progress_ms > DM_DURATION_MS) {
+        if (pts_ms - (int64_t)el.progress_ms > dur_ms) {
             continue;
         }
         int free_t = -1;
@@ -367,22 +494,25 @@ int dm_tick(int64_t pts_ms)
 int dm_render(uint8_t *bgra, int w, int h, int stride)
 {
     if (!bgra || w <= 0 || h <= 0 || stride < w * 4) return -1;
-    const LayoutMetrics *m = lm_get();
-    int font_px = m->dmFont > 0 ? m->dmFont : 14;
     int max_tracks = dm_track_count();
-    int row_h = font_px + 4;
     int rendered = 0;
 
     pthread_mutex_lock(&g_dm_mu);
+    DmConfig cfg = g_dm_cfg;
+    int dur_ms = eff_duration_ms(&cfg);
+    int font_px = eff_font_px(&cfg);
+    int opa = cfg.opacity_pct;
+    int row_h = font_px + 4;
+
     for (int t = 0; t < max_tracks; t++) {
         if (!g_active[t].active) continue;
         const DmActive *a = &g_active[t];
         int64_t elapsed = g_last_tick_pts - a->start_ms;
         if (elapsed < 0) elapsed = 0;
-        if (elapsed > DM_DURATION_MS) elapsed = DM_DURATION_MS;
+        if (elapsed > dur_ms) elapsed = dur_ms;
 
         int span = w + a->text_w;
-        int x0 = w - (int)((elapsed * (int64_t)span) / DM_DURATION_MS);
+        int x0 = w - (int)((elapsed * (int64_t)span) / dur_ms);
         int y0 = t * row_h + 2;
         if (y0 + font_px > h) continue;
 
@@ -406,16 +536,19 @@ int dm_render(uint8_t *bgra, int w, int h, int stride)
                         if (pxx < 0 || pxx >= w) continue;
                         uint8_t al = gl->alpha[row * gl->w + col];
                         if (al > 16) {
-                            if (pxx + 1 < w && py + 1 < h) {
-                                blend_px(bgra + (py + 1) * stride + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(al / 2));
+                            uint8_t sa = (uint8_t)(((int)al * opa) / 100);
+                            if (sa > 8) {
+                                if (pxx + 1 < w && py + 1 < h) {
+                                    blend_px(bgra + (py + 1) * stride + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(sa / 2));
+                                }
+                                blend_px(bgra + py * stride + pxx * 4, b, g, r, sa);
                             }
-                            blend_px(bgra + py * stride + pxx * 4, b, g, r, al);
                         }
                     }
                 }
                 cx += gl->advance > 0 ? gl->advance : font_px / 2;
             } else {
-                draw_fallback_glyph(bgra, w, h, stride, cx, y0 + 1, font_px, a->elem.color);
+                draw_fallback_glyph(bgra, w, h, stride, cx, y0 + 1, font_px, a->elem.color, opa);
                 cx += (cp < 0x80 ? (font_px * 3) / 5 : font_px) + 1;
             }
         }

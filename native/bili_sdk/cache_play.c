@@ -11,7 +11,19 @@
 #include <curl/curl.h>
 #include "player/demux.h"
 
-#define CP_DEFAULT_LIMIT_BYTES (500LL * 1024LL * 1024LL)
+static int g_cp_abort = 0;
+
+void cp_abort_downloads(int on)
+{
+    __atomic_store_n(&g_cp_abort, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static int cp_xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                      curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)clientp; (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+    return __atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
 
 typedef struct {
     uint8_t *buf;
@@ -155,6 +167,8 @@ static int cp_download_track_file(const char *url, const char *bvid, int64_t cid
     curl_easy_setopt(curl, CURLOPT_RANGE, range);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_file_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cp_xfer_cb);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
     CURLcode rc = curl_easy_perform(curl);
     long http = 0;
@@ -163,7 +177,8 @@ static int cp_download_track_file(const char *url, const char *bvid, int64_t cid
     curl_easy_cleanup(curl);
     fclose(f);
 
-    if (rc != CURLE_OK || (http != 200 && http != 206) || sink.written <= 0) {
+    if (__atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE) ||
+        rc != CURLE_OK || (http != 200 && http != 206) || sink.written <= 0) {
         return -1;
     }
     return (int)sink.written;
@@ -228,7 +243,7 @@ int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const
 
     if (cs_task_upsert(bvid, cid, 1, asz + vsz) != 0) return -1;
     if (cs_verify(bvid, cid) != 0) return -1;
-    cs_lru_evict(CP_DEFAULT_LIMIT_BYTES);
+    cs_lru_evict(cs_get_quota_bytes());
     return 0;
 }
 
@@ -265,6 +280,11 @@ int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg,
 {
     (void)bvid; (void)cid; (void)online_cfg; (void)max_bytes_per_track;
     return -1;
+}
+
+void cp_abort_downloads(int on)
+{
+    (void)on;
 }
 
 int cp_play_offline(const char *bvid, int64_t cid, int64_t start_ms)

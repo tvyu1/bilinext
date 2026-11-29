@@ -98,7 +98,7 @@ static size_t cookie_hdr_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     return add;
 }
 
-static int perform_req_ex(const char *url, const char *referer, const char *post_form,
+static int perform_req_ex(const char *url, const char *referer, const char *post_body, int is_json_req,
                           char **out, char *cookie_hdrs, size_t cookie_cap)
 {
     if (!url || !url[0] || !out) return -1;
@@ -116,10 +116,14 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
     snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
     hdr = curl_slist_append(hdr, ref_hdr);
     hdr = curl_slist_append(hdr, "User-Agent: " BS_USER_AGENT);
+    if (is_json_req) {
+        hdr = curl_slist_append(hdr, "Content-Type: application/json");
+    }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
@@ -136,9 +140,9 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
     if (ck && ck[0]) {
         curl_easy_setopt(curl, CURLOPT_COOKIE, ck);
     }
-    if (post_form) {
+    if (post_body) {
         curl_easy_setopt(curl, CURLOPT_POST, 1L);
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_form);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_body);
     }
 
     CURLcode rc = curl_easy_perform(curl);
@@ -171,19 +175,25 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
 
 int bs_http_get_json(const char *url, const char *referer, char **out)
 {
-    return perform_req_ex(url, referer, NULL, out, NULL, 0);
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0);
 }
 
 int bs_http_get_json_cookies(const char *url, const char *referer, char **out,
                              char *cookie_hdrs, size_t cookie_cap)
 {
-    return perform_req_ex(url, referer, NULL, out, cookie_hdrs, cookie_cap);
+    return perform_req_ex(url, referer, NULL, 0, out, cookie_hdrs, cookie_cap);
 }
 
 int bs_http_post_json(const char *url, const char *referer, const char *form, char **out)
 {
     if (!form) return -1;
-    return perform_req_ex(url, referer, form, out, NULL, 0);
+    return perform_req_ex(url, referer, form, 0, out, NULL, 0);
+}
+
+int bs_http_post_json_body(const char *url, const char *referer, const char *json_body, char **out)
+{
+    if (!json_body) return -1;
+    return perform_req_ex(url, referer, json_body, 1, out, NULL, 0);
 }
 
 int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len)
@@ -206,6 +216,7 @@ int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);

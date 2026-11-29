@@ -5,12 +5,25 @@
 #include <stdint.h>
 
 /* T2.6 弹幕解析与直绘（C-35 / C-24 / C-42） */
+typedef struct {
+    int opacity_pct; /* 40 / 60 / 80 / 100 (默认 85) */
+    int max_tracks;  /* 2 / 4 / 6 / 8（严格顶部向下，默认 4） */
+    int speed_pct;   /* 75 / 100 / 125（默认 100） */
+    int font_delta;  /* -2 / 0 / +2（默认 0） */
+} DmConfig;
+
 int  dm_load_seg(const uint8_t *buf, size_t len);
+int  dm_append_seg(const uint8_t *buf, size_t len);
 int  dm_tick(int64_t pts_ms);
 int  dm_render(uint8_t *bgra, int w, int h, int stride);
 int  dm_track_count(void);
 void dm_clear(void);
 int  dm_active_count(void);
 uint32_t dm_missing_glyphs(void);
+
+void dm_get_config(DmConfig *out);
+void dm_set_config(const DmConfig *cfg);
+int  dm_load_config(const char *path);
+int  dm_save_config(const char *path);
 
 #endif /* PLAYER_DANMAKU_H */

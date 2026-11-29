@@ -2,7 +2,10 @@
 #include "player/danmaku.h"
 #include "ui_lvgl/layout_metrics.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int append_varint(uint8_t *out, int pos, uint64_t v)
 {
@@ -71,5 +74,34 @@ void test_danmaku(void)
         if (frame[i] != 0) { nonzero = 1; break; }
     }
     CHECK(nonzero == 1);
+
+    /* P0 扩展：dm_append_seg 去重 + DmConfig 读写持久化 + top-down 轨数限制 */
+    uint8_t seg2[512];
+    int p2 = 0;
+    p2 = append_elem_msg(seg2, p2, 3000, 0xFF0000u, "third"); /* 与已有重复，应去重 */
+    p2 = append_elem_msg(seg2, p2, 4000, 0x00FFFFu, "fourth");
+    CHECK_EQ_INT(dm_append_seg(seg2, (size_t)p2), 0);
+    /* 1000..3000 仍在活跃，再推进到 4200 应激活第 4 条 */
+    CHECK_EQ_INT(dm_tick(4200), 4);
+
+    DmConfig cfg = { 60, 2, 125, -2 };
+    dm_set_config(&cfg);
+    CHECK_EQ_INT(dm_track_count(), 2);
+    const char *cpath = "/tmp/bilipen_dmcfg_test.json";
+    CHECK_EQ_INT(dm_save_config(cpath), 0);
+
+    DmConfig reset = { 100, 0, 100, 0 };
+    dm_set_config(&reset);
+    CHECK_EQ_INT(dm_load_config(cpath), 0);
+    DmConfig got;
+    dm_get_config(&got);
+    CHECK_EQ_INT(got.opacity_pct, 60);
+    CHECK_EQ_INT(got.max_tracks, 2);
+    CHECK_EQ_INT(got.speed_pct, 125);
+    CHECK_EQ_INT(got.font_delta, -2);
+    unlink(cpath);
+
+    /* 恢复默认以免影响后续测试 */
+    dm_set_config(&reset);
     dm_clear();
 }

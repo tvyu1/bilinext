@@ -16,6 +16,7 @@
 static sqlite3 *g_db = NULL;
 static char g_cache_dir[512] = { 0 };
 static int64_t g_lru_seq = 0;
+static int64_t g_quota_bytes = 500LL * 1024LL * 1024LL;
 static pthread_mutex_t g_cs_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static const char *kind_filename(int kind)
@@ -520,6 +521,103 @@ int cs_delete_task(const char *bvid, int64_t cid)
     }
     pthread_mutex_unlock(&g_cs_mu);
     return ok;
+}
+
+int64_t cs_total_bytes(void)
+{
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return 0;
+    }
+    int64_t total = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(g_db, "SELECT COALESCE(SUM(bytes), 0) FROM cache_tasks;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) total = (int64_t)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    pthread_mutex_unlock(&g_cs_mu);
+    return total > 0 ? total : 0;
+}
+
+int cs_clear_all(void)
+{
+    pthread_mutex_lock(&g_cs_mu);
+    if (!g_db) {
+        pthread_mutex_unlock(&g_cs_mu);
+        return -1;
+    }
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(g_db, "SELECT bvid, cid FROM cache_tasks;", -1, &q, NULL) == SQLITE_OK) {
+        while (sqlite3_step(q) == SQLITE_ROW) {
+            const unsigned char *bv = sqlite3_column_text(q, 0);
+            int64_t cid = (int64_t)sqlite3_column_int64(q, 1);
+            if (bv && bv[0] && cid > 0) {
+                delete_task_files((const char *)bv, cid);
+            }
+        }
+        sqlite3_finalize(q);
+    }
+    sqlite3_stmt *del = NULL;
+    int ok = -1;
+    if (sqlite3_prepare_v2(g_db, "DELETE FROM cache_tasks;", -1, &del, NULL) == SQLITE_OK) {
+        if (sqlite3_step(del) == SQLITE_DONE) ok = 0;
+        sqlite3_finalize(del);
+    }
+    pthread_mutex_unlock(&g_cs_mu);
+    return ok;
+}
+
+static int64_t clamp_quota(int64_t limit_bytes)
+{
+    int64_t min_q = 50LL * 1024LL * 1024LL;
+    int64_t max_q = 4096LL * 1024LL * 1024LL;
+    if (limit_bytes < min_q) return min_q;
+    if (limit_bytes > max_q) return max_q;
+    return limit_bytes;
+}
+
+int64_t cs_get_quota_bytes(void)
+{
+    pthread_mutex_lock(&g_cs_mu);
+    if (g_cache_dir[0]) {
+        char path[576];
+        snprintf(path, sizeof path, "%s/cache_cfg.json", g_cache_dir);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            char buf[128];
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[n] = '\0';
+            int64_t q = 0;
+            if (json_lite_get_i64(buf, "quota_bytes", &q) == 0 && q > 0) {
+                g_quota_bytes = clamp_quota(q);
+            }
+        }
+    }
+    int64_t ret = g_quota_bytes;
+    pthread_mutex_unlock(&g_cs_mu);
+    return ret;
+}
+
+int cs_set_quota_bytes(int64_t limit_bytes)
+{
+    int64_t q = clamp_quota(limit_bytes);
+    pthread_mutex_lock(&g_cs_mu);
+    g_quota_bytes = q;
+    if (g_cache_dir[0]) {
+        char path[576];
+        snprintf(path, sizeof path, "%s/cache_cfg.json", g_cache_dir);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fprintf(f, "{\"quota_bytes\":%" PRId64 "}\n", q);
+            fclose(f);
+        }
+    }
+    int has_db = (g_db != NULL);
+    pthread_mutex_unlock(&g_cs_mu);
+    if (has_db) cs_lru_evict(q);
+    return 0;
 }
 
 int cs_build_play_config(const char *bvid, int64_t cid, int64_t start_ms, PlayConfig *out)
