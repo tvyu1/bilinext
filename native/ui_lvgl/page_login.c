@@ -23,17 +23,6 @@
 #define LOGIN_MAX_CACHE 24
 #define LOGIN_MAX_LIST  24
 
-enum {
-    LOGIN_VIEW_INFO = 0,
-    LOGIN_VIEW_HIST = 1,
-    LOGIN_VIEW_LATER = 2,
-    LOGIN_VIEW_FAV_DIR = 3,
-    LOGIN_VIEW_FAV_VID = 4,
-    LOGIN_VIEW_CACHE = 5,
-    LOGIN_VIEW_PGC = 6,
-    LOGIN_VIEW_FOLLOW = 7
-};
-
 static lv_obj_t *g_login_root = NULL;
 static lv_obj_t *g_qr_box = NULL;
 static lv_obj_t *g_qr = NULL;
@@ -64,6 +53,8 @@ static int g_cache_clr_confirm = 0;
 static uint32_t g_cache_clr_tick = 0;
 
 static int g_cur_view = LOGIN_VIEW_INFO;
+static int g_pending_view = LOGIN_VIEW_INFO;
+static int g_direct_entry = 0;
 static int64_t g_user_mid = 0;
 
 static BsMediaListItem g_list_items[LOGIN_MAX_LIST];
@@ -652,6 +643,10 @@ static void start_list_job(int op, int append, int page, int64_t aid, int64_t fo
     j->append = append;
     j->page = page;
     j->mid = g_user_mid;
+    if (j->mid <= 0 && bs_auth_is_login()) {
+        const char *uid = bs_auth_uid();
+        if (uid && uid[0]) j->mid = (int64_t)strtoll(uid, NULL, 10);
+    }
     j->aid = aid;
     j->folder_id = folder_id;
     j->max_id = max_id;
@@ -907,13 +902,8 @@ static void populate_remote_list(const char *err_msg)
     }
 }
 
-static void open_remote_list_cb(lv_event_t *e)
+static void open_remote_list_view(int view)
 {
-    int view = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!bs_auth_is_login()) {
-        if (g_status_lbl) lv_label_set_text(g_status_lbl, "请先使用哔哩哔哩 App 扫码登录");
-        return;
-    }
     g_list_cnt = 0;
     g_list_has_more = 0;
     g_hist_max_id = 0;
@@ -946,11 +936,23 @@ static void open_remote_list_cb(lv_event_t *e)
     }
 }
 
+static void open_remote_list_cb(lv_event_t *e)
+{
+    int view = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!bs_auth_is_login()) {
+        if (g_status_lbl) lv_label_set_text(g_status_lbl, "请先使用哔哩哔哩 App 扫码登录");
+        return;
+    }
+    g_direct_entry = 0;
+    open_remote_list_view(view);
+}
+
 static void close_list_cb(lv_event_t *e)
 {
     (void)e;
     if (g_cur_view == LOGIN_VIEW_FAV_VID) {
         login_switch_view(LOGIN_VIEW_FAV_DIR);
+        if (g_list_hdr) lv_label_set_text(g_list_hdr, "我的收藏夹");
         if (g_fav_dir_cnt > 0) {
             populate_remote_list(NULL);
         } else {
@@ -959,6 +961,10 @@ static void close_list_cb(lv_event_t *e)
         return;
     }
     stop_list_worker();
+    if (g_direct_entry) {
+        ui_show(PAGE_HOME);
+        return;
+    }
     login_switch_view(LOGIN_VIEW_INFO);
 }
 
@@ -1079,9 +1085,8 @@ static void populate_cache_list(void)
     }
 }
 
-static void open_cache_cb(lv_event_t *e)
+static void open_cache_view(void)
 {
-    (void)e;
     g_cache_clr_confirm = 0;
     if (g_cache_clr_lbl) lv_label_set_text(g_cache_clr_lbl, "清空");
     login_switch_view(LOGIN_VIEW_CACHE);
@@ -1093,6 +1098,10 @@ static void close_cache_cb(lv_event_t *e)
     (void)e;
     g_cache_clr_confirm = 0;
     if (g_cache_clr_lbl) lv_label_set_text(g_cache_clr_lbl, "清空");
+    if (g_direct_entry) {
+        ui_show(PAGE_HOME);
+        return;
+    }
     login_switch_view(LOGIN_VIEW_INFO);
 }
 
@@ -1218,48 +1227,36 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_status_lbl, th_color(TH_INFO), 0);
 
     int gap = m->pad / 2;
-    int btn_h = m->barH;
-    int row2_y = inner_h - btn_h;
-    int row1_y = row2_y - btn_h - 4;
-    int y_tip = y_stat + m->fontBody + 4;
-    if (y_tip > row1_y - m->fontMeta - 2) y_tip = row1_y - m->fontMeta - 2;
+    int btn_h = m->barH + 4;
+    int row_y = inner_h - btn_h;
+    int y_tip = y_stat + m->fontBody + 6;
+    if (y_tip > row_y - m->fontMeta - 4) y_tip = row_y - m->fontMeta - 4;
 
     g_tip_lbl = lv_label_create(g_info_view);
-    lv_label_set_text(g_tip_lbl, "登录后支持三连、进度同步、收藏与离线缓存");
+    lv_label_set_text(g_tip_lbl, "历史/稍后/收藏/追番/缓存可在首页左侧栏滑动直达");
     lv_obj_set_pos(g_tip_lbl, 0, y_tip);
     lv_obj_set_width(g_tip_lbl, inner_w);
     lv_label_set_long_mode(g_tip_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(g_tip_lbl, fm, 0);
     lv_obj_set_style_text_color(g_tip_lbl, lv_color_hex(0x9BA1B0u), 0);
 
-    int btn6_w = (inner_w - 5 * gap) / 6;
-    const char *r1_titles[6] = { "历史", "稍后", "收藏", "追番", "关注", "缓存" };
-    int r1_views[6] = {
-        LOGIN_VIEW_HIST, LOGIN_VIEW_LATER, LOGIN_VIEW_FAV_DIR,
-        LOGIN_VIEW_PGC, LOGIN_VIEW_FOLLOW, LOGIN_VIEW_CACHE
-    };
-    for (int i = 0; i < 6; ++i) {
-        lv_obj_t *rb = lv_button_create(g_info_view);
-        th_style_btn_compact(rb, TH_BORDER, 4);
-        lv_obj_set_pos(rb, i * (btn6_w + gap), row1_y);
-        lv_obj_set_size(rb, btn6_w, btn_h);
-        lv_obj_t *rl = lv_label_create(rb);
-        lv_label_set_text(rl, r1_titles[i]);
-        lv_obj_set_style_text_font(rl, fm, 0);
-        lv_obj_set_style_text_color(rl, lv_color_white(), 0);
-        lv_obj_center(rl);
-        if (r1_views[i] == LOGIN_VIEW_CACHE) {
-            lv_obj_add_event_cb(rb, open_cache_cb, LV_EVENT_CLICKED, NULL);
-        } else {
-            lv_obj_add_event_cb(rb, open_remote_list_cb, LV_EVENT_CLICKED, (void *)(intptr_t)r1_views[i]);
-        }
-    }
+    int btn3_w = (inner_w - 2 * gap) / 3;
+    lv_obj_t *b0 = lv_button_create(g_info_view);
+    th_style_btn_compact(b0, TH_BORDER, 4);
+    lv_obj_set_pos(b0, 0, row_y);
+    lv_obj_set_size(b0, btn3_w, btn_h);
+    lv_obj_t *b0_lbl = lv_label_create(b0);
+    lv_label_set_text(b0_lbl, "我的关注");
+    lv_obj_set_style_text_font(b0_lbl, fm, 0);
+    lv_obj_set_style_text_color(b0_lbl, lv_color_white(), 0);
+    lv_obj_center(b0_lbl);
+    lv_obj_add_event_cb(b0, open_remote_list_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)LOGIN_VIEW_FOLLOW);
 
-    int btn2_w = (inner_w - gap) / 2;
     lv_obj_t *b1 = lv_button_create(g_info_view);
     th_style_btn_compact(b1, TH_ACCENT, 4);
-    lv_obj_set_pos(b1, 0, row2_y);
-    lv_obj_set_size(b1, btn2_w, btn_h);
+    lv_obj_set_pos(b1, btn3_w + gap, row_y);
+    lv_obj_set_size(b1, btn3_w, btn_h);
     g_btn_lbl = lv_label_create(b1);
     lv_label_set_text(g_btn_lbl, bs_auth_is_login() ? "退出登录" : "刷新二维码");
     lv_obj_set_style_text_font(g_btn_lbl, fm, 0);
@@ -1269,8 +1266,8 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
 
     lv_obj_t *b2 = lv_button_create(g_info_view);
     th_style_btn_compact(b2, TH_BORDER, 4);
-    lv_obj_set_pos(b2, btn2_w + gap, row2_y);
-    lv_obj_set_size(b2, btn2_w, btn_h);
+    lv_obj_set_pos(b2, 2 * (btn3_w + gap), row_y);
+    lv_obj_set_size(b2, inner_w - 2 * (btn3_w + gap), btn_h);
     lv_obj_t *b2_lbl = lv_label_create(b2);
     lv_label_set_text(b2_lbl, "返回首页");
     lv_obj_set_style_text_font(b2_lbl, fm, 0);
@@ -1388,6 +1385,9 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(g_cache_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(g_cache_list, 4, 0);
 
+    int init_view = g_pending_view;
+    g_pending_view = LOGIN_VIEW_INFO;
+
     if (bs_auth_is_login()) {
         lv_obj_set_style_bg_color(g_qr_box, th_color(TH_ACCENT), 0);
         lv_obj_add_flag(g_qr, LV_OBJ_FLAG_HIDDEN);
@@ -1395,12 +1395,25 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
         BsUserInfo cached;
         apply_profile_to_ui(bs_auth_cached_profile(&cached) == 0 ? &cached : NULL);
         start_profile_worker(side);
+        if (init_view == LOGIN_VIEW_CACHE) {
+            open_cache_view();
+        } else if (init_view != LOGIN_VIEW_INFO) {
+            open_remote_list_view(init_view);
+        }
     } else {
         lv_obj_set_style_bg_color(g_qr_box, lv_color_white(), 0);
         lv_obj_add_flag(g_badge_lbl, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(g_qr, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(g_status_lbl, "正在获取登录二维码...");
-        start_qr_worker();
+        if (init_view == LOGIN_VIEW_CACHE) {
+            open_cache_view();
+        } else if (init_view != LOGIN_VIEW_INFO) {
+            g_direct_entry = 0;
+            lv_label_set_text(g_status_lbl, "该功能需登录后使用，请扫码登录");
+            start_qr_worker();
+        } else {
+            lv_label_set_text(g_status_lbl, "正在获取登录二维码...");
+            start_qr_worker();
+        }
     }
     return root;
 }
@@ -1422,10 +1435,10 @@ void page_login_tick(void)
     char l_err[64] = { 0 };
     BsUserInfo p_copy;
     uint8_t *av_px = NULL;
-    BsMediaListItem l_items[LOGIN_MAX_LIST];
-    BsFavFolder l_dirs[LOGIN_MAX_LIST];
-    BsPgcFollowItem l_pgc[LOGIN_MAX_LIST];
-    BsFollowingItem l_flw[LOGIN_MAX_LIST];
+    static BsMediaListItem l_items[LOGIN_MAX_LIST];
+    static BsFavFolder l_dirs[LOGIN_MAX_LIST];
+    static BsPgcFollowItem l_pgc[LOGIN_MAX_LIST];
+    static BsFollowingItem l_flw[LOGIN_MAX_LIST];
 
     pthread_mutex_lock(&g_qr_mu);
     if (g_qr_dirty) {
@@ -1578,6 +1591,40 @@ void page_login_destroy(void)
     g_cache_cnt = 0;
     g_cache_clr_confirm = 0;
     g_cur_view = LOGIN_VIEW_INFO;
+    g_direct_entry = 0;
     g_login_root = NULL;
 }
+
+void page_login_open_view(int view, int direct_from_home)
+{
+    g_pending_view = view;
+    g_direct_entry = direct_from_home ? 1 : 0;
+    ui_show(PAGE_LOGIN);
+}
+
+int page_login_handle_back(void)
+{
+    if (!g_login_root) {
+        ui_show(PAGE_HOME);
+        return 1;
+    }
+    if (g_cur_view == LOGIN_VIEW_CACHE) {
+        close_cache_cb(NULL);
+        return 1;
+    }
+    if (g_cur_view != LOGIN_VIEW_INFO) {
+        close_list_cb(NULL);
+        return 1;
+    }
+    ui_show(PAGE_HOME);
+    return 1;
+}
+#else
+void page_login_open_view(int view, int direct_from_home)
+{
+    (void)view;
+    (void)direct_from_home;
+}
+
+int page_login_handle_back(void) { return 1; }
 #endif

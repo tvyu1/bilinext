@@ -394,9 +394,17 @@ int ui_handle_back(void)
         ui_show(dst);
         return 1;
     }
-    if (g_cur == PAGE_SEARCH || g_cur == PAGE_LOGIN) {
+    if (g_cur == PAGE_SEARCH) {
         ui_show(PAGE_HOME);
         return 1;
+    }
+    if (g_cur == PAGE_LOGIN) {
+#ifndef HOST_TEST
+        return page_login_handle_back();
+#else
+        ui_show(PAGE_HOME);
+        return 1;
+#endif
     }
     return 0;
 }

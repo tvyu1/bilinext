@@ -33,6 +33,7 @@ set(TEST_SRC
     test_podcast_layout.c
     test_cache_store.c
     test_subtitle.c
+    test_nav_icons.c
     ../common/json_lite.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
@@ -52,6 +53,7 @@ set(TEST_SRC
     ../ui_lvgl/dither.c
     ../ui_lvgl/font_atlas.c
     ../ui_lvgl/ui_shell.c
+    ../ui_lvgl/nav_icons.c
     ../ui_lvgl/page_home.c
     ../ui_lvgl/page_player.c
     ../ui_lvgl/page_search.c

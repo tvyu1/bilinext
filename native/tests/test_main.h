@@ -57,5 +57,6 @@ void test_sprite_preview(void);
 void test_podcast_layout(void);
 void test_cache_store(void);
 void test_subtitle(void);
+void test_nav_icons(void);
 
 #endif /* TESTS_TEST_MAIN_H */

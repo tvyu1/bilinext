@@ -147,6 +147,7 @@ add_library(jsapi_bili SHARED
     ui_lvgl/dither.c
     ui_lvgl/font_atlas.c
     ui_lvgl/ui_shell.c
+    ui_lvgl/nav_icons.c
     ui_lvgl/page_home.c
     ui_lvgl/page_player.c
     ui_lvgl/page_cinema.c

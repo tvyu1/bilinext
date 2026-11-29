@@ -20,6 +20,7 @@ int main(int argc, char **argv)
         else if (strcmp(filter, "podcast") == 0) test_podcast_layout();
         else if (strcmp(filter, "cache") == 0) test_cache_store();
         else if (strcmp(filter, "subtitle") == 0) test_subtitle();
+        else if (strcmp(filter, "nav_icons") == 0) test_nav_icons();
         else {
             printf("UNKNOWN FILTER: %s\n", filter);
             return 2;
@@ -54,6 +55,7 @@ int main(int argc, char **argv)
     test_podcast_layout();
     test_cache_store();
     test_subtitle();
+    test_nav_icons();
 
     printf("HOST TESTS: %d checks, %d failed\n", g_total, g_fail);
     return g_fail ? 1 : 0;

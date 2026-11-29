@@ -3,13 +3,17 @@
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/dither.h"
 #include "ui_lvgl/font_atlas.h"
+#include "ui_lvgl/nav_icons.h"
+#include "ui_lvgl/page_login.h"
 #include "ui_lvgl/app_controller.h"
 #include "bili_sdk/image_url.h"
+#include "common/clamp.h"
 
 #ifndef HOST_TEST
 #include "bili_sdk/auth_qr.h"
 #endif
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +27,26 @@ static int g_cur_tab = 0;
 #define HOME_MAX_CARDS  48
 #define HOME_COVER_LRU  16
 #define HOME_MAX_DYN_UP 20
+#define HOME_NAV_COUNT  10
+
+typedef struct {
+    NavIconId icon;
+    int       kind; /* 0=首页Tab, 1=搜索, 2=我的/直达子视图 */
+    int       arg;
+} HomeNavSlot;
+
+static const HomeNavSlot k_nav_slots[HOME_NAV_COUNT] = {
+    { NAV_ICON_HOME,    0, 0 },
+    { NAV_ICON_HOT,     0, 1 },
+    { NAV_ICON_DYN,     0, 2 },
+    { NAV_ICON_SEARCH,  1, 0 },
+    { NAV_ICON_USER,    2, LOGIN_VIEW_INFO },
+    { NAV_ICON_HISTORY, 2, LOGIN_VIEW_HIST },
+    { NAV_ICON_LATER,   2, LOGIN_VIEW_LATER },
+    { NAV_ICON_FAV,     2, LOGIN_VIEW_FAV_DIR },
+    { NAV_ICON_PGC,     2, LOGIN_VIEW_PGC },
+    { NAV_ICON_CACHE,   2, LOGIN_VIEW_CACHE }
+};
 
 typedef struct {
     char bvid[32];
@@ -33,9 +57,13 @@ typedef struct {
 } CardMeta;
 
 static lv_obj_t *g_home_root = NULL;
+static lv_obj_t *g_nav_bar = NULL;
 static lv_obj_t *g_sub_bar = NULL;
 static lv_obj_t *g_tape = NULL;
-static lv_obj_t *g_nav_btns[5];
+static lv_obj_t *g_nav_btns[HOME_NAV_COUNT];
+static lv_obj_t *g_nav_imgs[HOME_NAV_COUNT];
+static int32_t g_nav_scroll_y = 0;
+static int g_nav_icon_sz = 20;
 static lv_obj_t *g_tail_btn = NULL;
 static lv_obj_t *g_tail_lbl = NULL;
 static lv_obj_t *g_tail_pad = NULL;
@@ -108,9 +136,15 @@ static void free_card_covers(void)
 
 static void refresh_nav_highlight(void)
 {
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < HOME_NAV_COUNT; ++i) {
         if (!g_nav_btns[i]) continue;
-        lv_obj_set_style_bg_color(g_nav_btns[i], th_color(i == g_cur_tab ? TH_ACCENT : TH_CARD), 0);
+        int act = (k_nav_slots[i].kind == 0 && k_nav_slots[i].arg == g_cur_tab);
+        lv_obj_set_style_bg_color(g_nav_btns[i], th_color(act ? TH_ACCENT : TH_BG), 0);
+        lv_obj_set_style_border_width(g_nav_btns[i], act ? 0 : 1, 0);
+        if (g_nav_imgs[i]) {
+            const lv_image_dsc_t *dsc = nav_icon_get_dsc(k_nav_slots[i].icon, g_nav_icon_sz, act);
+            if (dsc) lv_image_set_src(g_nav_imgs[i], dsc);
+        }
     }
 }
 
@@ -211,24 +245,29 @@ static void rebuild_sub_bar(void)
 
 static void nav_click_cb(lv_event_t *e)
 {
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx >= 0 && idx <= 2) {
-        if (idx == 2 && !bs_auth_is_login()) {
-            app_ctrl_load_tab(idx);
+    if (idx < 0 || idx >= HOME_NAV_COUNT) return;
+    if (g_nav_bar) g_nav_scroll_y = lv_obj_get_scroll_y(g_nav_bar);
+    const HomeNavSlot *slot = &k_nav_slots[idx];
+    if (slot->kind == 0) {
+        if (slot->arg == 2 && !bs_auth_is_login()) {
+            app_ctrl_load_tab(slot->arg);
             return;
         }
-        if (idx == g_cur_tab) {
+        if (slot->arg == g_cur_tab) {
             app_ctrl_refresh_tab();
             return;
         }
-        g_cur_tab = idx;
+        g_cur_tab = slot->arg;
         refresh_nav_highlight();
         rebuild_sub_bar();
-        app_ctrl_load_tab(idx);
-    } else if (idx == 3) {
+        app_ctrl_load_tab(slot->arg);
+    } else if (slot->kind == 1) {
         ui_show(PAGE_SEARCH);
-    } else if (idx == 4) {
-        ui_show(PAGE_LOGIN);
+    } else if (slot->kind == 2) {
+        page_login_open_view(slot->arg, slot->arg != LOGIN_VIEW_INFO);
     }
 }
 
@@ -579,35 +618,77 @@ void page_home_set_load_more_state(int loading, int has_more)
 lv_obj_t *page_home_create(lv_obj_t *parent)
 {
     const LayoutMetrics *m = lm_get();
-    const lv_font_t *fm = fa_get(m->fontMeta);
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_home_root = root;
     th_style_panel_flat(root, TH_BG, 0, 0);
 
-    int unit = m->H / 5;
-    int y = 0;
-    const char *nav5 = bs_auth_is_login() ? "我的" : "登录";
-    const char *k_nav[5] = { "首页", "热门", "动态", "搜索", nav5 };
-    for (int i = 0; i < 5; ++i) {
-        int hh = (i == 4) ? (m->H - 4 * unit) : unit;
-        lv_obj_t *b = lv_button_create(root);
-        th_style_btn_compact(b, i == g_cur_tab ? TH_ACCENT : TH_CARD, 0);
-        lv_obj_set_pos(b, 0, y);
-        lv_obj_set_size(b, m->navW, hh);
-        if (i < 4) {
-            lv_obj_set_style_border_side(b, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_width(b, 1, 0);
-            lv_obj_set_style_border_color(b, th_color(TH_BORDER), 0);
+    int gap = m->pad / 2;
+    if (gap < 2) gap = 2;
+    int item_w = m->navW - m->pad;
+    int item_h = lm_clampi((int)lroundf(34.0f * m->s), 30, 56);
+    g_nav_icon_sz = lm_clampi((int)lroundf(20.0f * m->s), 18, 36);
+    int pad_lr = (m->navW - item_w) / 2;
+
+    g_nav_bar = lv_obj_create(root);
+    th_style_panel_flat(g_nav_bar, TH_CARD, 0, 0);
+    lv_obj_set_pos(g_nav_bar, 0, 0);
+    lv_obj_set_size(g_nav_bar, m->navW, m->H);
+    lv_obj_set_style_border_side(g_nav_bar, LV_BORDER_SIDE_RIGHT, 0);
+    lv_obj_set_style_border_width(g_nav_bar, 1, 0);
+    lv_obj_set_style_border_color(g_nav_bar, th_color(TH_BORDER), 0);
+    lv_obj_add_flag(g_nav_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(g_nav_bar, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_nav_bar, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(g_nav_bar, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(g_nav_bar, th_color(TH_BORDER), LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_top(g_nav_bar, gap, 0);
+    lv_obj_set_style_pad_bottom(g_nav_bar, gap, 0);
+    lv_obj_set_style_pad_left(g_nav_bar, pad_lr, 0);
+    lv_obj_set_style_pad_right(g_nav_bar, pad_lr, 0);
+    lv_obj_set_flex_flow(g_nav_bar, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(g_nav_bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(g_nav_bar, gap, 0);
+
+    int logged_in = bs_auth_is_login();
+    for (int i = 0; i < HOME_NAV_COUNT; ++i) {
+        int act = (k_nav_slots[i].kind == 0 && k_nav_slots[i].arg == g_cur_tab);
+        lv_obj_t *b = lv_button_create(g_nav_bar);
+        th_style_btn_compact(b, act ? TH_ACCENT : TH_BG, 6);
+        lv_obj_set_size(b, item_w, item_h);
+        lv_obj_set_style_border_color(b, th_color(TH_BORDER), 0);
+        lv_obj_set_style_border_width(b, act ? 0 : 1, 0);
+
+        lv_obj_t *img = lv_image_create(b);
+        const lv_image_dsc_t *dsc = nav_icon_get_dsc(k_nav_slots[i].icon, g_nav_icon_sz, act);
+        if (dsc) lv_image_set_src(img, dsc);
+        lv_obj_center(img);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        g_nav_imgs[i] = img;
+
+        if (k_nav_slots[i].icon == NAV_ICON_USER && logged_in) {
+            int dot_sz = lm_clampi((int)lroundf(6.0f * m->s), 5, 10);
+            lv_obj_t *dot = lv_obj_create(b);
+            th_style_panel_flat(dot, TH_INFO, dot_sz / 2, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(0x46D160u), 0);
+            lv_obj_set_size(dot, dot_sz, dot_sz);
+            lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, -3, 3);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
         }
-        lv_obj_t *lbl = lv_label_create(b);
-        lv_label_set_text(lbl, k_nav[i]);
-        lv_obj_set_style_text_font(lbl, fm, 0);
-        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
-        lv_obj_center(lbl);
-        lv_obj_add_event_cb(b, nav_click_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_add_event_cb(b, nav_click_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
         g_nav_btns[i] = b;
         ui_dbg_rect("HOME_NAV", b);
-        y += hh;
+
+        if (i == 4) {
+            lv_obj_t *div = lv_obj_create(g_nav_bar);
+            th_style_panel_flat(div, TH_BORDER, 0, 0);
+            lv_obj_set_size(div, item_w - m->pad / 2, 1);
+            lv_obj_remove_flag(div, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+    if (g_nav_scroll_y > 0) {
+        lv_obj_update_layout(g_nav_bar);
+        lv_obj_scroll_to_y(g_nav_bar, g_nav_scroll_y, LV_ANIM_OFF);
     }
 
     g_sub_bar = lv_obj_create(root);
@@ -634,8 +715,13 @@ lv_obj_t *page_home_create(lv_obj_t *parent)
 
 void page_home_destroy(void)
 {
+    if (g_nav_bar) g_nav_scroll_y = lv_obj_get_scroll_y(g_nav_bar);
     free_card_covers();
-    for (int i = 0; i < 5; ++i) g_nav_btns[i] = NULL;
+    for (int i = 0; i < HOME_NAV_COUNT; ++i) {
+        g_nav_btns[i] = NULL;
+        g_nav_imgs[i] = NULL;
+    }
+    g_nav_bar = NULL;
     g_sub_bar = NULL;
     g_tape = NULL;
     g_home_root = NULL;
