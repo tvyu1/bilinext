@@ -25,7 +25,7 @@ static int g_cur_tab = 0;
 
 #ifndef HOST_TEST
 #define HOME_MAX_CARDS  48
-#define HOME_COVER_LRU  16
+#define HOME_COVER_LRU  HOME_MAX_CARDS
 #define HOME_MAX_DYN_UP 20
 #define HOME_NAV_COUNT  10
 

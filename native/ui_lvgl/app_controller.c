@@ -3728,6 +3728,17 @@ void app_ctrl_tick(void)
         page_cinema_set_danmaku(app_ctrl_danmaku_on());
         page_cinema_set_progress(pl_is_running() ? pl_master_pts_ms() : 0, dur_ms > 0 ? dur_ms : 180000LL);
     }
+    if (cur_page == PAGE_HOME && s_prev_page != PAGE_HOME && !f_dirty) {
+        uint32_t cur_gen = __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE);
+        pthread_mutex_lock(&g_app_mu);
+        for (int i = 0; i < APP_MAX_ITEMS; ++i) {
+            if (g_cov_slots[i].ready && g_cov_slots[i].bgra) {
+                g_cov_slots[i].gen = cur_gen;
+                g_cov_slots[i].delivered = 0;
+            }
+        }
+        pthread_mutex_unlock(&g_app_mu);
+    }
     s_prev_page = cur_page;
 
     if (f_dirty && cur_page == PAGE_HOME) {
