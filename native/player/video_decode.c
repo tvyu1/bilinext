@@ -11,6 +11,7 @@
 #include <libavutil/imgutils.h>
 #include <libyuv.h>
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,6 +30,10 @@ static int g_target_h = 0;
 static int g_dm_on = 1;
 static int64_t g_drop_since_ms = 0;
 static int64_t g_last_reseek_ms = 0;
+static int64_t g_last_reseek_vpts = INT64_MIN;
+static uint32_t g_rendered_count = 0;
+static int64_t g_last_render_ms = 0;
+static int g_abort_wait = 0;
 static uint32_t g_wait_count = 0;
 static uint32_t g_decoded_count = 0;
 static int g_clear_cnt = 2;
@@ -144,6 +149,27 @@ int vdec_danmaku_enabled(void)
     return __atomic_load_n(&g_dm_on, __ATOMIC_ACQUIRE);
 }
 
+void vdec_abort_wait(int on)
+{
+    __atomic_store_n(&g_abort_wait, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static int wait_until_audio_catches_up(int64_t vpts_ms, int max_wait_ms)
+{
+    int64_t start = mono_ms();
+    while (!__atomic_load_n(&g_abort_wait, __ATOMIC_ACQUIRE)) {
+        int64_t m = ac_master_ms();
+        if (m < 0) break;
+        int64_t diff = vpts_ms - m;
+        if (diff <= AV_AHEAD_HOLD_MS) break;
+        if (mono_ms() - start >= max_wait_ms) break;
+        int slice = diff > 20 ? 20 : (int)diff;
+        if (slice < 1) slice = 1;
+        sleep_ms(slice);
+    }
+    return __atomic_load_n(&g_abort_wait, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
 int vdec_open(const AVCodecParameters *par, AVRational tb)
 {
     if (!par) return -1;
@@ -187,8 +213,12 @@ int vdec_open(const AVCodecParameters *par, AVRational tb)
     g_tb = tb;
     g_drop_since_ms = 0;
     g_last_reseek_ms = 0;
+    g_last_reseek_vpts = INT64_MIN;
+    g_rendered_count = 0;
+    g_last_render_ms = 0;
     g_clear_cnt = 2;
     g_last_vp = (VpRect){ -1, -1, -1, -1 };
+    __atomic_store_n(&g_abort_wait, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wait_count, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_decoded_count, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_vd_mu);
@@ -330,6 +360,10 @@ int vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out)
     }
 
     while (avcodec_receive_frame(cc, fr) == 0) {
+        if (__atomic_load_n(&g_abort_wait, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_unlock(&g_vd_mu);
+            return 0;
+        }
         perf_record(PERF_DECODE, mono_ms() - t0);
         __atomic_add_fetch(&g_decoded_count, 1, __ATOMIC_RELAXED);
 
@@ -340,58 +374,102 @@ int vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out)
                               : 0;
 
         int64_t master = ac_master_ms();
+        int64_t d = (master >= 0) ? (vpts_ms - master) : 0;
+        int64_t now = mono_ms();
+
+        /* 首帧始终立即渲染，禁止起播阶段被丢帧或陷入 reseek 死循环导致长期黑屏 */
+        if (g_rendered_count == 0) {
+            cc->skip_frame = AVDISCARD_DEFAULT;
+            g_rendered_count = 1;
+            g_last_render_ms = now;
+            g_drop_since_ms = 0;
+            pthread_mutex_unlock(&g_vd_mu);
+            render_frame(fr, vpts_ms);
+            vdec_log("[T2.3] FIRST_VIDEO_RENDER vpts_ms=%" PRId64 " master_ms=%" PRId64,
+                     vpts_ms, master);
+            pthread_mutex_lock(&g_vd_mu);
+            t0 = mono_ms();
+            continue;
+        }
+
         int action = (master >= 0) ? pl_av_classify(vpts_ms, master) : AV_RENDER;
 
-        if (action == AV_DROP_NONREF) {
-            int64_t now = mono_ms();
-            if (g_drop_since_ms == 0) g_drop_since_ms = now;
-            else if (now - g_drop_since_ms > 200) {
-                action = AV_RESEEK;
+        if (master >= 0 && d > AV_AHEAD_HOLD_MS) {
+            g_drop_since_ms = 0;
+            if (d > 12000) {
+                /* 仅超大超前跳转（>12s）才考虑 reseek */
+                if (g_last_reseek_ms == 0 || now - g_last_reseek_ms >= 4000) {
+                    g_last_reseek_ms = now;
+                    g_last_reseek_vpts = vpts_ms;
+                    cc->skip_frame = AVDISCARD_DEFAULT;
+                    if (need_reseek_out) *need_reseek_out = 1;
+                    pthread_mutex_unlock(&g_vd_mu);
+                    return 0;
+                }
+            } else {
+                int max_w = (d > AV_AHEAD_CAP_MS) ? 12000 : 320;
+                cc->skip_frame = AVDISCARD_DEFAULT;
+                __atomic_add_fetch(&g_wait_count, 1, __ATOMIC_RELAXED);
+                pthread_mutex_unlock(&g_vd_mu);
+                int aborted = wait_until_audio_catches_up(vpts_ms, max_w);
+                if (!aborted) {
+                    render_frame(fr, vpts_ms);
+                }
+                pthread_mutex_lock(&g_vd_mu);
+                if (aborted) {
+                    pthread_mutex_unlock(&g_vd_mu);
+                    return 0;
+                }
+                g_rendered_count++;
+                g_last_render_ms = mono_ms();
+                t0 = mono_ms();
+                continue;
+            }
+        }
+
+        if (master >= 0 && d < -AV_BEHIND_DROP_MS) {
+            if (d < -2500) {
+                if (g_drop_since_ms == 0) g_drop_since_ms = now;
+                else if (now - g_drop_since_ms >= 1500 &&
+                         (g_last_reseek_ms == 0 || now - g_last_reseek_ms >= 4000) &&
+                         (g_last_reseek_vpts == INT64_MIN || vpts_ms > g_last_reseek_vpts + 1000)) {
+                    g_last_reseek_ms = now;
+                    g_last_reseek_vpts = vpts_ms;
+                    g_drop_since_ms = 0;
+                    cc->skip_frame = AVDISCARD_DEFAULT;
+                    if (need_reseek_out) *need_reseek_out = 1;
+                    pthread_mutex_unlock(&g_vd_mu);
+                    return 0;
+                }
+            } else {
                 g_drop_since_ms = 0;
             }
-        } else {
-            g_drop_since_ms = 0;
-        }
 
-        if (action == AV_RESEEK) {
-            int64_t now = mono_ms();
-            if (g_last_reseek_ms == 0 || now - g_last_reseek_ms >= 2000) {
-                g_last_reseek_ms = now;
-                cc->skip_frame = AVDISCARD_DEFAULT;
-                if (need_reseek_out) *need_reseek_out = 1;
+            cc->skip_frame = AVDISCARD_NONREF;
+            /* 追帧期间至少每 500ms 刷新一次画面，杜绝冻屏或黑屏 */
+            if (now - g_last_render_ms >= 500) {
+                g_rendered_count++;
+                g_last_render_ms = now;
                 pthread_mutex_unlock(&g_vd_mu);
-                return 0;
+                render_frame(fr, vpts_ms);
+                pthread_mutex_lock(&g_vd_mu);
             }
-            /* 冷却期内仅丢非参考帧追赶，避免重复 reseek 风暴 */
-            cc->skip_frame = AVDISCARD_NONREF;
             t0 = mono_ms();
             continue;
         }
 
-        if (action == AV_DROP_NONREF) {
-            cc->skip_frame = AVDISCARD_NONREF;
-            t0 = mono_ms();
-            continue;
-        }
-
+        g_drop_since_ms = 0;
         cc->skip_frame = AVDISCARD_DEFAULT;
-        if (action == AV_SKIP_SCALE) {
+        if (action == AV_SKIP_SCALE && (now - g_last_render_ms < 500)) {
             t0 = mono_ms();
             continue;
         }
 
-        if (action == AV_WAIT) {
-            int hold = pl_av_hold_ms(vpts_ms, master);
-            __atomic_add_fetch(&g_wait_count, 1, __ATOMIC_RELAXED);
-            pthread_mutex_unlock(&g_vd_mu);
-            if (hold > 0) sleep_ms(hold);
-            render_frame(fr, vpts_ms);
-            pthread_mutex_lock(&g_vd_mu);
-        } else {
-            pthread_mutex_unlock(&g_vd_mu);
-            render_frame(fr, vpts_ms);
-            pthread_mutex_lock(&g_vd_mu);
-        }
+        g_rendered_count++;
+        g_last_render_ms = now;
+        pthread_mutex_unlock(&g_vd_mu);
+        render_frame(fr, vpts_ms);
+        pthread_mutex_lock(&g_vd_mu);
         t0 = mono_ms();
     }
 
@@ -407,11 +485,16 @@ void vdec_flush(void)
         avcodec_flush_buffers(g_cc);
     }
     g_drop_since_ms = 0;
+    g_rendered_count = 0;
+    g_last_render_ms = 0;
+    g_last_reseek_vpts = INT64_MIN;
+    __atomic_store_n(&g_abort_wait, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_vd_mu);
 }
 
 void vdec_close(void)
 {
+    __atomic_store_n(&g_abort_wait, 1, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_vd_mu);
     if (g_frame) av_frame_free(&g_frame);
     if (g_cc) avcodec_free_context(&g_cc);
@@ -423,6 +506,9 @@ void vdec_close(void)
     g_last_h = 0;
     pthread_mutex_unlock(&g_last_mu);
     g_drop_since_ms = 0;
+    g_rendered_count = 0;
+    g_last_render_ms = 0;
+    g_last_reseek_vpts = INT64_MIN;
     pthread_mutex_unlock(&g_vd_mu);
 }
 

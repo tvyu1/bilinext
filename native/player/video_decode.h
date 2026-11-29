@@ -15,6 +15,7 @@ int      vdec_danmaku_enabled(void);
 int      vdec_open(const AVCodecParameters *par, AVRational tb);
 int      vdec_decode_packet(const AVPacket *pkt, int *need_reseek_out);
 void     vdec_flush(void);
+void     vdec_abort_wait(int on);
 void     vdec_close(void);
 uint32_t vdec_wait_count(void);
 uint32_t vdec_decoded_count(void);

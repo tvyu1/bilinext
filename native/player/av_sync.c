@@ -1,10 +1,5 @@
 #include "player/av_sync.h"
 
-#define AV_AHEAD_HOLD_MS   15
-#define AV_AHEAD_CAP_MS    300
-#define AV_BEHIND_SKIP_MS  30
-#define AV_BEHIND_DROP_MS  80
-
 int pl_av_classify(int64_t video_ms, int64_t master_ms)
 {
     int64_t d = video_ms - master_ms; /* 正 = 视频超前 */

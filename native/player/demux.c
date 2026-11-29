@@ -263,6 +263,22 @@ static int is_quit(void)
     return q;
 }
 
+static int pq_bytes(PacketQueue *q)
+{
+    pthread_mutex_lock(&q->mu);
+    int b = q->bytes;
+    pthread_mutex_unlock(&q->mu);
+    return b;
+}
+
+static int has_pending_seek(void)
+{
+    pthread_mutex_lock(&g_pl.mu);
+    int pending = g_pl.quit || g_pl.seek_req || g_pl.video_reseek_req;
+    pthread_mutex_unlock(&g_pl.mu);
+    return pending;
+}
+
 static void seek_format_ms(AVFormatContext *fmt, int stream_idx, int64_t ms, int flags)
 {
     if (!fmt || stream_idx < 0 || (unsigned)stream_idx >= fmt->nb_streams) return;
@@ -317,6 +333,8 @@ static void *net_thread_fn(void *arg)
     if (aborted) goto cleanup;
 
     AVFormatContext *a_fmt = (AVFormatContext *)a_fmt_v;
+    a_fmt->probesize = 256 * 1024;
+    a_fmt->max_analyze_duration = 500000;
     if (avformat_find_stream_info(a_fmt, NULL) < 0) {
         pl_log("[T2.1] DEMUX_STREAM_INFO_FAIL audio");
         goto fail_streams;
@@ -349,6 +367,8 @@ static void *net_thread_fn(void *arg)
             if (aborted) goto cleanup;
 
             v_fmt = (AVFormatContext *)v_fmt_v;
+            v_fmt->probesize = 256 * 1024;
+            v_fmt->max_analyze_duration = 500000;
             if (avformat_find_stream_info(v_fmt, NULL) >= 0) {
                 v_idx = av_find_best_stream(v_fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
             }
@@ -407,7 +427,7 @@ static void *net_thread_fn(void *arg)
             g_pl.video_reseek_req = 0;
         } else if (g_pl.video_reseek_req) {
             int64_t now = mono_ms();
-            if (last_vreseek_ms == 0 || now - last_vreseek_ms >= 2000) {
+            if (last_vreseek_ms == 0 || now - last_vreseek_ms >= 4000) {
                 do_vreseek = 1;
                 vseek_ms = g_pl.video_reseek_ms;
                 last_vreseek_ms = now;
@@ -418,6 +438,7 @@ static void *net_thread_fn(void *arg)
 
         if (do_seek) {
             pl_log("[T2.1] DEMUX_SEEK target_ms=%" PRId64, seek_ms);
+            vdec_abort_wait(1);
             pq_flush(&g_pl.audio_q);
             seek_format_ms(a_fmt, a_idx, seek_ms, AVSEEK_FLAG_BACKWARD);
             a_eof = (a_idx < 0);
@@ -429,8 +450,9 @@ static void *net_thread_fn(void *arg)
             last_vreseek_ms = mono_ms();
         } else if (do_vreseek && v_fmt && v_idx >= 0) {
             pl_log("[T2.4] AVSYNC_RESEEK target_ms=%" PRId64, vseek_ms);
+            vdec_abort_wait(1);
             pq_flush(&g_pl.video_q);
-            seek_format_ms(v_fmt, v_idx, vseek_ms, 0); /* 向前找 >= vseek_ms 的最近关键帧 */
+            seek_format_ms(v_fmt, v_idx, vseek_ms + 300, 0); /* 向前找 >= vseek_ms+300 的最近关键帧 */
             v_eof = 0;
         }
 
@@ -443,7 +465,9 @@ static void *net_thread_fn(void *arg)
             continue;
         }
 
-        if (!a_eof) {
+        int ab = pq_bytes(&g_pl.audio_q);
+        int vb = pq_bytes(&g_pl.video_q);
+        if (!a_eof && (v_eof || ab < 64 * 1024 || ab <= vb)) {
             AVPacket *pkt = av_packet_alloc();
             if (!pkt) break;
             int64_t t0 = mono_ms();
@@ -460,26 +484,32 @@ static void *net_thread_fn(void *arg)
             }
         }
 
-        if (!v_eof && !is_quit()) {
-            AVPacket *pkt = av_packet_alloc();
-            if (!pkt) break;
-            int64_t t0 = mono_ms();
-            int rc = av_read_frame(v_fmt, pkt);
-            perf_record(PERF_DEMUX, mono_ms() - t0);
-            if (rc < 0) {
-                av_packet_free(&pkt);
-                v_eof = 1;
-                pq_set_eof(&g_pl.video_q);
-            } else if (pkt->stream_index == v_idx) {
-                if (pq_push(&g_pl.video_q, pkt) != 0) break;
-            } else {
-                av_packet_free(&pkt);
+        if (!v_eof && !has_pending_seek()) {
+            int vburst = (vb < 256 * 1024) ? 4 : 1;
+            for (int vi = 0; vi < vburst && !v_eof && !has_pending_seek(); ++vi) {
+                AVPacket *pkt = av_packet_alloc();
+                if (!pkt) break;
+                int64_t t0 = mono_ms();
+                int rc = av_read_frame(v_fmt, pkt);
+                perf_record(PERF_DEMUX, mono_ms() - t0);
+                if (rc < 0) {
+                    av_packet_free(&pkt);
+                    v_eof = 1;
+                    pq_set_eof(&g_pl.video_q);
+                } else if (pkt->stream_index == v_idx) {
+                    if (pq_push(&g_pl.video_q, pkt) != 0) {
+                        v_eof = 1;
+                        break;
+                    }
+                } else {
+                    av_packet_free(&pkt);
+                }
             }
         }
 
         /* 单核 CPU 上预读缓冲充足时让出调度片，优先保障解码与渲染（C-24） */
-        if (g_pl.audio_q.bytes > 256 * 1024 &&
-            (!cfg.has_video || g_pl.video_q.bytes > 512 * 1024)) {
+        if (pq_bytes(&g_pl.audio_q) > 256 * 1024 &&
+            (!cfg.has_video || pq_bytes(&g_pl.video_q) > 512 * 1024)) {
             sleep_ms(5);
         }
     }
@@ -717,7 +747,7 @@ static void *video_thread_fn(void *arg)
         uint32_t c = __atomic_add_fetch(&g_pl.v_pkts, 1, __ATOMIC_RELAXED);
         if (c == 1) pl_log("[T2.1] FIRST_VIDEO_PKT size=%d", pkt->size);
 
-        if (last_serial != 0 && ser != last_serial) {
+        if ((last_serial != 0 && ser != last_serial) || (last_serial == 0 && ser > 1)) {
             vdec_flush();
         }
         last_serial = ser;
@@ -834,6 +864,7 @@ int pl_stop(void)
     }
 
     g_pl.quit = 1;
+    vdec_abort_wait(1);
     if (g_pl.is_file_src) {
         if (g_pl.audio_op) avio_file_abort(g_pl.audio_op);
         if (g_pl.video_op) avio_file_abort(g_pl.video_op);
@@ -885,6 +916,7 @@ int pl_seek(int64_t ms)
     if (ms < 0) ms = 0;
     g_pl.seek_target_ms = ms;
     g_pl.seek_req = 1;
+    vdec_abort_wait(1);
     pthread_cond_broadcast(&g_pl.net_cv);
     pthread_mutex_unlock(&g_pl.mu);
     return 0;

@@ -805,6 +805,14 @@ static void *play_worker_fn(void *arg)
             pthread_mutex_unlock(&g_app_mu);
         }
 
+        /* 等待首帧视频解码后再下载雪碧图，避免起播阶段在单核设备上抢占带宽与 CPU */
+        for (int wi = 0; wi < 30; ++wi) {
+            if (!pl_is_running() || vdec_decoded_count() > 0) break;
+            struct timespec ts = { 0, 50 * 1000000L };
+            nanosleep(&ts, NULL);
+        }
+        if (!pl_is_running()) return NULL;
+
         /* 后台加载雪碧图索引与首张缩略图张 */
         char vs_url[256];
         snprintf(vs_url, sizeof vs_url, BS_EP_VIDEOSHOT_FMT, bvid, (long long)cid);
