@@ -134,6 +134,7 @@ static int g_open_offline = 0;
 static int g_is_offline_play = 0;
 static int g_triple_state = 0;
 static int g_cache_state = 0; /* 0=未缓存 1=缓存中 2=已缓存 */
+static int g_pl_err_shown = 0;
 
 static char *g_vs_json = NULL;
 static uint8_t *g_vs_jpg = NULL;
@@ -874,6 +875,7 @@ static void open_video_internal(const char *bvid, int64_t cid, const char *title
     pthread_mutex_unlock(&g_app_mu);
 
     g_last_hb_ms = 0;
+    g_pl_err_shown = 0;
     page_cinema_set_meta(title ? title : bvid);
     pg_podcast_set_meta(title ? title : bvid, up ? up : "UP主");
     ui_show(PAGE_PLAYER);
@@ -1348,7 +1350,17 @@ void app_ctrl_tick(void)
     }
     if ((ui_current() == PAGE_PLAYER || ui_current() == PAGE_CINEMA || ui_current() == PAGE_PODCAST) &&
         pl_is_running()) {
-        if (ui_current() == PAGE_PLAYER && vdec_decoded_count() > 0) {
+        if (pl_has_error() && !g_pl_err_shown) {
+            g_pl_err_shown = 1;
+            pthread_mutex_lock(&g_app_mu);
+            snprintf(g_pl_status, sizeof g_pl_status, "视频流连接失败，请重试");
+            pthread_mutex_unlock(&g_app_mu);
+            if (ui_current() == PAGE_PLAYER) {
+                pg_player_set_meta(t, u, "视频流连接失败，请重试");
+                pg_player_set_video_ready(0);
+            }
+        }
+        if (ui_current() == PAGE_PLAYER && !g_pl_err_shown && vdec_decoded_count() > 0) {
             pg_player_set_video_ready(1);
         }
         uint32_t now = lv_tick_get();

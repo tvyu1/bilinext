@@ -915,6 +915,14 @@ int pl_is_running(void)
     return r;
 }
 
+int pl_has_error(void)
+{
+    pthread_mutex_lock(&g_pl.mu);
+    int e = g_pl.streams_err;
+    pthread_mutex_unlock(&g_pl.mu);
+    return e;
+}
+
 int pl_thread_count(void)
 {
     pthread_mutex_lock(&g_pl.mu);

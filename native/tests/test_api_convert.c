@@ -29,4 +29,18 @@ void test_api_convert(void)
     CHECK_EQ_INT(strcmp(cfg.video_url, "https://v.m4s?a=1&b=2"), 0);
     CHECK_EQ_INT(strcmp(cfg.video_backup, "https://vb.m4s?x=1&y=2"), 0);
     CHECK_EQ_INT(strcmp(cfg.audio_url, "https://a.m4s?c=3&d=4"), 0);
+
+    /* 4. PCDN 降权，优先选用 backupUrl 中的官方 bilivideo.com CDN 节点 */
+    const char *pcdn_js =
+        "{\"code\":0,\"data\":{\"timelength\":120000,\"dash\":{"
+        "\"video\":[{\"id\":16,\"codecs\":\"avc1.640033\","
+        "\"baseUrl\":\"https://xy171.mcdn.bilivideo.cn:8082/v.m4s\","
+        "\"backupUrl\":[\"https://edge.mountaintoys.cn:4483/vb1.m4s\",\"https://cn-zjhz-cm-01-08.bilivideo.com/v_cdn.m4s?k=1\\u0026t=2\"]}],"
+        "\"audio\":[{\"id\":30216,\"codecs\":\"mp4a.40.2\","
+        "\"baseUrl\":\"https://xy220.mcdn.bilivideo.cn:8082/a.m4s\","
+        "\"backupUrl\":[\"https://b.edge.mountaintoys.cn:4483/ab1.m4s\",\"https://cn-zjhz-cm-01-08.bilivideo.com/a_cdn.m4s\"]}]"
+        "}}}";
+    CHECK_EQ_INT(bs_playurl_to_config(pcdn_js, 360, &cfg, err, sizeof err), 0);
+    CHECK_EQ_INT(strcmp(cfg.video_url, "https://cn-zjhz-cm-01-08.bilivideo.com/v_cdn.m4s?k=1&t=2"), 0);
+    CHECK_EQ_INT(strcmp(cfg.audio_url, "https://cn-zjhz-cm-01-08.bilivideo.com/a_cdn.m4s"), 0);
 }

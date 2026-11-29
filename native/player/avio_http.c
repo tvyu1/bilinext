@@ -126,13 +126,29 @@ static int xfer_progress_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
     return 0;
 }
 
+static void log_url_host(const char *tag, CURLcode rc, long http, int64_t pos, const char *url)
+{
+    char host[64] = { 0 };
+    const char *p = url ? strstr(url, "://") : NULL;
+    p = p ? (p + 3) : url;
+    if (p) {
+        size_t i = 0;
+        while (p[i] && p[i] != '/' && i < sizeof(host) - 1) {
+            host[i] = p[i];
+            i++;
+        }
+        host[i] = '\0';
+    }
+    pl_log("[T2.1] %s rc=%d http=%ld pos=%" PRId64 " host=%s", tag, (int)rc, http, pos, host);
+}
+
 static int fetch_chunk(HttpAvio *h, int64_t start)
 {
     if (!h || !h->curl || !h->chunk_buf) return AVERROR(EINVAL);
     if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) return AVERROR_EXIT;
     if (h->size > 0 && start >= h->size) return AVERROR_EOF;
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
         if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) return AVERROR_EXIT;
 
         const char *target = (h->use_backup && h->backup[0]) ? h->backup : h->url;
@@ -152,11 +168,12 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
         curl_easy_setopt(h->curl, CURLOPT_URL, target);
         curl_easy_setopt(h->curl, CURLOPT_HTTPHEADER, h->headers);
         curl_easy_setopt(h->curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+        curl_easy_setopt(h->curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
         curl_easy_setopt(h->curl, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(h->curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(h->curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+        curl_easy_setopt(h->curl, CURLOPT_CONNECTTIMEOUT_MS, 4500L);
         curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-        curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_TIME, 3L);
+        curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_TIME, 5L);
         curl_easy_setopt(h->curl, CURLOPT_RANGE, range_str);
         curl_easy_setopt(h->curl, CURLOPT_WRITEFUNCTION, write_chunk_cb);
         curl_easy_setopt(h->curl, CURLOPT_WRITEDATA, &sink);
@@ -181,12 +198,18 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
                             (http_code != 0 && http_code != 200 && http_code != 206);
         if (need_failover) {
             if (!h->use_backup && h->backup[0]) {
-                pl_log("[T2.1] AVIO_FAILOVER rc=%d http=%ld pos=%" PRId64, (int)rc, http_code, start);
+                log_url_host("AVIO_FAILOVER", rc, http_code, start, target);
                 h->use_backup = 1;
                 h->chunk_len = 0;
                 continue;
             }
-            pl_log("[T2.1] AVIO_ERR rc=%d http=%ld pos=%" PRId64, (int)rc, http_code, start);
+            if (attempt < 2) {
+                log_url_host("AVIO_RETRY", rc, http_code, start, target);
+                if (h->backup[0] && h->use_backup) h->use_backup = 0;
+                h->chunk_len = 0;
+                continue;
+            }
+            log_url_host("AVIO_ERR", rc, http_code, start, target);
             return AVERROR(EIO);
         }
 
