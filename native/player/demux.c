@@ -5,6 +5,7 @@
 #include "player/avio_file.h"
 #include "player/perf_stat.h"
 #include "player/video_decode.h"
+#include "bridge/lifecycle.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavcodec/packet.h>
@@ -555,16 +556,54 @@ fail_streams:
     goto cleanup;
 }
 
+static int is_paused(void)
+{
+    return ls_current() == LS_PAUSED;
+}
+
+static int wait_while_paused(int *ao_ok, int64_t *wall_anchor, int64_t *written_frames)
+{
+    if (!is_paused()) return 0;
+    while (is_paused() && !is_quit()) {
+        sleep_ms(15);
+    }
+    *wall_anchor = mono_ms();
+    *written_frames = 0;
+    if (is_quit()) return 1;
+    if (ao_ok && *ao_ok) {
+        (void)ao_open(44100, 2);
+    }
+    return 0;
+}
+
 static void write_pcm_paced(const int16_t *pcm, int frames, int ao_ok,
                             int64_t *wall_anchor_ms, int64_t *written_frames)
 {
     static int wr_samples = 0;
     static int64_t wr_sum_ms = 0;
     if (frames <= 0) return;
+    if (is_paused()) {
+        while (is_paused() && !is_quit()) sleep_ms(15);
+        *wall_anchor_ms = mono_ms();
+        *written_frames = 0;
+        if (is_quit()) return;
+        if (ao_ok) (void)ao_open(44100, 2);
+    }
     if (ao_ok) {
         int64_t t0 = mono_ms();
         int wr = ao_write(pcm, frames);
+        if (wr < 0 && ls_audio_allowed()) {
+            (void)ao_open(44100, 2);
+            wr = ao_write(pcm, frames);
+        }
         int64_t dt = mono_ms() - t0;
+        if (wr == 0 && !ls_audio_allowed()) {
+            return;
+        }
+        if (wr < 0) {
+            ac_on_output(frames, 44100);
+            wr = frames;
+        }
         if (wr > 0) {
             *written_frames += wr;
             if (wr_samples < 10) {
@@ -641,6 +680,10 @@ static void *audio_thread_fn(void *arg)
     float cur_speed = 1.0f;
 
     while (!is_quit()) {
+        if (is_paused()) {
+            if (wait_while_paused(&ao_ok, &wall_anchor, &written_frames)) break;
+            continue;
+        }
         AVPacket *pkt = NULL;
         uint32_t ser = 0;
         int prc = pq_pop(&g_pl.audio_q, &pkt, &ser);
@@ -667,6 +710,7 @@ static void *audio_thread_fn(void *arg)
 
         if (avcodec_send_packet(cc, pkt) >= 0) {
             while (avcodec_receive_frame(cc, fr) == 0 && !is_quit()) {
+                if (wait_while_paused(&ao_ok, &wall_anchor, &written_frames)) break;
                 if (!anchored) {
                     int64_t pts = fr->best_effort_timestamp;
                     if (pts == AV_NOPTS_VALUE) pts = fr->pts;
@@ -704,6 +748,7 @@ static void *audio_thread_fn(void *arg)
                         sonicWriteShortToStream(sonic, pcm_buf, out_frames);
                         int rd;
                         while ((rd = sonicReadShortFromStream(sonic, sonic_out, 8192)) > 0) {
+                            if (wait_while_paused(&ao_ok, &wall_anchor, &written_frames)) break;
                             write_pcm_paced(sonic_out, rd, ao_ok, &wall_anchor, &written_frames);
                         }
                     } else {
@@ -743,6 +788,11 @@ static void *video_thread_fn(void *arg)
 
     uint32_t last_serial = 0;
     while (!is_quit()) {
+        if (is_paused()) {
+            while (is_paused() && !is_quit()) sleep_ms(15);
+            if (is_quit()) break;
+            continue;
+        }
         AVPacket *pkt = NULL;
         uint32_t ser = 0;
         int prc = pq_pop(&g_pl.video_q, &pkt, &ser);
@@ -782,6 +832,7 @@ static void *video_thread_fn(void *arg)
 int pl_start(const PlayConfig *cfg)
 {
     if (!cfg || !cfg->audio_url[0]) return -1;
+    if (ls_current() == LS_PAUSED) ls_transition(LS_APP_SHOW);
 
     pthread_mutex_lock(&g_pl.mu);
     if (g_pl.running) {
@@ -867,6 +918,7 @@ fail:
 
 int pl_stop(void)
 {
+    if (ls_current() == LS_PAUSED) ls_transition(LS_APP_SHOW);
     pthread_mutex_lock(&g_pl.mu);
     if (!g_pl.running && !g_pl.net_started && !g_pl.audio_started && !g_pl.video_started) {
         pthread_mutex_unlock(&g_pl.mu);

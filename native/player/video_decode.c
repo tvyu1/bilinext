@@ -159,6 +159,11 @@ static int wait_until_audio_catches_up(int64_t vpts_ms, int max_wait_ms)
 {
     int64_t start = mono_ms();
     while (!__atomic_load_n(&g_abort_wait, __ATOMIC_ACQUIRE)) {
+        if (ls_current() == LS_PAUSED) {
+            start = mono_ms();
+            sleep_ms(15);
+            continue;
+        }
         int64_t m = ac_master_ms();
         if (m < 0) break;
         int64_t diff = vpts_ms - m;

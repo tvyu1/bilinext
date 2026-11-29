@@ -37,6 +37,22 @@ void test_layout_metrics(void)
     CHECK_EQ_INT(lm_get()->videoW, 346);
     CHECK_EQ_INT(lm_get()->videoH, 195);
 
+    /* A7 Pro 1020x240 适配校验 */
+    lm_update(1020, 240);
+    CHECK_EQ_INT(lm_get()->W, 1020);
+    CHECK_EQ_INT(lm_get()->H, 240);
+    CHECK_EQ_INT(lm_get()->videoW, 427);
+    CHECK_EQ_INT(lm_get()->videoH, 240);
+    CHECK_EQ_INT(lm_get()->navW, 61);
+    CHECK_EQ_INT(lm_get()->barH, 31);
+    CHECK_EQ_INT(lm_get()->cardW, 249);
+    CHECK_EQ_INT(lm_get()->coverH, 140);
+    CHECK_EQ_INT(lm_get()->fontTitle, 18);
+    CHECK_EQ_INT(lm_get()->fontBody, 17);
+    CHECK_EQ_INT(lm_get()->fontMeta, 14);
+    CHECK_EQ_INT(lm_get()->dmFont, 19);
+    CHECK_EQ_INT(lm_get()->trackCount, 7);
+
     /* 恢复 640x172 以免影响后续测试 */
     lm_update(640, 172);
 }

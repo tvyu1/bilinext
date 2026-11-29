@@ -29,5 +29,22 @@ void test_card_fit(void)
         CHECK(ulen >= slen && strcmp(url + ulen - slen, exp_suf) == 0);
     }
     printf("CARD_PASS 8/8\n");
+
+    /* A7 Pro 1020x240 横向卡片适配 */
+    lm_update(1020, 240);
+    {
+        const LayoutMetrics *m = lm_get();
+        double cards = (double)(m->W - m->navW - m->pad) / (double)(m->cardW + m->pad);
+        CHECK(cards >= 3.0 && cards <= 4.0);
+        HomeItem it = { 1, "BV1GJ411x7h7", "t", "http://i0.hdslb.com/a.jpg", "up", 60, 0 };
+        char url[256];
+        char exp_suf[64];
+        snprintf(exp_suf, sizeof exp_suf, "@%dw_%dh_1c.jpg", m->cardW, m->coverH);
+        CHECK(page_home_cover_url(url, sizeof url, &it, m->cardW, m->coverH) != NULL);
+        size_t ulen = strlen(url);
+        size_t slen = strlen(exp_suf);
+        CHECK(ulen >= slen && strcmp(url + ulen - slen, exp_suf) == 0);
+    }
+
     lm_update(640, 172);
 }

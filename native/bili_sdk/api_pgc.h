@@ -4,7 +4,7 @@
 #include "player/play_config.h"
 #include <stdint.h>
 
-#define BS_PGC_MAX_EPS 64
+#define BS_PGC_MAX_EPS 256
 
 typedef struct {
     int64_t ep_id;

@@ -6,6 +6,8 @@
 #include "bili_sdk/api_space.h"
 #include "bili_sdk/api_pgc.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void test_api_convert(void)
@@ -57,15 +59,40 @@ void test_api_convert(void)
         "\"stat\":{\"view\":1000,\"like\":200,\"coin\":50,\"favorite\":30},"
         "\"pages\":[{\"cid\":901,\"page\":1,\"part\":\"P1 Intro\",\"duration\":120},"
         "{\"cid\":902,\"page\":2,\"part\":\"P2 Body\",\"duration\":180}]}}";
-    BsVideoDetail det;
-    CHECK_EQ_INT(bs_parse_video_detail_json(view_js, &det), 0);
-    CHECK(det.aid == 123456);
-    CHECK_EQ_INT(strcmp(det.bvid, "BV1VIEW00001"), 0);
-    CHECK_EQ_INT(strcmp(det.up, "UPTest"), 0);
-    CHECK_EQ_INT(det.duration_s, 300);
-    CHECK_EQ_INT(det.page_cnt, 2);
-    CHECK_EQ_INT(det.pages[1].cid, 902);
-    CHECK_EQ_INT(strcmp(det.pages[1].part, "P2 Body"), 0);
+    BsVideoDetail *det = (BsVideoDetail *)calloc(1, sizeof *det);
+    CHECK(det != NULL);
+    CHECK_EQ_INT(bs_parse_video_detail_json(view_js, det), 0);
+    CHECK(det->aid == 123456);
+    CHECK_EQ_INT(strcmp(det->bvid, "BV1VIEW00001"), 0);
+    CHECK_EQ_INT(strcmp(det->up, "UPTest"), 0);
+    CHECK_EQ_INT(det->duration_s, 300);
+    CHECK_EQ_INT(det->page_cnt, 2);
+    CHECK_EQ_INT(det->pages[1].cid, 902);
+    CHECK_EQ_INT(strcmp(det->pages[1].part, "P2 Body"), 0);
+
+    /* 5b. 超过 32P 的多P解析（验证 100P 可完整保留，上限 256P） */
+    {
+        size_t cap = 16384;
+        char *big_js = (char *)malloc(cap);
+        CHECK(big_js != NULL);
+        if (big_js) {
+            int off = snprintf(big_js, cap,
+                               "{\"code\":0,\"data\":{\"aid\":777,\"bvid\":\"BV1BIGPART01\",\"cid\":1001,\"title\":\"100P\",\"duration\":6000,\"pages\":[");
+            for (int pi = 1; pi <= 100; ++pi) {
+                off += snprintf(big_js + off, cap - (size_t)off,
+                                "%s{\"cid\":%d,\"page\":%d,\"part\":\"Part%d\",\"duration\":60}",
+                                pi > 1 ? "," : "", 1000 + pi, pi, pi);
+            }
+            snprintf(big_js + off, cap - (size_t)off, "]}}");
+            CHECK_EQ_INT(bs_parse_video_detail_json(big_js, det), 0);
+            CHECK_EQ_INT(det->page_cnt, 100);
+            CHECK_EQ_INT(det->pages[99].cid, 1100);
+            CHECK_EQ_INT(det->pages[99].page, 100);
+            CHECK_EQ_INT(strcmp(det->pages[99].part, "Part100"), 0);
+            free(big_js);
+        }
+    }
+    free(det);
 
     /* 6. player/wbi/v2 断点毫秒与字幕预留解析 */
     BsPlayInfo pi;
@@ -225,14 +252,16 @@ void test_api_convert(void)
     CHECK(fmore == 1 && fws[0].mid == 99);
 
     /* 13. PGC 剧集、360P 播放地址、大会员受限文案与追番列表 */
-    BsPgcSeason pgc;
+    BsPgcSeason *pgc = (BsPgcSeason *)calloc(1, sizeof *pgc);
+    CHECK(pgc != NULL);
     const char *pgc_js =
         "{\"code\":0,\"result\":{\"season_id\":28281,\"title\":\"测试番剧\",\"evaluate\":\"剧情简介\","
         "\"rating\":{\"score\":9.5},\"new_ep\":{\"index_show\":\"全12话\"},\"user_status\":{\"follow\":1},"
         "\"episodes\":[{\"id\":45678,\"aid\":111,\"cid\":222,\"bvid\":\"BV1PGC1\",\"title\":\"1\",\"long_title\":\"第一话\",\"duration\":1440000,\"status\":2}]}}";
-    CHECK_EQ_INT(bs_parse_pgc_season_json(pgc_js, &pgc), 0);
-    CHECK(pgc.season_id == 28281 && pgc.is_followed == 1 && pgc.ep_cnt == 1);
-    CHECK(pgc.eps[0].ep_id == 45678 && pgc.eps[0].dur_s == 1440);
+    CHECK_EQ_INT(bs_parse_pgc_season_json(pgc_js, pgc), 0);
+    CHECK(pgc->season_id == 28281 && pgc->is_followed == 1 && pgc->ep_cnt == 1);
+    CHECK(pgc->eps[0].ep_id == 45678 && pgc->eps[0].dur_s == 1440);
+    free(pgc);
 
     int64_t pgc_last_ms = 0;
     char pgc_err[128] = { 0 };

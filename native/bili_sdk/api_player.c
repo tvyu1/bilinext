@@ -549,14 +549,24 @@ static int fetch_video_detail_common(const char *bvid, int64_t aid, BsVideoDetai
                     if (!obj || obj >= rb) break;
                     const char *end = json_find_obj_end(obj, rb);
                     if (!end) break;
+                    size_t olen = (size_t)(end - obj + 1);
+                    char *sub = (char *)malloc(olen + 1u);
+                    if (!sub) break;
+                    memcpy(sub, obj, olen);
+                    sub[olen] = '\0';
                     BsVideoPage *pg = &out->pages[out->page_cnt];
                     memset(pg, 0, sizeof *pg);
-                    json_lite_get_i64(obj, "cid", &pg->cid);
-                    json_lite_get_int(obj, "page", &pg->page);
-                    json_lite_get_int(obj, "duration", &pg->duration_s);
-                    json_lite_get_str(obj, "part", pg->part, sizeof pg->part);
+                    json_lite_get_i64(sub, "cid", &pg->cid);
+                    json_lite_get_int(sub, "page", &pg->page);
+                    json_lite_get_int(sub, "duration", &pg->duration_s);
+                    json_lite_get_str(sub, "part", pg->part, sizeof pg->part);
                     json_unescape_utf8(pg->part);
-                    if (pg->cid > 0) out->page_cnt++;
+                    free(sub);
+                    if (pg->cid > 0) {
+                        if (!pg->part[0]) snprintf(pg->part, sizeof pg->part, "P%d",
+                                                   pg->page > 0 ? pg->page : (out->page_cnt + 1));
+                        out->page_cnt++;
+                    }
                     cur = end + 1;
                 }
             }

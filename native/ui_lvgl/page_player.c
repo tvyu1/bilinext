@@ -95,7 +95,7 @@ static int g_cmt_sub_mode = 0;
 static int g_dm_lp_sup = 0;
 static int g_like_lp_sup = 0;
 
-static PlayerListEntry g_parts_cache[64];
+static PlayerListEntry g_parts_cache[BS_MAX_PARTS];
 static int g_parts_cnt = 0;
 static int g_parts_cur = 0;
 static PlayerListEntry g_rel_cache[12];
@@ -536,9 +536,11 @@ static void populate_list_scroll(void)
 
     int row_w = lv_obj_get_width(g_list_scroll) - 8;
     if (row_w < m->navW * 2) row_w = m->navW * 2;
+    lv_obj_t *active_btn = NULL;
     for (int i = 0; i < cnt; ++i) {
         lv_obj_t *b = lv_button_create(g_list_scroll);
         int active = (g_list_mode == 0 && i == g_parts_cur);
+        if (active) active_btn = b;
         th_style_btn_compact(b, active ? TH_ACCENT : TH_CARD, 4);
         lv_obj_set_size(b, row_w, m->barH + 4);
         lv_obj_set_style_border_color(b, th_color(TH_BORDER), 0);
@@ -557,6 +559,10 @@ static void populate_list_scroll(void)
         lv_obj_set_style_text_color(l, lv_color_white(), 0);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 4, 0);
         lv_obj_set_user_data(b, (void *)(intptr_t)i);
+    }
+    if (active_btn && g_list_mode == 0 && g_parts_cur > 0) {
+        lv_obj_update_layout(g_list_scroll);
+        lv_obj_scroll_to_view(active_btn, LV_ANIM_OFF);
     }
 }
 
@@ -722,7 +728,7 @@ void pg_player_set_cache_state(int state)
 void pg_player_set_parts(const PlayerListEntry *parts, int n, int cur_idx)
 {
 #ifndef HOST_TEST
-    g_parts_cnt = (parts && n > 0) ? (n < 64 ? n : 64) : 0;
+    g_parts_cnt = (parts && n > 0) ? (n < BS_MAX_PARTS ? n : BS_MAX_PARTS) : 0;
     if (g_parts_cnt > 0) memcpy(g_parts_cache, parts, (size_t)g_parts_cnt * sizeof(PlayerListEntry));
     g_parts_cur = (cur_idx >= 0 && cur_idx < g_parts_cnt) ? cur_idx : 0;
     if (g_list_part_lbl) lv_label_set_text_fmt(g_list_part_lbl, g_pgc_mode ? "选集(%d)" : "分P(%d)", g_parts_cnt);
@@ -1056,6 +1062,11 @@ void pg_player_set_progress(int64_t pos_ms, int64_t dur_ms)
     g_bar_dur = dur_ms;
 
 #ifndef HOST_TEST
+    int lp = (ls_current() == LS_PAUSED) ? 1 : 0;
+    if (lp != g_paused) {
+        g_paused = lp;
+        if (g_pause_lbl) lv_label_set_text(g_pause_lbl, g_paused ? "继续" : "暂停");
+    }
     if (g_bar) {
         lv_bar_set_range(g_bar, 0, (int32_t)dur_ms);
         lv_bar_set_value(g_bar, (int32_t)p, LV_ANIM_OFF);

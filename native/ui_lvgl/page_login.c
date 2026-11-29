@@ -1525,8 +1525,10 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     int hbtn_w = m->navW + 4;
     int left_w = inner_w - 2 * hbtn_w - qbtn_w - 2 * cgap - m->pad;
     if (left_w < m->navW * 3) left_w = m->navW * 3;
-    int title_w = lm_clampi(left_w * 32 / 100, 92, 150);
-    g_cache_bar_w = lm_clampi(left_w * 30 / 100, 68, 160);
+    int title_w = lm_clampi(left_w * 32 / 100, 92, 240);
+    g_cache_bar_w = lm_clampi(left_w * 30 / 100, 68, 240);
+    int cap_h = (m->barH >= 28) ? 8 : 6;
+    int cap_r = cap_h / 2;
 
     g_cache_hdr = lv_label_create(g_cache_view);
     lv_label_set_text(g_cache_hdr, "离线缓存 · 0 个");
@@ -1537,17 +1539,17 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_cache_hdr, lv_color_white(), 0);
 
     g_cache_bar_bg = lv_obj_create(g_cache_view);
-    th_style_panel_flat(g_cache_bar_bg, TH_BG, 3, 0);
-    lv_obj_set_pos(g_cache_bar_bg, title_w + 4, (hdr_h - 6) / 2);
-    lv_obj_set_size(g_cache_bar_bg, g_cache_bar_w, 6);
+    th_style_panel_flat(g_cache_bar_bg, TH_BG, cap_r, 0);
+    lv_obj_set_pos(g_cache_bar_bg, title_w + 4, (hdr_h - cap_h) / 2);
+    lv_obj_set_size(g_cache_bar_bg, g_cache_bar_w, cap_h);
     lv_obj_set_style_border_color(g_cache_bar_bg, th_color(TH_BORDER), 0);
     lv_obj_set_style_border_width(g_cache_bar_bg, 1, 0);
     lv_obj_set_style_clip_corner(g_cache_bar_bg, true, 0);
 
     g_cache_bar_fill = lv_obj_create(g_cache_bar_bg);
-    th_style_panel_flat(g_cache_bar_fill, TH_INFO, 3, 0);
+    th_style_panel_flat(g_cache_bar_fill, TH_INFO, cap_r, 0);
     lv_obj_set_pos(g_cache_bar_fill, 0, 0);
-    lv_obj_set_size(g_cache_bar_fill, 0, 6);
+    lv_obj_set_size(g_cache_bar_fill, 0, cap_h);
 
     int stat_x = title_w + 4 + g_cache_bar_w + 6;
     int stat_w = left_w - title_w - g_cache_bar_w - 10;

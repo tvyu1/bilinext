@@ -4,7 +4,7 @@
 #include "player/play_config.h"
 #include <stdint.h>
 
-#define BS_MAX_PARTS      32
+#define BS_MAX_PARTS      256
 #define BS_MAX_SUBTITLES  4
 #define BS_MAX_AI_OUTLINE 16
 

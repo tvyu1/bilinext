@@ -1429,8 +1429,9 @@ static void *play_worker_fn(void *arg)
     }
 
     if (is_pgc) {
-        BsPgcSeason season;
-        if (bs_pgc_season_detail(season_id, ep_id, &season) != 0 || season.ep_cnt <= 0) {
+        BsPgcSeason *season = (BsPgcSeason *)calloc(1, sizeof *season);
+        if (!season || bs_pgc_season_detail(season_id, ep_id, season) != 0 || season->ep_cnt <= 0) {
+            free(season);
             pthread_mutex_lock(&g_app_mu);
             if (gen == g_play_gen) {
                 snprintf(g_pl_status, sizeof g_pl_status, "获取番剧/影视详情失败");
@@ -1439,60 +1440,64 @@ static void *play_worker_fn(void *arg)
             pthread_mutex_unlock(&g_app_mu);
             return NULL;
         }
-        if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) return NULL;
+        if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+            free(season);
+            return NULL;
+        }
 
         int picked = 0;
         if (ep_id > 0) {
-            for (int i = 0; i < season.ep_cnt; ++i) {
-                if (season.eps[i].ep_id == ep_id) { picked = i; break; }
+            for (int i = 0; i < season->ep_cnt; ++i) {
+                if (season->eps[i].ep_id == ep_id) { picked = i; break; }
             }
         }
-        const BsPgcEpisode *ep = &season.eps[picked];
+        const BsPgcEpisode *ep = &season->eps[picked];
         ep_id = ep->ep_id;
         cid = ep->cid;
         aid = ep->aid;
         if (ep->bvid[0]) snprintf(bvid, sizeof bvid, "%s", ep->bvid);
         if (ep->dur_s > 0) cur_dur_ms = (int64_t)ep->dur_s * 1000LL;
 
-        int followed = season.is_followed;
-        if (bs_auth_is_login() && season.season_id > 0) {
+        int64_t log_sid = season->season_id;
+        int followed = season->is_followed;
+        if (bs_auth_is_login() && season->season_id > 0) {
             int uf = 0;
-            if (bs_pgc_user_status(season.season_id, &uf) == 0) followed = uf;
+            if (bs_pgc_user_status(season->season_id, &uf) == 0) followed = uf;
         }
 
         pthread_mutex_lock(&g_app_mu);
         if (gen == g_play_gen) {
-            g_pgc_season = season;
-            g_open_season_id = season.season_id;
+            g_pgc_season = *season;
+            g_open_season_id = season->season_id;
             g_open_ep_id = ep_id;
             g_open_cid = cid;
             g_open_aid = aid;
             if (bvid[0]) snprintf(g_open_bvid, sizeof g_open_bvid, "%s", bvid);
-            if (ep->long_title[0]) snprintf(g_pl_title, sizeof g_pl_title, "%s %s - %s", ep->title, ep->long_title, season.title);
-            else snprintf(g_pl_title, sizeof g_pl_title, "%s - %s", ep->title, season.title);
-            snprintf(g_pgc_badge, sizeof g_pgc_badge, "%s %s", season.score_str, season.index_show);
+            if (ep->long_title[0]) snprintf(g_pl_title, sizeof g_pl_title, "%s %s - %s", ep->title, ep->long_title, season->title);
+            else snprintf(g_pl_title, sizeof g_pl_title, "%s - %s", ep->title, season->title);
+            snprintf(g_pgc_badge, sizeof g_pgc_badge, "%s %s", season->score_str, season->index_show);
             snprintf(g_pl_up, sizeof g_pl_up, "%s", g_pgc_badge[1] ? g_pgc_badge : "番剧/影视");
-            snprintf(g_aux_desc, sizeof g_aux_desc, "%s", season.evaluate);
+            snprintf(g_aux_desc, sizeof g_aux_desc, "%s", season->evaluate);
             g_pgc_followed = followed;
-            g_part_cnt = season.ep_cnt < BS_PGC_MAX_EPS ? season.ep_cnt : BS_PGC_MAX_EPS;
+            g_part_cnt = season->ep_cnt < BS_PGC_MAX_EPS ? season->ep_cnt : BS_PGC_MAX_EPS;
             g_part_idx = picked;
             for (int i = 0; i < g_part_cnt; ++i) {
                 memset(&g_parts[i], 0, sizeof g_parts[i]);
-                snprintf(g_parts[i].bvid, sizeof g_parts[i].bvid, "%s", season.eps[i].bvid);
-                g_parts[i].cid = season.eps[i].cid;
-                g_parts[i].ep_id = season.eps[i].ep_id;
-                if (season.eps[i].long_title[0]) {
+                snprintf(g_parts[i].bvid, sizeof g_parts[i].bvid, "%s", season->eps[i].bvid);
+                g_parts[i].cid = season->eps[i].cid;
+                g_parts[i].ep_id = season->eps[i].ep_id;
+                if (season->eps[i].long_title[0]) {
                     snprintf(g_parts[i].title, sizeof g_parts[i].title, "%s %s",
-                             season.eps[i].title, season.eps[i].long_title);
+                             season->eps[i].title, season->eps[i].long_title);
                 } else {
-                    snprintf(g_parts[i].title, sizeof g_parts[i].title, "%s", season.eps[i].title);
+                    snprintf(g_parts[i].title, sizeof g_parts[i].title, "%s", season->eps[i].title);
                 }
-                if (season.eps[i].badge[0]) {
-                    snprintf(g_parts[i].sub, sizeof g_parts[i].sub, "[%s]", season.eps[i].badge);
+                if (season->eps[i].badge[0]) {
+                    snprintf(g_parts[i].sub, sizeof g_parts[i].sub, "[%s]", season->eps[i].badge);
                 } else {
                     snprintf(g_parts[i].sub, sizeof g_parts[i].sub, "第%d话", i + 1);
                 }
-                g_parts[i].dur_s = season.eps[i].dur_s;
+                g_parts[i].dur_s = season->eps[i].dur_s;
             }
             g_pl_dur_ms = cur_dur_ms;
             g_parts_dirty = 1;
@@ -1501,13 +1506,14 @@ static void *play_worker_fn(void *arg)
             g_player_dirty = 1;
         }
         pthread_mutex_unlock(&g_app_mu);
+        free(season);
 
         dm_clear();
         sub_clear();
         char perr[128] = { 0 };
         int rc = bs_pgc_play_begin(ep_id, cid, aid, 16, explicit_start_ms, perr, sizeof perr);
         app_log("[APP] PGC_PLAY sid=%lld ep=%lld cid=%lld rc=%d err=%s",
-                (long long)season.season_id, (long long)ep_id, (long long)cid, rc, perr);
+                (long long)log_sid, (long long)ep_id, (long long)cid, rc, perr);
         pthread_mutex_lock(&g_app_mu);
         if (gen == g_play_gen) {
             if (rc == 0) {
@@ -1564,40 +1570,45 @@ static void *play_worker_fn(void *arg)
     }
 
     /* 优先级 1：拉取详情+分P（支持 av 号与 BV 号） */
-    BsVideoDetail detail;
-    memset(&detail, 0, sizeof detail);
-    int drc = (!bvid[0] && aid > 0) ? bs_video_detail_by_aid(aid, &detail)
-                                    : bs_video_detail(bvid, &detail);
-    if (drc == 0) {
-        aid = detail.aid;
-        if (!bvid[0] && detail.bvid[0]) snprintf(bvid, sizeof bvid, "%s", detail.bvid);
-        if (cid <= 0) cid = detail.cid;
-        if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) return NULL;
+    int64_t up_mid = 0;
+    BsVideoDetail *detail = (BsVideoDetail *)calloc(1, sizeof *detail);
+    int drc = detail ? ((!bvid[0] && aid > 0) ? bs_video_detail_by_aid(aid, detail)
+                                             : bs_video_detail(bvid, detail))
+                     : -1;
+    if (drc == 0 && detail) {
+        aid = detail->aid;
+        up_mid = detail->up_mid;
+        if (!bvid[0] && detail->bvid[0]) snprintf(bvid, sizeof bvid, "%s", detail->bvid);
+        if (cid <= 0) cid = detail->cid;
+        if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+            free(detail);
+            return NULL;
+        }
 
         pthread_mutex_lock(&g_app_mu);
         if (gen == g_play_gen) {
             snprintf(g_open_bvid, sizeof g_open_bvid, "%s", bvid);
-            if (detail.title[0]) snprintf(g_pl_title, sizeof g_pl_title, "%s", detail.title);
-            if (detail.up[0]) snprintf(g_pl_up, sizeof g_pl_up, "%s", detail.up);
-            g_pl_up_mid = detail.up_mid;
-            snprintf(g_aux_desc, sizeof g_aux_desc, "%s", detail.desc);
+            if (detail->title[0]) snprintf(g_pl_title, sizeof g_pl_title, "%s", detail->title);
+            if (detail->up[0]) snprintf(g_pl_up, sizeof g_pl_up, "%s", detail->up);
+            g_pl_up_mid = detail->up_mid;
+            snprintf(g_aux_desc, sizeof g_aux_desc, "%s", detail->desc);
             g_part_cnt = 0;
             g_part_idx = 0;
-            int pc = detail.page_cnt < BS_MAX_PARTS ? detail.page_cnt : BS_MAX_PARTS;
+            int pc = detail->page_cnt < BS_MAX_PARTS ? detail->page_cnt : BS_MAX_PARTS;
             for (int i = 0; i < pc; ++i) {
                 snprintf(g_parts[i].bvid, sizeof g_parts[i].bvid, "%s", bvid);
-                g_parts[i].cid = detail.pages[i].cid;
+                g_parts[i].cid = detail->pages[i].cid;
                 g_parts[i].ep_id = 0;
-                snprintf(g_parts[i].title, sizeof g_parts[i].title, "%s", detail.pages[i].part);
-                snprintf(g_parts[i].sub, sizeof g_parts[i].sub, "P%d", detail.pages[i].page > 0 ? detail.pages[i].page : (i + 1));
-                g_parts[i].dur_s = detail.pages[i].duration_s;
+                snprintf(g_parts[i].title, sizeof g_parts[i].title, "%s", detail->pages[i].part);
+                snprintf(g_parts[i].sub, sizeof g_parts[i].sub, "P%d", detail->pages[i].page > 0 ? detail->pages[i].page : (i + 1));
+                g_parts[i].dur_s = detail->pages[i].duration_s;
                 if (g_parts[i].cid == cid) {
                     g_part_idx = i;
                     if (g_parts[i].dur_s > 0) cur_dur_ms = (int64_t)g_parts[i].dur_s * 1000LL;
                 }
             }
             g_part_cnt = pc;
-            if (cur_dur_ms <= 0 && detail.duration_s > 0) cur_dur_ms = (int64_t)detail.duration_s * 1000LL;
+            if (cur_dur_ms <= 0 && detail->duration_s > 0) cur_dur_ms = (int64_t)detail->duration_s * 1000LL;
             g_pl_dur_ms = cur_dur_ms;
             g_parts_dirty = 1;
             g_aux_dirty = 1;
@@ -1605,6 +1616,7 @@ static void *play_worker_fn(void *arg)
         }
         pthread_mutex_unlock(&g_app_mu);
     }
+    free(detail);
 
     if (cid <= 0) {
         pthread_mutex_lock(&g_app_mu);
@@ -1753,7 +1765,7 @@ static void *play_worker_fn(void *arg)
         int tcnt = bs_video_tags(bvid, cid, tags, 12);
         BsAiSummary ai;
         memset(&ai, 0, sizeof ai);
-        bs_ai_conclusion(bvid, cid, detail.up_mid, &ai);
+        bs_ai_conclusion(bvid, cid, up_mid, &ai);
         if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&g_app_mu);
             if (gen == g_play_gen) {

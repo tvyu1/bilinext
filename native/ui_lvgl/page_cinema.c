@@ -261,6 +261,11 @@ void page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms)
 {
     g_cn_pos = pos_ms > 0 ? pos_ms : 0;
     g_cn_dur = dur_ms > 0 ? dur_ms : 0;
+    int lp = (ls_current() == LS_PAUSED) ? 1 : 0;
+    if (lp != g_paused) {
+        g_paused = lp;
+        if (g_pause_lbl) lv_label_set_text(g_pause_lbl, g_paused ? "继续" : "暂停");
+    }
     if (!g_time_lbl) return;
     char t1[16], t2[16], full[40];
     pg_player_format_ms(pos_ms, t1, sizeof t1);

@@ -71,6 +71,7 @@ static int g_vmin, g_vmax;            /* 控件范围 */
 static int g_gain_num = 256, g_gain_den = 256;  /* 软件增益（Q8），默认 1.0 */
 static int g_vol_last = -1;
 
+static pthread_mutex_t g_ao_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_backend = AO_BACKEND_NONE;
 static int g_last_err;
 static int g_rate = 44100;
@@ -658,7 +659,7 @@ int ao_probe(void)
     return g_backend;
 }
 
-int ao_open(int rate, int channels)
+static int ao_open_locked(int rate, int channels)
 {
     if (rate <= 0) rate = 44100;
     if (channels <= 0) channels = 2;
@@ -695,6 +696,14 @@ int ao_open(int rate, int channels)
         return -2;
     }
     return -1;   /* HOST 后端本实现不提供播放 */
+}
+
+int ao_open(int rate, int channels)
+{
+    pthread_mutex_lock(&g_ao_mu);
+    int rc = ao_open_locked(rate, channels);
+    pthread_mutex_unlock(&g_ao_mu);
+    return rc;
 }
 
 static int ao_write_backend(const int16_t *pcm, int frames)
@@ -782,12 +791,32 @@ int ao_write(const int16_t *pcm, int frames)
 {
     if (!pcm || frames <= 0) return -1;
     if (!ls_audio_allowed()) return 0;        /* C-43：状态机不放行则静默丢帧 */
+    pthread_mutex_lock(&g_ao_mu);
+    if (!ls_audio_allowed()) {
+        pthread_mutex_unlock(&g_ao_mu);
+        return 0;
+    }
+    int closed = (g_backend == AO_BACKEND_NONE) ||
+                 (g_backend == AO_BACKEND_HOST && !g_host_ready) ||
+                 (g_backend == AO_BACKEND_ALSA && !g_ta_pcm && !g_alsa_pcm);
+    if (closed) {
+        int r = g_rate > 0 ? g_rate : 44100;
+        int ch = g_channels > 0 ? g_channels : 2;
+        int orc = ao_open_locked(r, ch);
+        ao_log("[T1.6] ao_write auto-reopen %dHz/%dch rc=%d", r, ch, orc);
+        if (orc != 0) {
+            pthread_mutex_unlock(&g_ao_mu);
+            return -1;
+        }
+    }
+    int rate = g_rate > 0 ? g_rate : 44100;
     int n = ao_write_backend(pcm, frames);
-    if (n > 0) ac_on_output(n, g_rate);
+    pthread_mutex_unlock(&g_ao_mu);
+    if (n > 0) ac_on_output(n, rate);
     return n;
 }
 
-void ao_close(void)
+static void ao_close_locked(void)
 {
     if (g_host_ready) host_close();
     if (g_ta_pcm) {
@@ -800,6 +829,13 @@ void ao_close(void)
         g_alsa_pcm = NULL;
         ao_log("[T1.6] ao_close 释放 alsa 句柄");
     }
+}
+
+void ao_close(void)
+{
+    pthread_mutex_lock(&g_ao_mu);
+    ao_close_locked();
+    pthread_mutex_unlock(&g_ao_mu);
 }
 
 /* 直接设置软件增益（percent 0..100）。供 JS 侧读取系统音量后下推（T1.6 / C-32）。 */
