@@ -10,8 +10,29 @@
 #ifndef HOST_TEST
 #include <curl/curl.h>
 #include "player/demux.h"
+#include <stdarg.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#define CP_CHUNK_BYTES (512LL * 1024LL)
 
 static int g_cp_abort = 0;
+
+static void cp_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    mkdir("/userdisk/bilipen", 0755);
+    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
+    if (!f) return;
+    fputs(buf, f);
+    fputc('\n', f);
+    fclose(f);
+}
 
 void cp_abort_downloads(int on)
 {
@@ -116,102 +137,237 @@ static void sanitize_json_field(const char *src, char *dst, size_t cap)
 typedef struct {
     FILE *fp;
     int64_t written;
+    int64_t limit;
 } CpFileSink;
+
+typedef struct {
+    int64_t total_size;
+} CpHdrInfo;
+
+static size_t cp_file_hdr_cb(char *buffer, size_t size, size_t nitems, void *userdata)
+{
+    CpHdrInfo *hi = (CpHdrInfo *)userdata;
+    size_t total = size * nitems;
+    if (!hi || total < 14) return total;
+    if (strncasecmp(buffer, "Content-Range:", 14) == 0) {
+        char line[128];
+        size_t n = total < sizeof(line) - 1 ? total : sizeof(line) - 1;
+        memcpy(line, buffer, n);
+        line[n] = '\0';
+        const char *slash = strchr(line, '/');
+        if (slash && slash[1] && slash[1] != '*') {
+            char *endp = NULL;
+            long long parsed = strtoll(slash + 1, &endp, 10);
+            if (endp != slash + 1 && parsed > 0) {
+                hi->total_size = (int64_t)parsed;
+            }
+        }
+    }
+    return total;
+}
 
 static size_t cp_file_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     CpFileSink *s = (CpFileSink *)userdata;
     size_t n = size * nmemb;
     if (!s || !s->fp || n == 0) return 0;
-    size_t w = fwrite(ptr, 1, n, s->fp);
+    if (s->limit > 0 && s->written >= s->limit) return 0;
+    size_t want = n;
+    if (s->limit > 0 && s->written + (int64_t)want > s->limit) {
+        want = (size_t)(s->limit - s->written);
+    }
+    size_t w = fwrite(ptr, 1, want, s->fp);
     s->written += (int64_t)w;
     return w;
 }
 
-static int cp_download_track_file(const char *url, const char *bvid, int64_t cid, int kind,
+static int cp_download_track_file(const char *primary_url, const char *backup_url,
+                                  const char *bvid, int64_t cid, int kind,
                                   int64_t max_bytes, int64_t total_size)
 {
-    if (!url || !url[0] || !bvid || !bvid[0] || cid <= 0 || max_bytes <= 0) return -1;
+    if (!primary_url || !primary_url[0] || !bvid || !bvid[0] || cid <= 0 || max_bytes <= 0) return -1;
     uint8_t dummy = 0;
     if (cs_write_segment(bvid, cid, kind, 0, &dummy, 0) != 0) return -1;
     char path[640];
     if (cs_segment_path(bvid, cid, kind, path, sizeof path) != 0) return -1;
 
     FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-
-    int64_t end = max_bytes - 1;
-    if (total_size > 0 && end >= total_size) end = total_size - 1;
+    if (!f) {
+        cp_log("[CP] FAIL fopen kind=%d path=%s", kind, path);
+        return -1;
+    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
         fclose(f);
         return -1;
     }
-    CpFileSink sink = { f, 0 };
-    char range[64];
-    snprintf(range, sizeof range, "0-%lld", (long long)end);
 
     struct curl_slist *hdrs = NULL;
     hdrs = curl_slist_append(hdrs, "Referer: " BS_REFERER_DEFAULT);
     hdrs = curl_slist_append(hdrs, "User-Agent: " BS_USER_AGENT);
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
-    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 120000L);
-    curl_easy_setopt(curl, CURLOPT_RANGE, range);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_file_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cp_xfer_cb);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    int64_t cap_bytes = max_bytes;
+    if (total_size > 0 && total_size < cap_bytes) cap_bytes = total_size;
+    int64_t known_total = total_size > 0 ? total_size : 0;
+    int64_t off = 0;
+    int use_backup = 0;
+    int failed = 0;
 
-    CURLcode rc = curl_easy_perform(curl);
-    long http = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    while (off < cap_bytes) {
+        if (known_total > 0 && off >= known_total) break;
+        if (__atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE)) {
+            failed = 1;
+            break;
+        }
+
+        int64_t chunk_want = CP_CHUNK_BYTES;
+        if (off + chunk_want > cap_bytes) chunk_want = cap_bytes - off;
+        if (known_total > 0 && off + chunk_want > known_total) chunk_want = known_total - off;
+        if (chunk_want <= 0) break;
+
+        int chunk_ok = 0;
+        int eof_done = 0;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (__atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE)) break;
+            const char *target = (use_backup && backup_url && backup_url[0]) ? backup_url : primary_url;
+            if (!target || !target[0]) break;
+
+            int64_t end = off + chunk_want - 1;
+            char range[64];
+            snprintf(range, sizeof range, "%" PRId64 "-%" PRId64, off, end);
+
+            fseek(f, (long)off, SEEK_SET);
+            CpFileSink sink = { f, off, cap_bytes };
+            CpHdrInfo hinfo = { known_total };
+
+            curl_easy_reset(curl);
+            curl_easy_setopt(curl, CURLOPT_URL, target);
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+            curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 8L);
+            curl_easy_setopt(curl, CURLOPT_RANGE, range);
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_file_write_cb);
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+            curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cp_file_hdr_cb);
+            curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hinfo);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cp_xfer_cb);
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+
+            CURLcode rc = curl_easy_perform(curl);
+            long http = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+            if (hinfo.total_size > 0) {
+                known_total = hinfo.total_size;
+                if (known_total < cap_bytes) cap_bytes = known_total;
+            }
+            if (http == 416 && off > 0) {
+                eof_done = 1;
+                chunk_ok = 1;
+                break;
+            }
+            int64_t got = sink.written - off;
+            if (rc == CURLE_OK && (http == 200 || http == 206) && got > 0) {
+                off = sink.written;
+                if (http == 200 || (got < chunk_want && known_total <= 0) ||
+                    (known_total > 0 && off >= known_total)) {
+                    eof_done = 1;
+                }
+                chunk_ok = 1;
+                break;
+            }
+            cp_log("[CP] CHUNK_ERR kind=%d off=%" PRId64 " att=%d rc=%d http=%ld got=%" PRId64,
+                   kind, off, attempt, (int)rc, http, got);
+            if (backup_url && backup_url[0]) use_backup = !use_backup;
+        }
+
+        /* 若首块 Range 请求全部异常，回退尝试一次无 Range 全量直取（受 cap_bytes 限制） */
+        if (!chunk_ok && off == 0 && !__atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE)) {
+            fseek(f, 0L, SEEK_SET);
+            CpFileSink sink = { f, 0, cap_bytes };
+            curl_easy_reset(curl);
+            curl_easy_setopt(curl, CURLOPT_URL, primary_url);
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+            curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 8L);
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_file_write_cb);
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cp_xfer_cb);
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+            CURLcode rc = curl_easy_perform(curl);
+            long http = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+            if ((rc == CURLE_OK || sink.written == cap_bytes) && (http == 200 || http == 206) && sink.written > 0) {
+                off = sink.written;
+                chunk_ok = 1;
+                eof_done = 1;
+            } else {
+                cp_log("[CP] GET_FALLBACK_ERR kind=%d rc=%d http=%ld got=%" PRId64,
+                       kind, (int)rc, http, sink.written);
+            }
+        }
+
+        if (!chunk_ok) {
+            failed = 1;
+            break;
+        }
+        if (eof_done) break;
+    }
+
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
     fclose(f);
 
-    if (__atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE) ||
-        rc != CURLE_OK || (http != 200 && http != 206) || sink.written <= 0) {
+    if (failed || __atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE) || off <= 0) {
         return -1;
     }
-    return (int)sink.written;
+    return (int)off;
 }
 
 int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const char *up,
                          const PlayConfig *online_cfg, int64_t max_bytes_per_track)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !online_cfg || !online_cfg->audio_url[0]) return -1;
-    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : (24LL * 1024LL * 1024LL);
+    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : (64LL * 1024LL * 1024LL);
 
-    int a_len = cp_download_track_file(online_cfg->audio_url, bvid, cid, 0, want, online_cfg->audio_size);
-    if (a_len <= 0 && online_cfg->audio_backup[0]) {
-        a_len = cp_download_track_file(online_cfg->audio_backup, bvid, cid, 0, want, online_cfg->audio_size);
+    int a_len = cp_download_track_file(online_cfg->audio_url, online_cfg->audio_backup,
+                                       bvid, cid, 0, want, online_cfg->audio_size);
+    if (a_len <= 0) {
+        cp_log("[CP] FAIL audio bvid=%s cid=%lld", bvid, (long long)cid);
+        cs_delete_task(bvid, cid);
+        return -1;
     }
-    if (a_len <= 0) return -1;
 
     char ap[640], amd5[33];
     int64_t asz = 0;
-    if (cs_segment_path(bvid, cid, 0, ap, sizeof ap) != 0) return -1;
-    if (cs_compute_md5_file(ap, amd5, &asz) != 0) return -1;
+    if (cs_segment_path(bvid, cid, 0, ap, sizeof ap) != 0 ||
+        cs_compute_md5_file(ap, amd5, &asz) != 0) {
+        cp_log("[CP] FAIL audio_md5 bvid=%s cid=%lld", bvid, (long long)cid);
+        cs_delete_task(bvid, cid);
+        return -1;
+    }
 
     char vp[640] = { 0 }, vmd5[33] = { 0 };
     int64_t vsz = 0;
     int has_vid = 0;
     if (online_cfg->has_video && online_cfg->video_url[0]) {
-        int v_len = cp_download_track_file(online_cfg->video_url, bvid, cid, 1, want, online_cfg->video_size);
-        if (v_len <= 0 && online_cfg->video_backup[0]) {
-            v_len = cp_download_track_file(online_cfg->video_backup, bvid, cid, 1, want, online_cfg->video_size);
-        }
+        int v_len = cp_download_track_file(online_cfg->video_url, online_cfg->video_backup,
+                                           bvid, cid, 1, want, online_cfg->video_size);
         if (v_len > 0 && cs_segment_path(bvid, cid, 1, vp, sizeof vp) == 0 &&
             cs_compute_md5_file(vp, vmd5, &vsz) == 0) {
             has_vid = 1;
+        } else {
+            cp_log("[CP] FAIL video bvid=%s cid=%lld v_len=%d", bvid, (long long)cid, v_len);
         }
     }
 
@@ -220,7 +376,10 @@ int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const
     sanitize_json_field((up && up[0]) ? up : "UP主", sup, sizeof sup);
 
     char *manifest = (char *)malloc(4096);
-    if (!manifest) return -1;
+    if (!manifest) {
+        cs_delete_task(bvid, cid);
+        return -1;
+    }
     if (has_vid) {
         snprintf(manifest, 4096,
                  "{\"bvid\":\"%s\",\"cid\":%" PRId64 ",\"dur_ms\":%" PRId64 ","
@@ -239,11 +398,14 @@ int cp_cache_stream_meta(const char *bvid, int64_t cid, const char *title, const
     }
     int mw = cs_manifest_write(bvid, cid, manifest);
     free(manifest);
-    if (mw != 0) return -1;
-
-    if (cs_task_upsert(bvid, cid, 1, asz + vsz) != 0) return -1;
-    if (cs_verify(bvid, cid) != 0) return -1;
+    if (mw != 0 || cs_task_upsert(bvid, cid, 1, asz + vsz) != 0 || cs_verify(bvid, cid) != 0) {
+        cp_log("[CP] FAIL verify_or_db bvid=%s cid=%lld mw=%d", bvid, (long long)cid, mw);
+        cs_delete_task(bvid, cid);
+        return -1;
+    }
     cs_lru_evict(cs_get_quota_bytes());
+    cp_log("[CP] OK bvid=%s cid=%lld audio=%lld video=%lld",
+           bvid, (long long)cid, (long long)asz, (long long)vsz);
     return 0;
 }
 

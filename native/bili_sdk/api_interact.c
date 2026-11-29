@@ -476,6 +476,12 @@ int bs_toview_del(int64_t aid)
     snprintf(form, sizeof form, "resources=%" PRId64 "&csrf=%s", aid, jct ? jct : "");
     char *js = NULL;
     int rc = bs_http_post_json(BS_EP_TOVIEW_DELS, NULL, form, &js);
+    int prc = parse_api_code_and_free(rc, js);
+    if (prc == 0) return 0;
+
+    snprintf(form, sizeof form, "aid=%" PRId64 "&csrf=%s", aid, jct ? jct : "");
+    js = NULL;
+    rc = bs_http_post_json(BS_EP_TOVIEW_DEL, NULL, form, &js);
     return parse_api_code_and_free(rc, js);
 }
 

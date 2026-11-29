@@ -1280,7 +1280,8 @@ static void open_video_internal(const char *bvid, int64_t cid, const char *title
     g_rel_like = 0;
     g_rel_coin = 0;
     g_rel_fav = 0;
-    g_rel_toview = 0;
+    g_rel_toview = (preserve_queue && g_queue_kind == 1) ? 1 : 0;
+    int init_toview = g_rel_toview;
     g_interact_dirty = 1;
     g_cache_state = offline ? 2 : cached;
     snprintf(g_pl_title, sizeof g_pl_title, "%s", title ? title : bvid);
@@ -1319,7 +1320,7 @@ static void open_video_internal(const char *bvid, int64_t cid, const char *title
     pg_player_set_video_ready(0);
     pg_player_set_speed(k_speeds[g_speed_idx]);
     pg_player_set_danmaku(vdec_danmaku_enabled());
-    pg_player_set_interact_state(0, 0, 0, 0);
+    pg_player_set_interact_state(0, 0, 0, init_toview);
     pg_player_set_cache_state(offline ? 2 : cached);
     pg_player_set_parts(NULL, 0, 0);
     pg_player_set_related(NULL, 0);
@@ -1435,7 +1436,7 @@ static void *interact_worker_fn(void *arg)
     int rc = -1;
     if (kind == 0) rc = bs_like_video(aid, val);
     else if (kind == 1) rc = bs_coin_video(aid, 1, 0);
-    else if (kind == 2) rc = bs_toview_add(aid, bv);
+    else if (kind == 2) rc = val ? bs_toview_add(aid, bv) : bs_toview_del(aid);
     else if (kind == 3) rc = bs_triple(aid);
 
     app_log("[APP] INTERACT kind=%d aid=%lld val=%d rc=%d", kind, (long long)aid, val, rc);
@@ -1449,8 +1450,8 @@ static void *interact_worker_fn(void *arg)
                 g_rel_coin = (g_rel_coin < 2) ? (g_rel_coin + 1) : 2;
                 snprintf(g_pl_status, sizeof g_pl_status, "投币成功!");
             } else if (kind == 2) {
-                g_rel_toview = 1;
-                snprintf(g_pl_status, sizeof g_pl_status, "已加入稍后再看");
+                g_rel_toview = val ? 1 : 0;
+                snprintf(g_pl_status, sizeof g_pl_status, val ? "已加入稍后再看" : "已取消稍后再看");
             } else if (kind == 3) {
                 g_rel_like = 1;
                 if (g_rel_coin == 0) g_rel_coin = 2;
@@ -1521,7 +1522,8 @@ void app_ctrl_coin(void)
 
 void app_ctrl_toview_add(void)
 {
-    launch_interact(2, 1);
+    int next = g_rel_toview ? 0 : 1;
+    launch_interact(2, next);
 }
 
 void app_ctrl_triple(void)
@@ -1850,7 +1852,7 @@ static void *cache_worker_fn(void *arg)
 {
     CacheJob *job = (CacheJob *)arg;
     int rc = cp_cache_stream_meta(job->bvid, job->cid, job->title, job->up,
-                                  &job->cfg, 24LL * 1024LL * 1024LL);
+                                  &job->cfg, 64LL * 1024LL * 1024LL);
     app_log("[APP] CACHE bvid=%s cid=%lld rc=%d", job->bvid, (long long)job->cid, rc);
     pthread_mutex_lock(&g_app_mu);
     if (strcmp(g_open_bvid, job->bvid) == 0 && g_open_cid == job->cid) {
@@ -1919,6 +1921,7 @@ void app_ctrl_cache_current(void)
     g_player_dirty = 1;
     pthread_mutex_unlock(&g_app_mu);
 
+    cp_abort_downloads(0);
     if (pthread_create(&g_cache_th, NULL, cache_worker_fn, job) == 0) {
         g_cache_th_active = 1;
     } else {

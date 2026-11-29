@@ -41,6 +41,7 @@
 #define BS_EP_HISTORY_CURSOR_FMT "https://api.bilibili.com/x/web-interface/history/cursor?type=archive&ps=%d&max=%lld&view_at=%lld"
 #define BS_EP_TOVIEW_WBI_FMT     "https://api.bilibili.com/x/v2/history/toview/web?%s"
 #define BS_EP_TOVIEW_ADD         "https://api.bilibili.com/x/v2/history/toview/add"
+#define BS_EP_TOVIEW_DEL         "https://api.bilibili.com/x/v2/history/toview/del"
 #define BS_EP_TOVIEW_DELS        "https://api.bilibili.com/x/v2/history/toview/v2/dels"
 
 #define BS_EP_REPLY_FMT       "https://api.bilibili.com/x/v2/reply?type=1&oid=%lld&root=%lld&sort=2"
