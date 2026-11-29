@@ -24,12 +24,12 @@ int ls_release_keep_screen_on(void)
 
 LifecycleState ls_current(void)
 {
-    return g_state;
+    return (LifecycleState)__atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
 }
 
 void ls_reset(void)
 {
-    g_state = LS_APP_DESTROY;
+    __atomic_store_n(&g_state, LS_APP_DESTROY, __ATOMIC_RELEASE);
     g_podcast = 0;
     g_keep_screen_cb = 0;
     g_audio_stop_cb = 0;
@@ -40,8 +40,8 @@ int ls_boot(void)
 {
     /* 重建语义：只有从 DESTROY 出发才算"重新 init"；
      * 其它状态重复 init 属于幂等（C-22），由调用方保持原状态。 */
-    if (g_state != LS_APP_DESTROY) return -1;
-    g_state = LS_APP_SHOW;
+    if (ls_current() != LS_APP_DESTROY) return -1;
+    __atomic_store_n(&g_state, LS_APP_SHOW, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -57,7 +57,7 @@ int ls_is_podcast_mode(void)
 
 int ls_transition(LifecycleState next)
 {
-    LifecycleState cur = g_state;
+    LifecycleState cur = ls_current();
 
     if (next < LS_APP_SHOW || next > LS_PAUSED) return -1;
 
@@ -70,6 +70,8 @@ int ls_transition(LifecycleState next)
     switch (cur) {
     case LS_APP_SHOW:
         if (next == LS_APP_HIDE || next == LS_APP_DESTROY || next == LS_PAUSED) {
+            /* 先原子落态使 ls_audio_allowed() 立即为 0，再关音频防写入线程重开 */
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
                 ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
@@ -77,47 +79,47 @@ int ls_transition(LifecycleState next)
             } else if (next == LS_PAUSED) {
                 if (g_audio_stop_cb) g_audio_stop_cb();
             }
-            g_state = next;
             return 0;
         }
         if (next == LS_SCREEN_OFF_AUDIO) {
             if (!g_podcast) return -1;                /* 非播客模式禁止"前台直接息屏续播" */
-            g_state = next;
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             return 0;
         }
         return -1;
 
     case LS_APP_HIDE:
         if (next == LS_APP_SHOW || next == LS_APP_DESTROY) {
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             if (next == LS_APP_DESTROY) {
                 ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
                 if (g_touch_stop_cb) g_touch_stop_cb();
             }
-            g_state = next;
             return 0;
         }
         return -1;
 
     case LS_PAUSED:
         if (next == LS_APP_SHOW || next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
                 ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
                 if (g_touch_stop_cb) g_touch_stop_cb();
             }
-            g_state = next;
             return 0;
         }
         if (next == LS_SCREEN_OFF_AUDIO) {
             if (!g_podcast) return -1;
-            g_state = next;
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             return 0;
         }
         return -1;
 
     case LS_SCREEN_OFF_AUDIO:
         if (next == LS_PAUSED || next == LS_APP_SHOW || next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+            __atomic_store_n(&g_state, next, __ATOMIC_RELEASE);
             if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
                 ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
@@ -125,7 +127,6 @@ int ls_transition(LifecycleState next)
             } else if (next == LS_PAUSED) {
                 if (g_audio_stop_cb) g_audio_stop_cb();
             }
-            g_state = next;
             return 0;
         }
         return -1;
@@ -137,12 +138,14 @@ int ls_transition(LifecycleState next)
 
 int ls_audio_allowed(void)
 {
-    /* 前台可见或受控息屏续播才允许写 PCM；HIDE 必须立刻关句柄（C-32 铁律） */
-    return (g_state == LS_APP_SHOW || g_state == LS_SCREEN_OFF_AUDIO) ? 1 : 0;
+    /* 前台可见或受控息屏续播才允许写 PCM；HIDE/PAUSED 必须立刻禁写（C-32 铁律） */
+    LifecycleState st = ls_current();
+    return (st == LS_APP_SHOW || st == LS_SCREEN_OFF_AUDIO) ? 1 : 0;
 }
 
 int ls_render_allowed(void)
 {
-    /* 只有前台可见才允许渲染与 pull */
-    return (g_state == LS_APP_SHOW) ? 1 : 0;
+    /* 前台可见态（含暂停态 UI 交互/点继续/拖进度）允许渲染与 pull；退后台/销毁/息屏停渲染 */
+    LifecycleState st = ls_current();
+    return (st == LS_APP_SHOW || st == LS_PAUSED) ? 1 : 0;
 }

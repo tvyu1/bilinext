@@ -51,9 +51,10 @@ void test_lifecycle(void)
     CHECK_EQ_INT(ls_transition(LS_APP_SHOW), 0);
     CHECK_EQ_INT(ls_render_allowed(), 1);
 
-    /* 6) SHOW -> PAUSED：停音频；渲染也随之停止（暂停画面由静态帧保持，不重新渲染） */
+    /* 6) SHOW -> PAUSED：停音频；前台 UI 仍需响应“继续/返回/进度拖拽”，保持渲染放行 */
     CHECK_EQ_INT(ls_transition(LS_PAUSED), 0);
     CHECK_EQ_INT(ls_audio_allowed(), 0);
+    CHECK_EQ_INT(ls_render_allowed(), 1);
 
     /* 7) 播客模式下 PAUSED -> SCREEN_OFF_AUDIO：允许，且音频存活、渲染关闭 */
     ls_set_podcast_mode(1);
