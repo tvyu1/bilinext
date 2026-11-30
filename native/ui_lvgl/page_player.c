@@ -287,7 +287,7 @@ static void video_click_cb(lv_event_t *e)
 static void pause_btn_cb(lv_event_t *e)
 {
     (void)e;
-    if (!g_paused) {
+    if (!g_paused && pl_is_running()) {
         if (ls_transition(LS_PAUSED) == 0) {
             g_paused = 1;
             if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "继续");
@@ -296,6 +296,9 @@ static void pause_btn_cb(lv_event_t *e)
         if (ls_transition(LS_APP_SHOW) == 0) {
             g_paused = 0;
             if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "暂停");
+        }
+        if (!pl_is_running()) {
+            app_ctrl_resume_if_stopped();
         }
     }
 }

@@ -20,5 +20,6 @@ void     vdec_close(void);
 uint32_t vdec_wait_count(void);
 uint32_t vdec_decoded_count(void);
 int      vdec_blit_last_frame(uint8_t *dst_bgra, int fp_w, int fp_h);
+int      vdec_rerender_last(void);
 
 #endif /* PLAYER_VIDEO_DECODE_H */

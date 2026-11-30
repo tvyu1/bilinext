@@ -10,6 +10,7 @@
 #include "bridge/lifecycle.h"
 #include "player/audio_out.h"
 #include "player/demux.h"
+#include "player/video_decode.h"
 #include "player/viewport.h"
 
 #include <math.h>
@@ -29,6 +30,9 @@ static lv_obj_t *g_pause_lbl = NULL;
 static lv_obj_t *g_spd_lbl = NULL;
 static lv_obj_t *g_dm_btn = NULL;
 static lv_obj_t *g_dm_lbl = NULL;
+static lv_obj_t *g_crop_bar = NULL;
+static lv_obj_t *g_crop_thumb = NULL;
+static lv_timer_t *g_crop_fade = NULL;
 static lv_timer_t *g_fade = NULL;
 static int g_bars_visible = 1;
 static int g_top_h = 0;
@@ -41,10 +45,13 @@ static char g_cached_title[192] = "影院播放";
 static lv_point_t g_cn_p0;
 static uint32_t g_cn_t0 = 0;
 static uint32_t g_cn_aq_t = 0;
-static int g_cn_mode = 0; /* 0=none 1=bright 2=vol 3=seek 4=speed 5=podcast */
+static uint32_t g_cn_crop_t = 0;
+static int g_cn_mode = 0; /* 0=none 1=bright 2=vol 3=seek 4=speed 5=podcast 6=crop_pan */
 static int g_cn_suppress_click = 0;
 static int g_cn_bright = 80;
 static int g_cn_vol = 80;
+static int g_crop_off = 500;
+static int g_cn_crop_base = 500;
 static int64_t g_cn_seek_base = 0;
 static int64_t g_cn_seek_target = 0;
 
@@ -73,6 +80,29 @@ static void fade_cb(lv_timer_t *t)
     lv_timer_pause(t);
 }
 
+static void crop_fade_cb(lv_timer_t *t)
+{
+    if (g_crop_bar) lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_pause(t);
+}
+
+static void show_crop_indicator(int offset_permille)
+{
+    if (!g_crop_bar || !g_crop_thumb) return;
+    int bh = lv_obj_get_height(g_crop_bar);
+    int th = lv_obj_get_height(g_crop_thumb);
+    int travel = bh - th;
+    if (travel < 0) travel = 0;
+    int off = offset_permille < 0 ? 0 : (offset_permille > 1000 ? 1000 : offset_permille);
+    int ty = (travel * off + 500) / 1000;
+    lv_obj_set_y(g_crop_thumb, ty);
+    lv_obj_remove_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    if (g_crop_fade) {
+        lv_timer_reset(g_crop_fade);
+        lv_timer_resume(g_crop_fade);
+    }
+}
+
 static void cinema_gesture_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -89,6 +119,7 @@ static void cinema_gesture_cb(lv_event_t *e)
         g_cn_t0 = lv_tick_get();
         g_cn_mode = 0;
         g_cn_suppress_click = 0;
+        g_cn_crop_base = g_crop_off;
         g_cn_seek_base = g_cn_pos;
         g_cn_seek_target = g_cn_pos;
         int sv = ao_system_volume();
@@ -105,6 +136,29 @@ static void cinema_gesture_cb(lv_event_t *e)
         int ady = dy < 0 ? -dy : dy;
         int pad = m->pad > 0 ? m->pad : 8;
         uint32_t hold = lv_tick_elaps(g_cn_t0);
+
+        if (g_mode == 1) {
+            int lim = (h * 10) / 100;
+            int guard = (lim > 18) ? lim : 18;
+            int top_pass = ((int)g_cn_p0.y < guard && dy > 0 && adx < pad);
+            int in_mid = ((int)g_cn_p0.x >= w / 5 && (int)g_cn_p0.x <= (w * 4) / 5);
+            if (g_cn_mode == 6 || (g_cn_mode == 0 && !top_pass && in_mid && ady >= pad && ady >= adx)) {
+                g_cn_mode = 6;
+                g_cn_suppress_click = 1;
+                int denom = (h > 0) ? h : 1;
+                int next_off = g_cn_crop_base - (dy * 1000) / denom;
+                if (next_off < 0) next_off = 0;
+                if (next_off > 1000) next_off = 1000;
+                g_crop_off = next_off;
+                vp_set_crop(1, g_crop_off);
+                show_crop_indicator(g_crop_off);
+                if (g_paused || ls_current() == LS_PAUSED || lv_tick_elaps(g_cn_crop_t) >= 30u) {
+                    vdec_rerender_last();
+                    g_cn_crop_t = lv_tick_get();
+                }
+                return;
+            }
+        }
 
         gs_set_hold_ms((g_cn_mode == 0) ? (int)hold : 0);
         int gx = (int)pt.x;
@@ -195,7 +249,7 @@ static void cinema_touch_cb(lv_event_t *e)
 static void mode_btn_cb(lv_event_t *e)
 {
     (void)e;
-    page_cinema_set_mode(g_mode == 0 ? 1 : 0);
+    page_cinema_set_mode((g_mode + 1) % 3);
     page_cinema_touch();
 }
 
@@ -208,7 +262,7 @@ static void back_btn_cb(lv_event_t *e)
 static void pause_btn_cb(lv_event_t *e)
 {
     (void)e;
-    if (!g_paused) {
+    if (!g_paused && pl_is_running()) {
         if (ls_transition(LS_PAUSED) == 0) {
             g_paused = 1;
             if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "继续");
@@ -217,6 +271,9 @@ static void pause_btn_cb(lv_event_t *e)
         if (ls_transition(LS_APP_SHOW) == 0) {
             g_paused = 0;
             if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "暂停");
+        }
+        if (!pl_is_running()) {
+            app_ctrl_resume_if_stopped();
         }
     }
     page_cinema_touch();
@@ -291,25 +348,41 @@ void page_cinema_set_danmaku(int on)
     if (g_dm_btn) lv_obj_set_style_bg_color(g_dm_btn, th_color(on ? TH_INFO : TH_BORDER), 0);
 }
 
+void page_cinema_reset_crop(void)
+{
+    g_crop_off = 500;
+    if (g_mode == 1) vp_set_crop(1, g_crop_off);
+}
+
 int page_cinema_set_mode(int mode)
 {
     const LayoutMetrics *m = lm_get();
     int x = 0, y = 0, w = 0, h = 0;
-    if (mode < 0 || mode > 1) return -1;
+    int lm_mode;
+    if (mode < 0 || mode > 2) return -1;
     g_mode = mode;
-    lm_video_rect(mode + 1, &x, &y, &w, &h);
-    pl_set_viewport(w, h, mode + 1);
+    lm_mode = (mode == 0) ? 1 : 2;
+    lm_video_rect(lm_mode, &x, &y, &w, &h);
+    vp_set_crop(mode == 1 ? 1 : 0, g_crop_off);
+    pl_set_viewport(w, h, lm_mode);
     if (g_video) {
         lv_obj_set_pos(g_video, x, y);
         lv_obj_set_size(g_video, w, h);
     }
     if (g_mode_lbl) {
-        lv_label_set_text(g_mode_lbl, mode == 0 ? "满屏" : "适应");
+        const char *txt = (mode == 0) ? "适应" : ((mode == 1) ? "裁切" : "拉伸");
+        lv_label_set_text(g_mode_lbl, txt);
+    }
+    if (mode == 1) {
+        show_crop_indicator(g_crop_off);
+    } else if (g_crop_bar) {
+        lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
     }
     if (mode == 0 && (w < m->W || h < m->H)) {
         cn_log("[T3.4] CINEMA_GLOW vp=%dx%d", w, h);
     }
-    cn_log("[T3.4] CINEMA_MODE m=%d vp=%dx%d", mode, w, h);
+    cn_log("[T3.4] CINEMA_MODE m=%d crop_off=%d vp=%dx%d", mode, g_crop_off, w, h);
+    vdec_rerender_last();
     return 0;
 }
 
@@ -327,6 +400,7 @@ void page_cinema_touch(void)
 void page_cinema_dblclick(void)
 {
     int x = 0, y = 0, w = 0, h = 0;
+    vp_set_crop(0, 500);
     lm_video_rect(0, &x, &y, &w, &h);
     pl_set_viewport(w, h, 0);
     ui_show(PAGE_PLAYER);
@@ -450,7 +524,27 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
 
     page_cinema_set_speed(app_ctrl_speed());
     page_cinema_set_danmaku(app_ctrl_danmaku_on());
-    page_cinema_set_mode(0);
+    {
+        int cbh = (int)lroundf((float)m->H * 0.42f);
+        int cbw = (int)lroundf(4.0f * m->s);
+        if (cbw < 3) cbw = 3;
+        int cth = cbh / 4;
+        if (cth < 10) cth = 10;
+        g_crop_bar = lv_obj_create(root);
+        th_style_panel_flat(g_crop_bar, TH_BORDER, 2, 0);
+        lv_obj_set_size(g_crop_bar, cbw, cbh);
+        lv_obj_set_pos(g_crop_bar, m->W - m->pad - cbw, (m->H - cbh) / 2);
+        lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+
+        g_crop_thumb = lv_obj_create(g_crop_bar);
+        th_style_panel_flat(g_crop_thumb, TH_INFO, 2, 0);
+        lv_obj_set_size(g_crop_thumb, cbw, cth);
+        lv_obj_set_pos(g_crop_thumb, 0, (cbh - cth) / 2);
+
+        g_crop_fade = lv_timer_create(crop_fade_cb, 1500, NULL);
+        lv_timer_pause(g_crop_fade);
+    }
+    page_cinema_set_mode(g_mode >= 0 && g_mode <= 2 ? g_mode : 0);
     sp_set_centered(1);
     sp_attach(root);
     gs_indicator_draw(root);
@@ -460,8 +554,16 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
 
 void page_cinema_destroy(void)
 {
+    int x = 0, y = 0, w = 0, h = 0;
+    vp_set_crop(0, 500);
+    lm_video_rect(0, &x, &y, &w, &h);
+    pl_set_viewport(w, h, 0);
     sp_detach();
     gs_indicator_detach();
+    if (g_crop_fade) {
+        lv_timer_delete(g_crop_fade);
+        g_crop_fade = NULL;
+    }
     if (g_fade) {
         lv_timer_delete(g_fade);
         g_fade = NULL;
@@ -471,6 +573,8 @@ void page_cinema_destroy(void)
     g_bot_h = 0;
     g_cn_mode = 0;
     g_cn_suppress_click = 0;
+    g_crop_bar = NULL;
+    g_crop_thumb = NULL;
     g_video = NULL;
     g_top = NULL;
     g_bot = NULL;

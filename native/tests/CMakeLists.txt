@@ -47,6 +47,7 @@ set(TEST_SRC
     ../player/perf_stat.c
     ../player/danmaku.c
     ../player/subtitle.c
+    ../player/viewport.c
     ../player/dm_seg.pb.c
     ../ui_lvgl/layout_metrics.c
     ../ui_lvgl/theme.c

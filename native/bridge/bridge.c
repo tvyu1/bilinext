@@ -247,11 +247,26 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
     case 2: next = LS_APP_DESTROY; break;
     default: return JS_NewInt32(ctx, -1);
     }
+    LifecycleState prev = ls_current();
+    if (next == LS_APP_HIDE && ls_is_podcast_mode() &&
+        (prev == LS_APP_SHOW || prev == LS_PAUSED)) {
+        if (ls_transition(LS_SCREEN_OFF_AUDIO) == 0) {
+            touch_stop();
+            bili_log("[T3.9] lifecycle(0) 播客模式切 SCREEN_OFF_AUDIO 保持音频");
+            return JS_NewInt32(ctx, 0);
+        }
+    }
+    if (next == LS_APP_HIDE && g_ui_ready && !is_calib_mode()) {
+        app_ctrl_on_app_hide((int)prev);
+    }
     if (ls_transition(next) != 0) {
         bili_log("[T1.3] lifecycle(%d) 非法迁移，当前 %d", state, (int)ls_current());
         return JS_NewInt32(ctx, -2);
     }
     if (next == LS_APP_HIDE || next == LS_APP_DESTROY) {
+        if (next == LS_APP_DESTROY && g_ui_ready && !is_calib_mode()) {
+            app_ctrl_on_stop_video();
+        }
         pl_stop();                       /* 后台/销毁时立即停止拉流与解复用线程（C-22 / C-43） */
         touch_stop();                    /* 触摸线程必须随退后台退出（T1.4 判据 3） */
         ao_close();                      /* 音频句柄必须立刻释放（§3.4 / C-32） */
@@ -265,6 +280,7 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         }
         if (g_ui_ready && !is_calib_mode()) {
             ui_invalidate_all();
+            app_ctrl_on_app_show();
         }
     }
     if (next == LS_APP_DESTROY && g_fp) {

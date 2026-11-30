@@ -91,6 +91,9 @@ void  app_ctrl_cache_resume_item(const char *bvid, int64_t cid, const char *titl
 int   app_ctrl_clear_all_cache(void);
 int64_t app_ctrl_cycle_cache_quota(void);
 void  app_ctrl_on_stop_video(void);
+void  app_ctrl_on_app_hide(int prev_ls_state);
+void  app_ctrl_on_app_show(void);
+int   app_ctrl_resume_if_stopped(void);
 int   app_ctrl_is_cached(void);
 int   app_ctrl_is_tripled(void);
 

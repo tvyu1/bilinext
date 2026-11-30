@@ -44,6 +44,22 @@ int ao_last_error(void);
 /* 读系统音量（0..100，来自 vctl 共享内存）；不可用返回 -1。 */
 int ao_system_volume(void);
 
+/* 纯函数：从 vctl 共享内存 6 个 uint32 字中提取系统音量（含 A7P 槽位偏移与防误静音兜底）。 */
+static inline int ao_select_vctl_volume(const uint32_t words[6], int seen_nonzero)
+{
+    uint32_t v;
+    int i;
+    if (!words) return -1;
+    v = words[1];
+    if (v > 100u) return -1;
+    if (v > 0u) return (int)v;
+    if (seen_nonzero) return 0;
+    for (i = 2; i < 6; i++) {
+        if (words[i] >= 1u && words[i] <= 100u) return (int)words[i];
+    }
+    return -1;
+}
+
 /* M0 自检音：1 kHz 方波，duration_ms 毫秒，44100/16bit/立体声。
  * 返回 0 成功；<0 失败（-1 未打开 / -2 打开失败 / -3 写失败）。M4 前移除。 */
 int ao_selftest_tone(int duration_ms);

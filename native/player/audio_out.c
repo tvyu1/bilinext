@@ -136,12 +136,16 @@ static int ta_load(void)
     return 0;
 }
 
-/* 尝试一种布局 + flags 组合打开；成功返回 0 并设置 g_ta_pcm/g_ta_layout/g_ta_flags */
-static int ta_try_open(unsigned ch, unsigned rate)
+/* 尝试打开一块指定 (card, dev) 的 tinyalsa 设备并校验布局 */
+static int ta_try_open_card(unsigned card, unsigned dev, unsigned ch, unsigned rate)
 {
+    char devnode[48];
     ta_cfg_bytes cfg;
     unsigned flags_set[2];
     int li, fi;
+
+    snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%uD%up", card, dev);
+    if (access(devnode, R_OK | W_OK) != 0) return -1;
 
     flags_set[0] = 0x00000000u;      /* 经典 PCM_OUT */
     flags_set[1] = 0x10000000u;      /* 逆向报告里 HAL 用的方向位 */
@@ -150,7 +154,7 @@ static int ta_try_open(unsigned ch, unsigned rate)
         for (fi = 0; fi < 2; fi++) {
             ta_pcm *p;
             cfg_fill(&cfg, li, ch, rate, 1024, 4);
-            p = g_ta.open(0u, 0u, flags_set[fi], &cfg);
+            p = g_ta.open(card, dev, flags_set[fi], &cfg);
             if (!p) continue;
             if (g_ta.is_ready && !g_ta.is_ready(p)) {
                 g_ta.close(p);
@@ -161,8 +165,8 @@ static int ta_try_open(unsigned ch, unsigned rate)
                 unsigned r = g_ta.get_rate(p);
                 unsigned c = g_ta.get_channels(p);
                 if (r != rate || c != ch) {
-                    ao_log("[T1.6] layout%d flag0x%x 打开成功但读回 rate=%u ch=%u（不符），跳过",
-                           li, flags_set[fi], r, c);
+                    ao_log("[T1.6] card%u dev%u layout%d flag0x%x 打开成功但读回 rate=%u ch=%u（不符），跳过",
+                           card, dev, li, flags_set[fi], r, c);
                     g_ta.close(p);
                     continue;
                 }
@@ -170,9 +174,21 @@ static int ta_try_open(unsigned ch, unsigned rate)
             g_ta_pcm = p;
             g_ta_layout = li;
             g_ta_flags = flags_set[fi];
-            ao_log("[T1.6] tinyalsa 打开成功 layout=%d flags=0x%x %uHz/%uch", li, flags_set[fi], rate, ch);
+            ao_log("[T1.6] tinyalsa 打开成功 card=%u dev=%u layout=%d flags=0x%x %uHz/%uch",
+                   card, dev, li, flags_set[fi], rate, ch);
             return 0;
         }
+    }
+    return -1;
+}
+
+/* 依次探测 card0/1/2 多声卡设备，兼容 Y09 (card0) 与 A7 Pro (card0/1/2) */
+static int ta_try_open(unsigned ch, unsigned rate)
+{
+    static const unsigned k_cards[4][2] = { { 0u, 0u }, { 1u, 0u }, { 2u, 0u }, { 0u, 1u } };
+    unsigned i;
+    for (i = 0; i < sizeof k_cards / sizeof k_cards[0]; i++) {
+        if (ta_try_open_card(k_cards[i][0], k_cards[i][1], ch, rate) == 0) return 0;
     }
     return -1;
 }
@@ -248,8 +264,10 @@ static struct {
     h_void_fn uninit;
 } g_host;
 
-static unsigned char g_host_obj[512] __attribute__((aligned(8)));
+static unsigned char g_host_obj[1024] __attribute__((aligned(8)));
 static int g_host_ready;
+static int g_host_fail_streak;
+static int g_manual_vol_pct = -1;
 
 static void *host_sym(const char *name)
 {
@@ -261,7 +279,12 @@ static void *host_sym(const char *name)
 
 static int host_load(void)
 {
-    static const char *libs[] = { "libyddal_business.so", "libyddal_business.so.0", "/usr/lib/libyddal_business.so" };
+    static const char *libs[] = {
+        "libyddal_business.so",
+        "libyddal_business.so.0",
+        "/usr/lib/libyddal_business.so",
+        "/oem/YoudaoDictPen/output/libs/libyddal_business.so"
+    };
     unsigned i;
 
     if (g_host.lib) return 0;
@@ -320,7 +343,16 @@ static int host_open(int rate, int channels)
     {
         int isopen = (g_host.is_open && g_host.is_open(g_host_obj)) ? 1 : 0;
         ao_log("[T1.6][host] open 完成 %dHz/%dch is_open=%d", rate, channels, isopen);
+        if (g_host.is_open && !isopen) {
+            if (g_host.quick_close) g_host.quick_close(g_host_obj);
+            if (g_host.uninit) g_host.uninit(g_host_obj);
+            if (g_host.dtor) g_host.dtor(g_host_obj);
+            g_host_ready = 0;
+            g_host_fail_streak = 0;
+            return -2;
+        }
     }
+    g_host_fail_streak = 0;
     g_host_ready = 1;
     return 0;
 }
@@ -332,6 +364,7 @@ static void host_close(void)
     if (g_host.uninit) g_host.uninit(g_host_obj);
     if (g_host.dtor) g_host.dtor(g_host_obj);
     g_host_ready = 0;
+    g_host_fail_streak = 0;
     ao_log("[T1.6][host] 已关闭 YAudioModule");
 }
 
@@ -343,26 +376,36 @@ static int host_write(const int16_t *pcm, int frames)
     rc = g_host.write_pcm(g_host_obj, (const unsigned char *)pcm, (unsigned int)(frames * g_channels * (int)sizeof(int16_t)));
     if (rc < 0) {
         ao_log("[T1.6][host] writePcm 失败 rc=%d", rc);
+        g_host_fail_streak++;
+        if (g_host_fail_streak >= 3) {
+            host_close();
+        }
         return -2;
     }
+    g_host_fail_streak = 0;
     return frames;
 }
 
-/* ---------------- 宿主后端：仅探测 ----------------
- * 逆向结论：宿主的音频接口是 C++ 方法 YDALAPI::YAudioModule::writePcm
- * （定义在 libyddal_business.so，pimpl；调用需先构造实例，跨 C++ ABI 风险高）。
- * 本实现只探测符号是否存在，作为 U-05 证据，**不作为产品路径**。 */
-#define HOST_WRITE_PCM_SYMBOL "_ZN8YDALAPI13YAudioModule8writePcmEPKvj"
-
-static int host_symbol_present(void)
+/* 依次尝试多设备名打开 alsa-lib */
+static int alsa_try_open(int rate, int channels)
 {
-    void *h = dlopen(NULL, RTLD_NOW);
-    void *sym;
-
-    if (!h) return 0;
-    sym = dlsym(h, HOST_WRITE_PCM_SYMBOL);
-    dlclose(h);
-    return sym != NULL;
+    static const char *names[] = { "default", "speaker", "plughw:0,0", "plughw:1,0", "hw:0,0", "hw:1,0" };
+    unsigned i;
+    if (alsa_load() != 0) return -1;
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snd_pcm_t *p = NULL;
+        int rc = g_alsa.open(&p, names[i], 0, 0);
+        if (rc != 0 || !p) continue;
+        rc = g_alsa.params(p, 2 /*S16_LE*/, 3 /*RW_INTERLEAVED*/,
+                           (unsigned)channels, (unsigned)rate, 1, 100000);
+        if (rc == 0) {
+            g_alsa_pcm = p;
+            ao_log("[T1.6] alsa-lib 打开成功 dev=%s %dHz/%dch", names[i], rate, channels);
+            return 0;
+        }
+        g_alsa.close(p);
+    }
+    return -1;
 }
 
 /* ---------------- tinyalsa mixer（音量诊断） ---------------- */
@@ -556,6 +599,8 @@ static void *g_vctl_ptr;
 static unsigned g_vctl_tries;
 static long long g_vctl_last_ms;
 static int g_vctl_cached = -1;
+static int g_vctl_seen_nonzero;
+static int g_vctl_raw_logged;
 
 static int vctl_attach(void)
 {
@@ -583,7 +628,8 @@ static int vctl_attach(void)
 static int vctl_volume(void)
 {
     struct timespec ts;
-    unsigned int v;
+    uint32_t words[6];
+    int v;
     long long now;
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -595,24 +641,26 @@ static int vctl_volume(void)
         g_vctl_cached = -1;
         return -1;
     }
-    memcpy(&v, (unsigned char *)g_vctl_ptr + VCTL_VOL_OFF, sizeof v);
-    if (v > 100) {
-        g_vctl_cached = -1;
-        return -1;
+    memcpy(words, g_vctl_ptr, sizeof words);
+    if (!g_vctl_raw_logged) {
+        g_vctl_raw_logged = 1;
+        ao_log("[T1.6][vol] vctl raw=[%u,%u,%u,%u,%u,%u]",
+               (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
+               (unsigned)words[3], (unsigned)words[4], (unsigned)words[5]);
     }
-    if ((int)v != g_vctl_cached) {
-        g_vctl_cached = (int)v;
-        ao_log("[T1.6][vol] 系统音量 = %u%%（vctl shm）", v);
+    if (words[1] >= 1u && words[1] <= 100u) g_vctl_seen_nonzero = 1;
+    v = ao_select_vctl_volume(words, g_vctl_seen_nonzero);
+    if (v != g_vctl_cached) {
+        g_vctl_cached = v;
+        ao_log("[T1.6][vol] 系统音量 = %d%%（vctl shm）", v);
     }
-    return (int)v;
+    return v;
 }
 
 /* ---------------- 公开接口 ---------------- */
 
 int ao_probe(void)
 {
-    int host_ok;
-
     g_backend = AO_BACKEND_NONE;
 
     /* 先读一次系统音量（vctl 共享内存），作为"能否联动的证据"落日志 */
@@ -625,33 +673,21 @@ int ao_probe(void)
         return g_backend;
     }
 
-    /* A 路（回落）：tinyalsa 直出，与设备 HAL 同路径 */
-    if (access("/dev/snd/pcmC0D0p", R_OK | W_OK) == 0 && ta_load() == 0) {
-        if (ta_try_open(2, 44100) == 0) {
-            g_ta.close(g_ta_pcm);
-            g_ta_pcm = NULL;
-            g_backend = AO_BACKEND_ALSA;
-            ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa)");
-            return g_backend;
-        }
-        ao_log("[T1.6] ao_probe: tinyalsa 打不开（可能被占用）");
+    /* A 路（回落）：tinyalsa 直出多声卡，与设备 HAL 同路径 */
+    if (ta_load() == 0 && ta_try_open(2, 44100) == 0) {
+        g_ta.close(g_ta_pcm);
+        g_ta_pcm = NULL;
+        g_backend = AO_BACKEND_ALSA;
+        ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa)");
+        return g_backend;
     }
 
-    /* A2：alsa-lib（换机后备） */
-    if (alsa_load() == 0) {
-        snd_pcm_t *p = NULL;
-        if (g_alsa.open(&p, "default", 0, 0) == 0) {
-            g_alsa.close(p);
-            g_backend = AO_BACKEND_ALSA;
-            ao_log("[T1.6] ao_probe -> DIRECT(1, alsa-lib default)");
-            return g_backend;
-        }
-    }
-
-    host_ok = host_symbol_present();
-    if (host_ok) {
-        g_backend = AO_BACKEND_HOST;
-        ao_log("[T1.6] ao_probe -> HOST(2)（仅探测到符号，不调用）");
+    /* A2：alsa-lib（多设备名回落） */
+    if (alsa_try_open(44100, 2) == 0) {
+        g_alsa.close(g_alsa_pcm);
+        g_alsa_pcm = NULL;
+        g_backend = AO_BACKEND_ALSA;
+        ao_log("[T1.6] ao_probe -> DIRECT(1, alsa-lib)");
         return g_backend;
     }
 
@@ -666,10 +702,25 @@ static int ao_open_locked(int rate, int channels)
     if (g_backend == AO_BACKEND_NONE && ao_probe() == AO_BACKEND_NONE) return -1;
 
     if (g_backend == AO_BACKEND_HOST) {
-        if (host_open(rate, channels) != 0) return -2;
-        g_rate = rate;
-        g_channels = channels;
-        return 0;
+        if (host_open(rate, channels) == 0) {
+            g_rate = rate;
+            g_channels = channels;
+            return 0;
+        }
+        ao_log("[T1.6] HOST open 失败，尝试回落到 tinyalsa/alsa-lib");
+        if (ta_load() == 0 && ta_try_open((unsigned)channels, (unsigned)rate) == 0) {
+            g_backend = AO_BACKEND_ALSA;
+            g_rate = rate;
+            g_channels = channels;
+            return 0;
+        }
+        if (alsa_try_open(rate, channels) == 0) {
+            g_backend = AO_BACKEND_ALSA;
+            g_rate = rate;
+            g_channels = channels;
+            return 0;
+        }
+        return -2;
     }
 
     if (g_backend == AO_BACKEND_ALSA) {
@@ -679,23 +730,14 @@ static int ao_open_locked(int rate, int channels)
             g_channels = channels;
             return 0;
         }
-        if (alsa_load() == 0) {
-            int rc = g_alsa.open(&g_alsa_pcm, "default", 0, 0);
-            if (rc == 0) {
-                rc = g_alsa.params(g_alsa_pcm, 2 /*S16_LE*/, 3 /*RW_INTERLEAVED*/,
-                                   (unsigned)channels, (unsigned)rate, 1, 100000);
-                if (rc == 0) {
-                    g_rate = rate;
-                    g_channels = channels;
-                    return 0;
-                }
-                g_alsa.close(g_alsa_pcm);
-                g_alsa_pcm = NULL;
-            }
+        if (alsa_try_open(rate, channels) == 0) {
+            g_rate = rate;
+            g_channels = channels;
+            return 0;
         }
         return -2;
     }
-    return -1;   /* HOST 后端本实现不提供播放 */
+    return -1;
 }
 
 int ao_open(int rate, int channels)
@@ -710,6 +752,7 @@ static int ao_write_backend(const int16_t *pcm, int frames)
 {
     if (g_backend == AO_BACKEND_HOST && g_host_ready) {
         int sv = vctl_volume();
+        if (sv < 0 && g_manual_vol_pct >= 0) sv = g_manual_vol_pct;
         if (sv >= 0 && sv < 100) {
             int off = 0;
             int gn = sv * 256 / 100;
@@ -843,6 +886,7 @@ void ao_set_volume_percent(int percent)
 {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
+    g_manual_vol_pct = percent;
     g_gain_num = percent * 256 / 100;
     g_gain_den = 256;
     ao_log("[T1.6][vol] JS 下推音量 %d%% -> gain=%d/256", percent, g_gain_num);

@@ -105,6 +105,20 @@ void test_lifecycle(void)
     CHECK_EQ_INT(g_ao_stop_cnt, 1);
     CHECK_EQ_INT(g_to_stop_cnt, 1);
 
+    /* 13) 播客模式息屏保活（SHOW -> SCREEN_OFF_AUDIO -> SHOW 不停音频） */
+    g_ao_stop_cnt = 0;
+    g_to_stop_cnt = 0;
+    ls_reset();
+    ls_set_hooks(mock_keep_screen, mock_ao_stop, mock_to_stop);
+    CHECK_EQ_INT(ls_boot(), 0);
+    ls_set_podcast_mode(1);
+    CHECK_EQ_INT(ls_transition(LS_SCREEN_OFF_AUDIO), 0);
+    CHECK_EQ_INT(ls_audio_allowed(), 1);
+    CHECK_EQ_INT(g_ao_stop_cnt, 0);
+    CHECK_EQ_INT(ls_transition(LS_APP_SHOW), 0);
+    CHECK_EQ_INT(ls_audio_allowed(), 1);
+    ls_set_podcast_mode(0);
+
     aq_clear();
     CHECK_EQ_INT(aq_push(AQ_OPEN_KEYBOARD, "{\"uuid\":\"kb_1\"}"), 0);
     CHECK_EQ_INT(aq_push(AQ_SET_VOLUME, "{\"value\":42}"), 0);

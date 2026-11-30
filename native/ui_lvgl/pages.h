@@ -77,6 +77,7 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent);
 void      page_cinema_destroy(void);
 int       page_cinema_mode(void);
 int       page_cinema_set_mode(int mode);
+void      page_cinema_reset_crop(void);
 void      page_cinema_touch(void);
 void      page_cinema_dblclick(void);
 void      page_cinema_visible_bars(int *top_h, int *bot_h);

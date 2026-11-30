@@ -84,6 +84,9 @@ void app_ctrl_cache_resume_item(const char *bvid, int64_t cid, const char *title
 int app_ctrl_clear_all_cache(void) { return -1; }
 int64_t app_ctrl_cycle_cache_quota(void) { return 500LL * 1024LL * 1024LL; }
 void app_ctrl_on_stop_video(void) {}
+void app_ctrl_on_app_hide(int prev_ls_state) { (void)prev_ls_state; }
+void app_ctrl_on_app_show(void) {}
+int app_ctrl_resume_if_stopped(void) { return 0; }
 int app_ctrl_is_cached(void) { return 0; }
 int app_ctrl_is_tripled(void) { return 0; }
 
@@ -114,6 +117,8 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "player/subtitle.h"
 #include "player/demux.h"
 #include "player/video_decode.h"
+#include "player/viewport.h"
+#include "bridge/lifecycle.h"
 #include "common/json_lite.h"
 
 #include <pthread.h>
@@ -202,6 +207,10 @@ static char g_pl_up[64] = { 0 };
 static int64_t g_pl_up_mid = 0;
 static char g_pl_status[96] = { 0 };
 static int64_t g_pl_dur_ms = 0;
+static int g_resume_pending = 0;
+static int64_t g_resume_pos_ms = 0;
+static int g_resume_was_paused = 0;
+static float g_resume_speed = 1.0f;
 
 static PlayerComment g_comments[APP_MAX_CMT];
 static int g_comments_cnt = 0;
@@ -1912,6 +1921,10 @@ static void open_video_common(const char *bvid, int64_t cid, int64_t aid, int is
     g_open_start_ms = start_ms > 0 ? start_ms : 0;
     g_open_offline = offline ? 1 : 0;
     g_is_offline_play = offline ? 1 : 0;
+    g_resume_pending = 0;
+    g_resume_pos_ms = 0;
+    g_resume_was_paused = 0;
+    g_resume_speed = 1.0f;
     g_triple_state = 0;
     g_rel_like = 0;
     g_rel_coin = 0;
@@ -1964,6 +1977,7 @@ static void open_video_common(const char *bvid, int64_t cid, int64_t aid, int is
     g_pl_err_shown = 0;
     g_eof_handled = 0;
     sub_clear();
+    page_cinema_reset_crop();
     page_cinema_set_meta(title ? title : "播放中");
     pg_podcast_set_meta(title ? title : "播放中", up ? up : "UP主");
     ui_show(PAGE_PLAYER);
@@ -3358,8 +3372,191 @@ static void launch_heartbeat(int64_t pos_ms)
     }
 }
 
+static void *resume_worker_fn(void *arg)
+{
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    char bvid[32];
+    char perr[64] = { 0 };
+    int64_t cid = 0, aid = 0, ep_id = 0, pos_ms = 0;
+    int offline = 0, is_pgc = 0;
+    float speed = 1.0f;
+
+    pthread_mutex_lock(&g_app_mu);
+    snprintf(bvid, sizeof bvid, "%s", g_open_bvid);
+    cid = g_open_cid;
+    aid = g_open_aid;
+    ep_id = g_open_ep_id;
+    pos_ms = g_resume_pos_ms;
+    offline = g_open_offline;
+    is_pgc = g_open_is_pgc;
+    speed = g_resume_speed;
+    snprintf(g_pl_status, sizeof g_pl_status, "正在恢复播放...");
+    g_player_dirty = 1;
+    pthread_mutex_unlock(&g_app_mu);
+
+    if ((!is_pgc && !bvid[0]) || (is_pgc && ep_id <= 0 && cid <= 0)) return NULL;
+    if (pos_ms < 0) pos_ms = 0;
+
+    int rc = -1;
+    if (offline) {
+        rc = cp_play_offline(bvid, cid, pos_ms);
+    } else {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE) ||
+                ls_current() != LS_APP_SHOW) {
+                return NULL;
+            }
+            perr[0] = '\0';
+            rc = is_pgc ? bs_pgc_play_begin(ep_id, cid, aid, 16, pos_ms, perr, (int)sizeof perr)
+                        : bs_play_begin(bvid, cid, 16, pos_ms);
+            if (rc == 0) break;
+            app_log("[APP] RESUME_RETRY attempt=%d rc=%d bvid=%s pos=%lld",
+                    attempt + 1, rc, bvid, (long long)pos_ms);
+            for (int w = 0; w < 10; ++w) {
+                if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE) ||
+                    ls_current() != LS_APP_SHOW) {
+                    return NULL;
+                }
+                struct timespec ts = { 0, 100 * 1000000L };
+                nanosleep(&ts, NULL);
+            }
+        }
+    }
+
+    if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) return NULL;
+
+    if (rc == 0) {
+        if (speed >= 0.5f && speed <= 2.0f && speed != 1.0f) {
+            pl_set_speed(speed);
+        }
+        g_pl_err_shown = 0;
+        g_eof_handled = 0;
+        pthread_mutex_lock(&g_app_mu);
+        if (gen == g_play_gen) {
+            g_resume_pending = 0;
+            snprintf(g_pl_status, sizeof g_pl_status, offline ? "离线续播中" : "已恢复播放 360P");
+            g_player_dirty = 1;
+        }
+        pthread_mutex_unlock(&g_app_mu);
+        app_log("[APP] RESUME_OK offline=%d pos=%lld speed=%.2f", offline, (long long)pos_ms, speed);
+    } else {
+        pthread_mutex_lock(&g_app_mu);
+        if (gen == g_play_gen) {
+            g_resume_pending = 1;
+            snprintf(g_pl_status, sizeof g_pl_status, "唤醒恢复失败(%d)，点继续重试", rc);
+            g_player_dirty = 1;
+        }
+        pthread_mutex_unlock(&g_app_mu);
+        app_log("[APP] RESUME_FAIL rc=%d", rc);
+    }
+    return NULL;
+}
+
+static void launch_resume_worker(void)
+{
+    uint32_t gen = __atomic_add_fetch(&g_play_gen, 1u, __ATOMIC_ACQ_REL);
+    if (g_play_th_active) {
+        pthread_join(g_play_th, NULL);
+        g_play_th_active = 0;
+    }
+
+    int pg = ui_current();
+    if (pg == PAGE_CINEMA) {
+        page_cinema_set_mode(page_cinema_mode());
+    } else {
+        int x = 0, y = 0, w = 0, h = 0;
+        vp_set_crop(0, 500);
+        lm_video_rect(0, &x, &y, &w, &h);
+        pl_set_viewport(w, h, 0);
+    }
+
+    if (pthread_create(&g_play_th, NULL, resume_worker_fn, (void *)(uintptr_t)gen) == 0) {
+        g_play_th_active = 1;
+    }
+}
+
+void app_ctrl_on_app_hide(int prev_ls_state)
+{
+    int pg = ui_current();
+    if (pg != PAGE_PLAYER && pg != PAGE_CINEMA && pg != PAGE_PODCAST) {
+        pthread_mutex_lock(&g_app_mu);
+        g_resume_pending = 0;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+
+    int running = pl_is_running();
+    int64_t pos = running ? pl_master_pts_ms() : -1;
+
+    pthread_mutex_lock(&g_app_mu);
+    int has_media = (g_open_bvid[0] != '\0') || (g_open_ep_id > 0) || (g_open_cid > 0);
+    if (running || (g_resume_pending && has_media)) {
+        if (pos < 0) pos = g_resume_pos_ms > 0 ? g_resume_pos_ms : g_open_start_ms;
+        if (pos < 0) pos = 0;
+        g_resume_pending = 1;
+        g_resume_pos_ms = pos;
+        g_resume_was_paused = (prev_ls_state == (int)LS_PAUSED) ? 1 : 0;
+        g_resume_speed = app_ctrl_speed();
+        char bv[32];
+        int64_t cid = g_open_cid;
+        int64_t dur = g_pl_dur_ms;
+        snprintf(bv, sizeof bv, "%s", g_open_bvid);
+        pthread_mutex_unlock(&g_app_mu);
+        save_local_progress_now(bv, cid, pos, dur);
+        app_log("[APP] HIDE_SAVE page=%d pos=%lld paused=%d", pg, (long long)pos, g_resume_was_paused);
+        return;
+    }
+    g_resume_pending = 0;
+    pthread_mutex_unlock(&g_app_mu);
+}
+
+void app_ctrl_on_app_show(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    int pend = g_resume_pending;
+    int was_paused = g_resume_was_paused;
+    pthread_mutex_unlock(&g_app_mu);
+
+    if (!pend) return;
+    int pg = ui_current();
+    if (pg != PAGE_PLAYER && pg != PAGE_CINEMA && pg != PAGE_PODCAST) {
+        pthread_mutex_lock(&g_app_mu);
+        g_resume_pending = 0;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    if (was_paused) {
+        ls_transition(LS_PAUSED);
+        if (pg == PAGE_CINEMA) page_cinema_touch();
+        app_log("[APP] SHOW_KEEP_PAUSED page=%d", pg);
+        return;
+    }
+    if (!pl_is_running()) {
+        launch_resume_worker();
+    }
+}
+
+int app_ctrl_resume_if_stopped(void)
+{
+    if (pl_is_running()) return 0;
+    pthread_mutex_lock(&g_app_mu);
+    int can = g_resume_pending || (g_open_bvid[0] != '\0') || (g_open_ep_id > 0);
+    if (can && g_resume_pos_ms <= 0 && g_open_start_ms > 0) {
+        g_resume_pos_ms = g_open_start_ms;
+    }
+    if (can) g_resume_was_paused = 0;
+    pthread_mutex_unlock(&g_app_mu);
+    if (!can) return -1;
+    launch_resume_worker();
+    return 1;
+}
+
 void app_ctrl_on_stop_video(void)
 {
+    pthread_mutex_lock(&g_app_mu);
+    g_resume_pending = 0;
+    g_resume_was_paused = 0;
+    pthread_mutex_unlock(&g_app_mu);
     if (pl_is_running()) {
         int64_t pos = pl_master_pts_ms();
         save_local_progress_now(g_open_bvid, g_open_cid, pos, g_pl_dur_ms);
@@ -3390,6 +3587,10 @@ void app_ctrl_start(void)
 
 void app_ctrl_stop(void)
 {
+    pthread_mutex_lock(&g_app_mu);
+    g_resume_pending = 0;
+    g_resume_was_paused = 0;
+    pthread_mutex_unlock(&g_app_mu);
     stop_cover_worker();
     stop_cache_queue_worker(1);
     pl_stop();

@@ -266,14 +266,22 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     }
 
     int64_t t_scale0 = mono_ms();
-    int sw = fr->width;
-    int sh = fr->height;
-    const uint8_t *sy = fr->data[0];
-    const uint8_t *su = fr->data[1];
-    const uint8_t *sv = fr->data[2];
+    int crop_en = 0, crop_off = 500;
+    vp_get_crop(&crop_en, &crop_off);
+    VpRect src;
+    vp_calc_crop_rect(fr->width, fr->height, tw, th, crop_en, crop_off, &src);
+    if (src.w <= 0 || src.h <= 0 || src.x < 0 || src.y < 0 ||
+        src.x + src.w > fr->width || src.y + src.h > fr->height) {
+        src = (VpRect){ 0, 0, fr->width, fr->height };
+    }
+    int sw = src.w;
+    int sh = src.h;
     int ssy = fr->linesize[0];
     int ssu = fr->linesize[1];
     int ssv = fr->linesize[2];
+    const uint8_t *sy = fr->data[0] + src.y * ssy + src.x;
+    const uint8_t *su = fr->data[1] + (src.y / 2) * ssu + (src.x / 2);
+    const uint8_t *sv = fr->data[2] + (src.y / 2) * ssv + (src.x / 2);
 
     if (sw == tw && sh == th) {
         I420ToARGB(sy, ssy, su, ssu, sv, ssv, g_bgra, tw * 4, tw, th);
@@ -575,4 +583,30 @@ uint32_t vdec_wait_count(void)
 uint32_t vdec_decoded_count(void)
 {
     return __atomic_load_n(&g_decoded_count, __ATOMIC_RELAXED);
+}
+
+int vdec_rerender_last(void)
+{
+    pthread_mutex_lock(&g_vd_mu);
+    if (!g_frame || !g_frame->data[0] || g_frame->width <= 0 || g_frame->height <= 0) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return -1;
+    }
+    AVFrame *copy = av_frame_alloc();
+    if (!copy || av_frame_ref(copy, g_frame) != 0) {
+        if (copy) av_frame_free(&copy);
+        pthread_mutex_unlock(&g_vd_mu);
+        return -1;
+    }
+    int64_t pts = copy->best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE) pts = copy->pts;
+    int64_t pts_ms = (pts != AV_NOPTS_VALUE)
+                         ? av_rescale_q(pts, g_tb, (AVRational){ 1, 1000 })
+                         : ac_master_ms();
+    if (pts_ms < 0) pts_ms = 0;
+    pthread_mutex_unlock(&g_vd_mu);
+
+    render_frame(copy, pts_ms);
+    av_frame_free(&copy);
+    return 0;
 }

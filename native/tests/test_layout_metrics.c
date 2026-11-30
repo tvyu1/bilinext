@@ -1,5 +1,7 @@
 #include "test_main.h"
 #include "ui_lvgl/layout_metrics.h"
+#include "player/viewport.h"
+#include "player/audio_out.h"
 
 void test_layout_metrics(void)
 {
@@ -74,6 +76,75 @@ void test_layout_metrics(void)
     CHECK_EQ_INT(x, 129); CHECK_EQ_INT(y, 0); CHECK_EQ_INT(w, 302); CHECK_EQ_INT(h, 170);
     CHECK_EQ_INT(lm_video_rect(2, &x, &y, &w, &h), 0);
     CHECK_EQ_INT(x, 0); CHECK_EQ_INT(y, 0); CHECK_EQ_INT(w, 560); CHECK_EQ_INT(h, 170);
+
+    /* 裁切全屏几何单测（Y09 640x172 / A7P 1020x240 / A6P 560x170 + 竖屏/超宽） */
+    {
+        VpRect src;
+        int ce = -1, co = -1;
+
+        vp_calc_crop_rect(640, 360, 640, 172, 0, 500, &src);
+        CHECK_EQ_INT(src.x, 0); CHECK_EQ_INT(src.y, 0); CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 360);
+
+        vp_calc_crop_rect(640, 360, 640, 172, 1, 0, &src);
+        CHECK_EQ_INT(src.x, 0); CHECK_EQ_INT(src.y, 0); CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 172);
+
+        vp_calc_crop_rect(640, 360, 640, 172, 1, 500, &src);
+        CHECK_EQ_INT(src.x, 0); CHECK_EQ_INT(src.y, 94); CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 172);
+
+        vp_calc_crop_rect(640, 360, 640, 172, 1, 1000, &src);
+        CHECK_EQ_INT(src.x, 0); CHECK_EQ_INT(src.y, 188); CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 172);
+
+        /* A7 Pro 1020x240 播 640x360 */
+        vp_calc_crop_rect(640, 360, 1020, 240, 1, 0, &src);
+        CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 150); CHECK_EQ_INT(src.y, 0);
+        vp_calc_crop_rect(640, 360, 1020, 240, 1, 500, &src);
+        CHECK_EQ_INT(src.h, 150); CHECK_EQ_INT(src.y % 2, 0);
+        vp_calc_crop_rect(640, 360, 1020, 240, 1, 1000, &src);
+        CHECK_EQ_INT(src.y, 210); CHECK_EQ_INT(src.h, 150);
+
+        /* A6 Pro 560x170 播 640x360 */
+        vp_calc_crop_rect(640, 360, 560, 170, 1, 0, &src);
+        CHECK_EQ_INT(src.w, 640); CHECK_EQ_INT(src.h, 194); CHECK_EQ_INT(src.y, 0);
+        vp_calc_crop_rect(640, 360, 560, 170, 1, 1000, &src);
+        CHECK_EQ_INT(src.y, 166); CHECK_EQ_INT(src.h, 194);
+
+        /* 竖屏 360x640 裁切与偶数对齐 */
+        vp_calc_crop_rect(360, 640, 640, 172, 1, 1000, &src);
+        CHECK_EQ_INT(src.w, 360);
+        CHECK_EQ_INT(src.h % 2, 0);
+        CHECK_EQ_INT(src.y % 2, 0);
+        CHECK(src.y + src.h <= 640);
+
+        /* 超宽 840x360 进 306x172（水平居中裁切） */
+        vp_calc_crop_rect(840, 360, 306, 172, 1, 500, &src);
+        CHECK_EQ_INT(src.y, 0);
+        CHECK_EQ_INT(src.h, 360);
+        CHECK_EQ_INT(src.x % 2, 0);
+        CHECK_EQ_INT(src.w % 2, 0);
+        CHECK(src.w < 840 && src.x > 0);
+
+        vp_set_crop(1, -10);
+        vp_get_crop(&ce, &co);
+        CHECK_EQ_INT(ce, 1); CHECK_EQ_INT(co, 0);
+        vp_set_crop(1, 1200);
+        vp_get_crop(&ce, &co);
+        CHECK_EQ_INT(ce, 1); CHECK_EQ_INT(co, 1000);
+        vp_set_crop(0, 500);
+    }
+
+    /* A7P vctl 共享内存音量解析与防误静音单测 */
+    {
+        uint32_t w_normal[6] = { 0u, 70u, 0u, 0u, 0u, 0u };
+        uint32_t w_zero[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+        uint32_t w_shifted[6] = { 0u, 0u, 65u, 0u, 0u, 0u };
+        uint32_t w_bad[6] = { 0u, 250u, 0u, 0u, 0u, 0u };
+
+        CHECK_EQ_INT(ao_select_vctl_volume(w_normal, 0), 70);
+        CHECK_EQ_INT(ao_select_vctl_volume(w_zero, 0), -1);
+        CHECK_EQ_INT(ao_select_vctl_volume(w_zero, 1), 0);
+        CHECK_EQ_INT(ao_select_vctl_volume(w_shifted, 0), 65);
+        CHECK_EQ_INT(ao_select_vctl_volume(w_bad, 0), -1);
+    }
 
     /* 恢复 640x172 以免影响后续测试 */
     lm_update(640, 172);
