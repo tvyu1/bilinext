@@ -169,6 +169,8 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
         curl_easy_setopt(h->curl, CURLOPT_HTTPHEADER, h->headers);
         curl_easy_setopt(h->curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
         curl_easy_setopt(h->curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+        curl_easy_setopt(h->curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(h->curl, CURLOPT_SSL_VERIFYHOST, 0L);
         curl_easy_setopt(h->curl, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(h->curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(h->curl, CURLOPT_CONNECTTIMEOUT_MS, 4500L);

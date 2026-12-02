@@ -164,6 +164,9 @@ static HomeItem g_home_view[APP_MAX_ITEMS];
 static int g_feed_cnt = 0;
 static int g_feed_tab = 0;
 static int g_feed_dirty = 0;
+static int g_feed_err_dirty = 0;
+static char g_feed_err[96] = { 0 };
+static uint32_t g_feed_gen = 0;
 static int g_feed_append_dirty = 0;
 static int g_feed_append_start = 0;
 static int g_feed_has_more = 1;
@@ -881,12 +884,13 @@ static int app_feed_cb(int tab, int page, HomeItem **out, int *n)
 }
 
 typedef struct {
-    int     tab;
-    int     page;
-    int     append;
-    int     hot_sub;
-    int64_t host_mid;
-    char    offset[96];
+    int      tab;
+    int      page;
+    int      append;
+    int      hot_sub;
+    int64_t  host_mid;
+    uint32_t gen;
+    char     offset[96];
 } FeedJob;
 
 static void *feed_worker_fn(void *arg)
@@ -897,6 +901,7 @@ static void *feed_worker_fn(void *arg)
     int append = fj->append;
     int hot_sub = fj->hot_sub;
     int64_t host_mid = fj->host_mid;
+    uint32_t gen = fj->gen;
     char offset[96];
     snprintf(offset, sizeof offset, "%s", fj->offset);
     free(fj);
@@ -905,51 +910,76 @@ static void *feed_worker_fn(void *arg)
     int rc = -1;
     char next_off[96] = { 0 };
     int has_more = 1;
+    int max_attempts = append ? 1 : 4;
 
-    if (!g_buvid_checked) {
-        g_buvid_checked = 1;
-        bs_auth_ensure_buvid();
-    }
-    if (tab == 0) {
-        bs_wbi_refresh_keys(0);
-        rc = bs_feed_recommend(page, &js);
-    } else if (tab == 1) {
-        if (hot_sub == HOT_SUB_RANK) {
-            rc = bs_ranking_v2(&js);
-            has_more = 0;
-        } else if (hot_sub == HOT_SUB_WEEKLY) {
-            rc = bs_weekly_latest(&js, NULL, NULL, 0);
-            has_more = 0;
-        } else if (hot_sub == HOT_SUB_PRECIOUS) {
-            rc = bs_precious_list(1, &js);
-            has_more = 0;
-        } else {
-            rc = bs_hot_list(page, &js);
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        if (gen != __atomic_load_n(&g_feed_gen, __ATOMIC_ACQUIRE)) break;
+
+        if (!g_buvid_checked && bs_auth_ensure_buvid() == 0) {
+            g_buvid_checked = 1;
         }
-    } else if (tab == 2) {
-        if (!append && g_dyn_up_cnt == 0) {
-            BsDynUpItem ups[24];
-            int un = bs_dynamic_uplist(ups, 24);
-            if (un > 0) {
-                pthread_mutex_lock(&g_app_mu);
-                memcpy(g_dyn_ups, ups, (size_t)un * sizeof(BsDynUpItem));
-                g_dyn_up_cnt = un;
-                g_dyn_up_dirty = 1;
-                pthread_mutex_unlock(&g_app_mu);
+        if (tab == 0) {
+            bs_wbi_refresh_keys(0);
+            rc = bs_feed_recommend(page, &js);
+        } else if (tab == 1) {
+            if (hot_sub == HOT_SUB_RANK) {
+                rc = bs_ranking_v2(&js);
+                has_more = 0;
+            } else if (hot_sub == HOT_SUB_WEEKLY) {
+                rc = bs_weekly_latest(&js, NULL, NULL, 0);
+                has_more = 0;
+            } else if (hot_sub == HOT_SUB_PRECIOUS) {
+                rc = bs_precious_list(1, &js);
+                has_more = 0;
+            } else {
+                rc = bs_hot_list(page, &js);
+            }
+        } else if (tab == 2) {
+            if (!append && g_dyn_up_cnt == 0) {
+                BsDynUpItem ups[24];
+                int un = bs_dynamic_uplist(ups, 24);
+                if (un > 0) {
+                    pthread_mutex_lock(&g_app_mu);
+                    memcpy(g_dyn_ups, ups, (size_t)un * sizeof(BsDynUpItem));
+                    g_dyn_up_cnt = un;
+                    g_dyn_up_dirty = 1;
+                    pthread_mutex_unlock(&g_app_mu);
+                }
+            }
+            int dyn_more = 0;
+            rc = bs_dynamic_feed_ext(host_mid, append ? offset : "", &js, next_off, sizeof next_off, &dyn_more);
+            has_more = dyn_more;
+        }
+
+        if (rc == 0 && js) break;
+        if (js) {
+            bs_http_free(js);
+            js = NULL;
+        }
+        app_log("[APP] FEED_RETRY tab=%d pg=%d attempt=%d rc=%d", tab, page, attempt + 1, rc);
+        if (attempt + 1 < max_attempts) {
+            for (int wi = 0; wi < 15; ++wi) {
+                if (gen != __atomic_load_n(&g_feed_gen, __ATOMIC_ACQUIRE)) break;
+                struct timespec ts = { 0, 100 * 1000000L };
+                nanosleep(&ts, NULL);
             }
         }
-        int dyn_more = 0;
-        rc = bs_dynamic_feed_ext(host_mid, append ? offset : "", &js, next_off, sizeof next_off, &dyn_more);
-        has_more = dyn_more;
+    }
+
+    if (gen != __atomic_load_n(&g_feed_gen, __ATOMIC_ACQUIRE)) {
+        if (js) bs_http_free(js);
+        return NULL;
     }
 
     if (rc == 0 && js) {
+        g_buvid_checked = 1;
         AppVideoItem parsed[APP_MAX_ITEMS];
         int cnt = parse_video_list(js, tab, parsed, 24);
         app_log("[APP] FEED tab=%d sub=%d pg=%d app=%d rc=%d parsed=%d more=%d",
                 tab, hot_sub, page, append, rc, cnt, has_more);
         pthread_mutex_lock(&g_app_mu);
         if (g_feed_req_tab == tab && g_feed_req_page == page) {
+            g_feed_err_dirty = 0;
             if (!append) {
                 int take = cnt < APP_MAX_ITEMS ? cnt : APP_MAX_ITEMS;
                 if (take > 0) memcpy(g_feed_items, parsed, (size_t)take * sizeof(AppVideoItem));
@@ -983,9 +1013,14 @@ static void *feed_worker_fn(void *arg)
         app_log("[APP] FEED_ERR tab=%d pg=%d rc=%d", tab, page, rc);
         if (js) bs_http_free(js);
         pthread_mutex_lock(&g_app_mu);
-        if (append && g_feed_req_tab == tab) {
-            g_feed_append_start = g_feed_cnt;
-            g_feed_append_dirty = 1;
+        if (g_feed_req_tab == tab) {
+            if (append) {
+                g_feed_append_start = g_feed_cnt;
+                g_feed_append_dirty = 1;
+            } else {
+                snprintf(g_feed_err, sizeof g_feed_err, "网络加载失败(%d)，请检查网络", rc);
+                g_feed_err_dirty = 1;
+            }
         }
         pthread_mutex_unlock(&g_app_mu);
     }
@@ -1001,6 +1036,7 @@ static void start_feed_fetch_ex(int tab, int page, int append)
         return;
     }
     if (!append) stop_cover_worker();
+    uint32_t gen = __atomic_add_fetch(&g_feed_gen, 1u, __ATOMIC_ACQ_REL);
     if (g_feed_th_active) {
         pthread_join(g_feed_th, NULL);
         g_feed_th_active = 0;
@@ -1016,6 +1052,8 @@ static void start_feed_fetch_ex(int tab, int page, int append)
     if (!append) {
         g_feed_cnt = 0;
         g_feed_dirty = 0;
+        g_feed_err_dirty = 0;
+        g_feed_err[0] = '\0';
         g_feed_append_dirty = 0;
         g_dyn_offset[0] = '\0';
         g_feed_has_more = (tab == 1 && g_hot_sub != HOT_SUB_POPULAR) ? 0 : 1;
@@ -1025,6 +1063,7 @@ static void start_feed_fetch_ex(int tab, int page, int append)
     fj->append = append;
     fj->hot_sub = g_hot_sub;
     fj->host_mid = g_dyn_host_mid;
+    fj->gen = gen;
     snprintf(fj->offset, sizeof fj->offset, "%s", g_dyn_offset);
     pthread_mutex_unlock(&g_app_mu);
 
@@ -3595,6 +3634,7 @@ void app_ctrl_stop(void)
     stop_cache_queue_worker(1);
     pl_stop();
     __atomic_add_fetch(&g_play_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&g_feed_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&g_sp_gen, 1u, __ATOMIC_ACQ_REL);
     if (g_play_th_active) {
         pthread_join(g_play_th, NULL);
@@ -3674,8 +3714,9 @@ void app_ctrl_tick(void)
     static int s_prev_page = -1;
     int entering_player = (cur_page == PAGE_PLAYER && s_prev_page != PAGE_PLAYER);
 
-    int f_dirty = 0, f_app_dirty = 0, f_app_start = 0, feed_cnt = 0, f_has_more = 0;
+    int f_dirty = 0, f_err_dirty = 0, f_app_dirty = 0, f_app_start = 0, feed_cnt = 0, f_has_more = 0;
     int f_tab = 0, f_hsub = 0, dyn_up_dirty = 0, dyn_cnt = 0;
+    char f_err[96] = { 0 };
     static int64_t dyn_host_mid = 0, dyn_mids[24];
     static char dyn_names[24][64];
     static HomeItem f_app_items[APP_MAX_ITEMS];
@@ -3727,6 +3768,11 @@ void app_ctrl_tick(void)
         if (g_feed_dirty) {
             f_dirty = 1;
             g_feed_dirty = 0;
+        }
+        if (g_feed_err_dirty) {
+            f_err_dirty = 1;
+            snprintf(f_err, sizeof f_err, "%s", g_feed_err);
+            g_feed_err_dirty = 0;
         }
         if (g_feed_append_dirty) {
             f_app_dirty = 1;
@@ -3959,6 +4005,8 @@ void app_ctrl_tick(void)
         if (f_tab == 1) page_home_set_hot_sub(f_hsub);
         page_home_set_load_more_state(0, f_has_more);
         start_cover_worker_from(0);
+    } else if (f_err_dirty && cur_page == PAGE_HOME) {
+        page_home_show_error(f_tab, f_err);
     }
     if (f_app_dirty && cur_page == PAGE_HOME) {
         if (feed_cnt > f_app_start) {

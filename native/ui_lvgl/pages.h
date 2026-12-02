@@ -67,6 +67,7 @@ lv_obj_t *page_home_create(lv_obj_t *parent);
 void      page_home_destroy(void);
 void      page_home_set_tab(int tab);
 void      page_home_show_loading(int tab);
+void      page_home_show_error(int tab, const char *msg);
 void      page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent);
 void      page_home_append_items(const HomeItem *items, int n, int has_more);
 void      page_home_set_hot_sub(int sub);

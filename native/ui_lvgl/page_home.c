@@ -443,6 +443,12 @@ static void add_cards_range(const HomeItem *items, int n, uint32_t accent)
     }
 }
 
+static void home_retry_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    app_ctrl_refresh_tab();
+}
+
 void page_home_show_loading(int tab)
 {
     if (tab >= 0 && tab <= 2) {
@@ -464,6 +470,48 @@ void page_home_show_loading(int tab)
     lv_obj_set_style_text_font(hint, fb, 0);
     lv_obj_set_style_text_color(hint, th_color(TH_INFO), 0);
     lv_obj_center(hint);
+}
+
+void page_home_show_error(int tab, const char *msg)
+{
+    if (tab >= 0 && tab <= 2) {
+        g_cur_tab = tab;
+        refresh_nav_highlight();
+        rebuild_sub_bar();
+    }
+    if (!g_tape) return;
+    free_card_covers();
+    lv_obj_clean(g_tape);
+    lv_obj_scroll_to_x(g_tape, 0, LV_ANIM_OFF);
+    g_card_cnt = 0;
+    g_loading_more = 0;
+
+    const LayoutMetrics *m = lm_get();
+    const lv_font_t *fb = fa_get(m->fontBody);
+    const lv_font_t *fm = fa_get(m->fontMeta);
+
+    lv_obj_t *box = lv_obj_create(g_tape);
+    th_style_panel_flat(box, TH_BG, 0, 0);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(box, m->pad, 0);
+    lv_obj_center(box);
+
+    lv_obj_t *hint = lv_label_create(box);
+    lv_label_set_text(hint, (msg && msg[0]) ? msg : "网络加载失败，请检查网络");
+    lv_obj_set_style_text_font(hint, fb, 0);
+    lv_obj_set_style_text_color(hint, th_color(TH_ACCENT), 0);
+
+    lv_obj_t *btn = lv_button_create(box);
+    th_style_btn_compact(btn, TH_ACCENT, 6);
+    lv_obj_set_size(btn, m->navW * 2, m->barH + 4);
+    lv_obj_t *bl = lv_label_create(btn);
+    lv_label_set_text(bl, "点击重试");
+    lv_obj_set_style_text_font(bl, fm, 0);
+    lv_obj_set_style_text_color(bl, lv_color_white(), 0);
+    lv_obj_center(bl);
+    lv_obj_add_event_cb(btn, home_retry_btn_cb, LV_EVENT_CLICKED, NULL);
 }
 
 void page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent)
