@@ -89,6 +89,7 @@ void  app_ctrl_cache_current(void);
 void  app_ctrl_cache_enqueue_all_parts(void);
 void  app_ctrl_cache_resume_item(const char *bvid, int64_t cid, const char *title, const char *up);
 int   app_ctrl_clear_all_cache(void);
+int64_t app_ctrl_next_cache_quota_mb(void);
 int64_t app_ctrl_cycle_cache_quota(void);
 void  app_ctrl_on_stop_video(void);
 void  app_ctrl_on_app_hide(int prev_ls_state);

@@ -3134,13 +3134,13 @@ static void *cache_worker_fn(void *arg)
         }
         if (rc != -2) {
             rc = cp_cache_stream_ex(job.bvid, job.cid, job.title, job.up,
-                                    &job.cfg, 64LL * 1024LL * 1024LL, cache_prog_cb, NULL);
+                                    &job.cfg, 0, cache_prog_cb, NULL);
             if (rc == -403 && !g_cache_quit) {
                 PlayConfig fresh;
                 memset(&fresh, 0, sizeof fresh);
                 if (bs_playurl_fetch(job.bvid, job.cid, 16, &fresh) == 0) {
                     rc = cp_cache_stream_ex(job.bvid, job.cid, job.title, job.up,
-                                            &fresh, 64LL * 1024LL * 1024LL, cache_prog_cb, NULL);
+                                            &fresh, 0, cache_prog_cb, NULL);
                 }
             }
         }
@@ -3350,15 +3350,19 @@ int app_ctrl_clear_all_cache(void)
     return rc;
 }
 
-int64_t app_ctrl_cycle_cache_quota(void)
+int64_t app_ctrl_next_cache_quota_mb(void)
 {
     int64_t cur = cs_get_quota_bytes();
     int64_t mb = cur / (1024LL * 1024LL);
-    int64_t next_mb = 500;
-    if (mb < 350) next_mb = 500;
-    else if (mb < 800) next_mb = 1024;
-    else if (mb < 1500) next_mb = 2048;
-    else next_mb = 200;
+    if (mb < 350) return 500;
+    if (mb < 800) return 1024;
+    if (mb < 1500) return 2048;
+    return 200;
+}
+
+int64_t app_ctrl_cycle_cache_quota(void)
+{
+    int64_t next_mb = app_ctrl_next_cache_quota_mb();
     int64_t next = next_mb * 1024LL * 1024LL;
     cs_set_quota_bytes(next);
     app_log("[APP] CACHE_QUOTA mb=%lld", (long long)next_mb);

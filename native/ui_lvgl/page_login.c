@@ -45,6 +45,7 @@ static lv_obj_t *g_list_scroll = NULL;
 
 static lv_obj_t *g_cache_view = NULL;
 static lv_obj_t *g_cache_hdr = NULL;
+static lv_obj_t *g_cache_quota_btn = NULL;
 static lv_obj_t *g_cache_quota_lbl = NULL;
 static lv_obj_t *g_cache_stat_lbl = NULL;
 static lv_obj_t *g_cache_bar_bg = NULL;
@@ -59,6 +60,8 @@ static int g_cache_has_active = 0;
 static uint32_t g_cache_poll_tick = 0;
 static int g_cache_clr_confirm = 0;
 static uint32_t g_cache_clr_tick = 0;
+static int g_cache_quota_confirm = 0;
+static uint32_t g_cache_quota_tick = 0;
 
 static int g_cur_view = LOGIN_VIEW_INFO;
 static int g_pending_view = LOGIN_VIEW_INFO;
@@ -1022,13 +1025,6 @@ static void cache_del_cb(lv_event_t *e)
     }
 }
 
-static void cache_quota_cb(lv_event_t *e)
-{
-    (void)e;
-    app_ctrl_cycle_cache_quota();
-    populate_cache_list();
-}
-
 static void set_cache_clr_btn_state(int confirming)
 {
     g_cache_clr_confirm = confirming ? 1 : 0;
@@ -1042,9 +1038,84 @@ static void set_cache_clr_btn_state(int confirming)
     }
 }
 
+static void format_quota_btn_normal(int64_t quota_mb)
+{
+    if (!g_cache_quota_lbl) return;
+    if (quota_mb <= 0) {
+        int64_t qb = cs_get_quota_bytes();
+        if (qb <= 0) qb = 500LL * 1024LL * 1024LL;
+        quota_mb = qb / (1024LL * 1024LL);
+    }
+    if (quota_mb >= 1024 && (quota_mb % 1024) == 0) {
+        lv_label_set_text_fmt(g_cache_quota_lbl, "配额 %lldG", (long long)(quota_mb / 1024));
+    } else {
+        lv_label_set_text_fmt(g_cache_quota_lbl, "配额 %lldM", (long long)quota_mb);
+    }
+}
+
+static void set_cache_quota_btn_state(int confirming, int64_t next_mb, int will_evict)
+{
+    g_cache_quota_confirm = confirming ? 1 : 0;
+    if (!confirming) {
+        g_cache_quota_tick = 0;
+        if (g_cache_quota_btn) {
+            lv_obj_set_style_bg_color(g_cache_quota_btn, th_color(TH_BORDER), 0);
+        }
+        format_quota_btn_normal(0);
+        if (g_cache_quota_lbl) {
+            lv_obj_set_style_text_color(g_cache_quota_lbl, lv_color_white(), 0);
+        }
+        return;
+    }
+
+    g_cache_quota_tick = lv_tick_get();
+    if (g_cache_quota_btn) {
+        lv_obj_set_style_bg_color(g_cache_quota_btn, th_color(will_evict ? TH_ACCENT : TH_INFO), 0);
+    }
+    if (g_cache_quota_lbl) {
+        lv_obj_set_style_text_color(g_cache_quota_lbl, lv_color_white(), 0);
+        if (next_mb >= 1024 && (next_mb % 1024) == 0) {
+            lv_label_set_text_fmt(g_cache_quota_lbl,
+                                  will_evict ? "降%lldG删" : "改%lldG?",
+                                  (long long)(next_mb / 1024));
+        } else {
+            lv_label_set_text_fmt(g_cache_quota_lbl,
+                                  will_evict ? "降%lldM删" : "改%lldM?",
+                                  (long long)next_mb);
+        }
+    }
+}
+
+static void cache_quota_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
+    if (g_cache_clr_confirm) set_cache_clr_btn_state(0);
+
+    if (g_cache_quota_confirm && lv_tick_elaps(g_cache_quota_tick) < 4000u) {
+        set_cache_quota_btn_state(0, 0, 0);
+        app_ctrl_cycle_cache_quota();
+        populate_cache_list();
+        if (bs_auth_is_login()) {
+            BsUserInfo info;
+            apply_profile_to_ui(bs_auth_cached_profile(&info) == 0 ? &info : NULL);
+        }
+        return;
+    }
+
+    int64_t next_mb = app_ctrl_next_cache_quota_mb();
+    int will_evict = (next_mb * 1024LL * 1024LL < cs_total_bytes());
+    set_cache_quota_btn_state(1, next_mb, will_evict);
+}
+
 static void cache_clear_cb(lv_event_t *e)
 {
     (void)e;
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
+    if (g_cache_quota_confirm) set_cache_quota_btn_state(0, 0, 0);
+
     if (g_cache_clr_confirm && lv_tick_elaps(g_cache_clr_tick) < 3000u) {
         set_cache_clr_btn_state(0);
         app_ctrl_clear_all_cache();
@@ -1057,6 +1128,13 @@ static void cache_clear_cb(lv_event_t *e)
     }
     set_cache_clr_btn_state(1);
     g_cache_clr_tick = lv_tick_get();
+}
+
+static void cache_list_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_cache_quota_confirm) set_cache_quota_btn_state(0, 0, 0);
+    if (g_cache_clr_confirm) set_cache_clr_btn_state(0);
 }
 
 static void populate_cache_list(void)
@@ -1080,12 +1158,8 @@ static void populate_cache_list(void)
     if (g_cache_hdr) {
         lv_label_set_text_fmt(g_cache_hdr, "离线缓存 · %d 个", g_cache_cnt);
     }
-    if (g_cache_quota_lbl) {
-        if (quota_mb >= 1024 && (quota_mb % 1024) == 0) {
-            lv_label_set_text_fmt(g_cache_quota_lbl, "配额 %lldG", (long long)(quota_mb / 1024));
-        } else {
-            lv_label_set_text_fmt(g_cache_quota_lbl, "配额 %lldM", (long long)quota_mb);
-        }
+    if (g_cache_quota_lbl && !g_cache_quota_confirm) {
+        format_quota_btn_normal(quota_mb);
     }
     if (g_cache_stat_lbl) {
         char sbuf[48];
@@ -1270,6 +1344,7 @@ static void populate_cache_list(void)
 static void open_cache_view(void)
 {
     set_cache_clr_btn_state(0);
+    set_cache_quota_btn_state(0, 0, 0);
     g_cache_poll_tick = lv_tick_get();
     login_switch_view(LOGIN_VIEW_CACHE);
     populate_cache_list();
@@ -1279,6 +1354,7 @@ static void close_cache_cb(lv_event_t *e)
 {
     (void)e;
     set_cache_clr_btn_state(0);
+    set_cache_quota_btn_state(0, 0, 0);
     if (g_direct_entry) {
         ui_show(PAGE_HOME);
         return;
@@ -1562,16 +1638,16 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(g_cache_stat_lbl, fm, 0);
     lv_obj_set_style_text_color(g_cache_stat_lbl, lv_color_hex(0x9BA1B0u), 0);
 
-    lv_obj_t *qbtn = lv_button_create(g_cache_view);
-    th_style_btn_compact(qbtn, TH_BORDER, 4);
-    lv_obj_set_pos(qbtn, inner_w - 2 * hbtn_w - qbtn_w - 2 * cgap, 0);
-    lv_obj_set_size(qbtn, qbtn_w, hdr_h);
-    g_cache_quota_lbl = lv_label_create(qbtn);
+    g_cache_quota_btn = lv_button_create(g_cache_view);
+    th_style_btn_compact(g_cache_quota_btn, TH_BORDER, 4);
+    lv_obj_set_pos(g_cache_quota_btn, inner_w - 2 * hbtn_w - qbtn_w - 2 * cgap, 0);
+    lv_obj_set_size(g_cache_quota_btn, qbtn_w, hdr_h);
+    g_cache_quota_lbl = lv_label_create(g_cache_quota_btn);
     lv_label_set_text(g_cache_quota_lbl, "配额 500M");
     lv_obj_set_style_text_font(g_cache_quota_lbl, fm, 0);
     lv_obj_set_style_text_color(g_cache_quota_lbl, lv_color_white(), 0);
     lv_obj_center(g_cache_quota_lbl);
-    lv_obj_add_event_cb(qbtn, cache_quota_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(g_cache_quota_btn, cache_quota_cb, LV_EVENT_SHORT_CLICKED, NULL);
 
     g_cache_clr_btn = lv_button_create(g_cache_view);
     th_style_btn_compact(g_cache_clr_btn, TH_BORDER, 4);
@@ -1582,7 +1658,7 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(g_cache_clr_lbl, fm, 0);
     lv_obj_set_style_text_color(g_cache_clr_lbl, th_color(TH_ACCENT), 0);
     lv_obj_center(g_cache_clr_lbl);
-    lv_obj_add_event_cb(g_cache_clr_btn, cache_clear_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(g_cache_clr_btn, cache_clear_cb, LV_EVENT_SHORT_CLICKED, NULL);
 
     lv_obj_t *cbk = lv_button_create(g_cache_view);
     th_style_btn_compact(cbk, TH_ACCENT, 4);
@@ -1611,6 +1687,7 @@ lv_obj_t *page_login_create(lv_obj_t *parent)
     lv_obj_set_size(g_cache_list, inner_w, inner_h - hdr_h - 8);
     lv_obj_set_flex_flow(g_cache_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(g_cache_list, m->pad / 2 + 2, 0);
+    lv_obj_add_event_cb(g_cache_list, cache_list_scroll_cb, LV_EVENT_SCROLL_BEGIN, NULL);
 
     if (full_mode) {
         if (init_view == LOGIN_VIEW_CACHE) {
@@ -1653,6 +1730,9 @@ void page_login_tick(void)
     if (!g_login_root) return;
     if (g_cache_clr_confirm && lv_tick_elaps(g_cache_clr_tick) >= 3000u) {
         set_cache_clr_btn_state(0);
+    }
+    if (g_cache_quota_confirm && lv_tick_elaps(g_cache_quota_tick) >= 4000u) {
+        set_cache_quota_btn_state(0, 0, 0);
     }
     if (g_cur_view == LOGIN_VIEW_CACHE && g_cache_has_active &&
         lv_tick_elaps(g_cache_poll_tick) >= 1000u) {
@@ -1819,6 +1899,7 @@ void page_login_destroy(void)
     g_list_scroll = NULL;
     g_cache_view = NULL;
     g_cache_hdr = NULL;
+    g_cache_quota_btn = NULL;
     g_cache_quota_lbl = NULL;
     g_cache_stat_lbl = NULL;
     g_cache_bar_bg = NULL;
@@ -1831,6 +1912,8 @@ void page_login_destroy(void)
     g_cache_has_active = 0;
     g_cache_poll_tick = 0;
     g_cache_clr_confirm = 0;
+    g_cache_quota_confirm = 0;
+    g_cache_quota_tick = 0;
     g_cur_view = LOGIN_VIEW_INFO;
     g_direct_entry = 0;
     g_login_root = NULL;

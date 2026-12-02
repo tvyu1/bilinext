@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 
 #define CP_CHUNK_BYTES (512LL * 1024LL)
+#define CP_DEFAULT_MAX_TRACK_BYTES (1024LL * 1024LL * 1024LL)
 
 static int g_cp_abort = 0;
 
@@ -407,6 +408,8 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
             curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
             curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
@@ -449,6 +452,11 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
     if (failed || __atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE) || off <= 0) {
         return -1;
     }
+    if (known_total > 0 && off < known_total) {
+        cp_log("[CP] INCOMPLETE kind=%d off=%" PRId64 " total=%" PRId64 " cap=%" PRId64,
+               kind, off, known_total, cap_bytes);
+        return -1;
+    }
     return off;
 }
 
@@ -457,7 +465,7 @@ int cp_cache_stream_ex(const char *bvid, int64_t cid, const char *title, const c
                        CpProgressCb cb, void *ud)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !online_cfg || !online_cfg->audio_url[0]) return -1;
-    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : (64LL * 1024LL * 1024LL);
+    int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : CP_DEFAULT_MAX_TRACK_BYTES;
     int64_t est_total = online_cfg->audio_size + (online_cfg->has_video ? online_cfg->video_size : 0);
 
     cs_save_task_meta(bvid, cid, title, up, CS_ST_DOWNLOADING,

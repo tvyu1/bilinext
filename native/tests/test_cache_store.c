@@ -108,6 +108,41 @@ void test_cache_store(void)
     CHECK_EQ_INT(cs_task_upsert("BV1QUEUE002", 202, CS_ST_QUEUED, 0), 0);
     CHECK_EQ_INT(cs_list_tasks(list, 4), 3); /* QUEUED + PARTIAL + DONE 均应列出 */
 
+    /* 7. 长时长 (>30min = 90min) 与超 64MB 元数据持久化及离线播放配置往返 */
+    const int64_t long_dur_ms = 5400000LL;
+    const int64_t big_total_bytes = 250LL * 1024LL * 1024LL;
+    CHECK_EQ_INT(cs_write_segment("BV1LONGVID01", 301, 0, 0, aud, sizeof aud), 0);
+    CHECK_EQ_INT(cs_write_segment("BV1LONGVID01", 301, 1, 0, vid, sizeof vid), 0);
+    CHECK_EQ_INT(cs_segment_path("BV1LONGVID01", 301, 0, ap, sizeof ap), 0);
+    CHECK_EQ_INT(cs_segment_path("BV1LONGVID01", 301, 1, vp, sizeof vp), 0);
+    CHECK_EQ_INT(cs_compute_md5_file(ap, amd5, &asz), 0);
+    CHECK_EQ_INT(cs_compute_md5_file(vp, vmd5, &vsz), 0);
+    snprintf(man, sizeof man,
+             "{\"bvid\":\"BV1LONGVID01\",\"cid\":301,\"dur_ms\":%lld,"
+             "\"total_bytes\":%lld,\"title\":\"长视频测试\",\"up\":\"测试UP\","
+             "\"audio\":{\"path\":\"%s\",\"size\":%lld,\"md5\":\"%s\"},"
+             "\"video\":{\"path\":\"%s\",\"size\":%lld,\"md5\":\"%s\"},"
+             "\"danmaku\":null}",
+             (long long)long_dur_ms, (long long)big_total_bytes,
+             ap, (long long)asz, amd5, vp, (long long)vsz, vmd5);
+    CHECK_EQ_INT(cs_manifest_write("BV1LONGVID01", 301, man), 0);
+    CHECK_EQ_INT(cs_task_upsert("BV1LONGVID01", 301, CS_ST_DONE, asz + vsz), 0);
+    CHECK_EQ_INT(cs_verify("BV1LONGVID01", 301), 0);
+    CHECK_EQ_INT(cs_build_play_config("BV1LONGVID01", 301, 0, &cfg), 0);
+    CHECK(cfg.dur_ms == long_dur_ms);
+    CacheTaskInfo list_long[8];
+    int n_long = cs_list_tasks(list_long, 8);
+    CHECK_EQ_INT(n_long, 4);
+    int found_long = 0;
+    for (int i = 0; i < n_long; ++i) {
+        if (strcmp(list_long[i].bvid, "BV1LONGVID01") == 0) {
+            found_long = 1;
+            CHECK(list_long[i].dur_ms == long_dur_ms);
+            CHECK(list_long[i].total_bytes == big_total_bytes);
+        }
+    }
+    CHECK_EQ_INT(found_long, 1);
+
     CHECK_EQ_INT(cs_clear_all(), 0);
     CHECK_EQ_INT(cs_task_count(), 0);
     CHECK_EQ_INT(cs_total_bytes(), 0);
