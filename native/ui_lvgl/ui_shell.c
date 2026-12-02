@@ -23,6 +23,7 @@
 
 static int g_cur = -1;
 static int g_prev_page = PAGE_HOME;
+static int g_player_ret_page = PAGE_HOME;
 static pthread_mutex_t g_comp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_touch_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -245,6 +246,8 @@ void ui_deinit(void)
 
     memset(g_page, 0, sizeof g_page);
     g_cur = -1;
+    g_prev_page = PAGE_HOME;
+    g_player_ret_page = PAGE_HOME;
     lv_deinit();
 
     ui_composite_lock();
@@ -327,6 +330,12 @@ void ui_show(int id)
         } else {
             g_prev_page = PAGE_HOME;
         }
+    } else if (id == PAGE_PLAYER) {
+        if (g_cur == PAGE_SEARCH) {
+            g_player_ret_page = PAGE_SEARCH;
+        } else if (g_cur != PAGE_CINEMA && g_cur != PAGE_PODCAST && g_cur != PAGE_PLAYER) {
+            g_player_ret_page = PAGE_HOME;
+        }
     }
 
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -364,6 +373,19 @@ void ui_show(int id)
         ui_log("UI_BAD_PAGE id=%d", id);
         return;
     }
+    if (id == PAGE_SPACE) {
+        if (g_cur == PAGE_SEARCH || g_cur == PAGE_LOGIN || g_cur == PAGE_HOME) {
+            g_prev_page = g_cur;
+        } else {
+            g_prev_page = PAGE_HOME;
+        }
+    } else if (id == PAGE_PLAYER) {
+        if (g_cur == PAGE_SEARCH) {
+            g_player_ret_page = PAGE_SEARCH;
+        } else if (g_cur != PAGE_CINEMA && g_cur != PAGE_PODCAST && g_cur != PAGE_PLAYER) {
+            g_player_ret_page = PAGE_HOME;
+        }
+    }
     g_cur = id;
     ui_log("UI_SHOW id=%d", id);
 }
@@ -382,11 +404,13 @@ int ui_handle_back(void)
         return 1;
     }
     if (g_cur == PAGE_PLAYER) {
+        int dst = (g_player_ret_page == PAGE_SEARCH) ? PAGE_SEARCH : PAGE_HOME;
+        g_player_ret_page = PAGE_HOME;
         app_ctrl_on_stop_video();
 #ifndef HOST_TEST
         pl_stop();
 #endif
-        ui_show(PAGE_HOME);
+        ui_show(dst);
         return 1;
     }
     if (g_cur == PAGE_SPACE) {
@@ -395,8 +419,7 @@ int ui_handle_back(void)
         return 1;
     }
     if (g_cur == PAGE_SEARCH) {
-        ui_show(PAGE_HOME);
-        return 1;
+        return page_search_handle_back();
     }
     if (g_cur == PAGE_LOGIN) {
 #ifndef HOST_TEST

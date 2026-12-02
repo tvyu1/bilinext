@@ -33,11 +33,15 @@ void app_ctrl_set_play_queue(const AppQueueItem *items, int n, int cur_idx, int 
 }
 void app_ctrl_search(const char *keyword) { (void)keyword; }
 void app_ctrl_search_init(void) {}
+void app_ctrl_search_enter_fresh(void) {}
+void app_ctrl_search_back_discovery(void) {}
 void app_ctrl_search_set_kind(int kind) { (void)kind; }
 void app_ctrl_search_cycle_sort(void) {}
 void app_ctrl_search_load_more(void) {}
 void app_ctrl_search_reset_hot(void) {}
 void app_ctrl_search_tag(const char *tag) { (void)tag; }
+void app_ctrl_search_history_remove(int idx) { (void)idx; }
+void app_ctrl_search_history_clear(void) {}
 void app_ctrl_cycle_speed(void) {}
 void app_ctrl_set_temp_speed(float sp) { (void)sp; }
 float app_ctrl_speed(void) { return 1.0f; }
@@ -105,6 +109,7 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "bili_sdk/api_interact.h"
 #include "bili_sdk/api_player.h"
 #include "bili_sdk/api_search.h"
+#include "bili_sdk/search_history.h"
 #include "bili_sdk/api_space.h"
 #include "bili_sdk/api_pgc.h"
 #include "bili_sdk/auth_qr.h"
@@ -135,8 +140,9 @@ int app_ctrl_is_tripled(void) { return 0; }
 #define APP_MAX_QUEUE   64
 #define APP_MAX_PROG    32
 #define APP_MAX_CACHE_Q 32
-#define APP_DM_CFG_PATH   "/userdisk/bilipen/dm_cfg.json"
-#define APP_PROG_PATH     "/userdisk/bilipen/progress.json"
+#define APP_DM_CFG_PATH      "/userdisk/bilipen/dm_cfg.json"
+#define APP_PROG_PATH        "/userdisk/bilipen/progress.json"
+#define APP_SEARCH_HIST_PATH "/userdisk/bilipen/search_history.json"
 
 typedef struct {
     long long cid;
@@ -192,10 +198,19 @@ static BsSearchTerm g_search_sug[12];
 static int g_search_sug_cnt = 0;
 static int g_search_sug_dirty = 0;
 
+static SearchHistory g_search_hist;
+static int g_search_hist_loaded = 0;
+static int g_search_hist_dirty = 0;
+
 static BsSearchResultItem g_search_res[20];
+static BsSearchResultItem g_search_all_res[PG_SEARCH_MAX_RES];
+static int g_search_all_cnt = 0;
 static int g_search_res_cnt = 0;
 static int g_search_res_append = 0;
 static int g_search_res_more = 0;
+static int g_search_batch_start = 0;
+static int g_search_has_session = 0;
+static int g_search_restore_dirty = 0;
 static char g_search_err[64] = { 0 };
 static int g_search_dirty = 0;
 static int g_search_kind = BS_SEARCH_TYPE_VIDEO;
@@ -203,6 +218,13 @@ static int g_search_sort = 0;
 static int g_search_page = 1;
 static pthread_t g_search_init_th;
 static int g_search_init_th_active = 0;
+
+static CoverSlot g_search_cov_slots[PG_SEARCH_MAX_RES];
+static pthread_t g_search_cov_th;
+static int g_search_cov_th_active = 0;
+static uint32_t g_search_cov_gen = 0;
+static int g_search_cov_quit = 0;
+static int g_search_cov_start = 0;
 
 static int g_player_dirty = 0;
 static char g_pl_title[192] = { 0 };
@@ -1122,6 +1144,146 @@ void app_ctrl_set_dyn_up(int64_t mid)
     start_feed_fetch_ex(2, 1, 0);
 }
 
+static void clear_search_cov_slots_locked(void)
+{
+    for (int i = 0; i < PG_SEARCH_MAX_RES; ++i) {
+        free(g_search_cov_slots[i].bgra);
+        memset(&g_search_cov_slots[i], 0, sizeof g_search_cov_slots[i]);
+    }
+}
+
+static void cancel_search_cover_worker_async(void)
+{
+    __atomic_store_n(&g_search_cov_quit, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_search_cov_gen, 1u, __ATOMIC_ACQ_REL);
+}
+
+static void stop_search_cover_worker_ex(int clear_slots)
+{
+    __atomic_store_n(&g_search_cov_quit, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_search_cov_gen, 1u, __ATOMIC_ACQ_REL);
+    if (g_search_cov_th_active) {
+        pthread_join(g_search_cov_th, NULL);
+        g_search_cov_th_active = 0;
+    }
+    if (clear_slots) {
+        pthread_mutex_lock(&g_app_mu);
+        clear_search_cov_slots_locked();
+        pthread_mutex_unlock(&g_app_mu);
+    }
+}
+
+static void *search_cov_worker_fn(void *arg)
+{
+    uint32_t my_gen = (uint32_t)(uintptr_t)arg;
+    char urls[PG_SEARCH_MAX_RES][256];
+    int kinds[PG_SEARCH_MAX_RES];
+    int cnt = 0, start = 0;
+
+    pthread_mutex_lock(&g_app_mu);
+    cnt = g_search_all_cnt;
+    if (cnt > PG_SEARCH_MAX_RES) cnt = PG_SEARCH_MAX_RES;
+    start = g_search_cov_start;
+    if (start < 0) start = 0;
+    for (int i = start; i < cnt; ++i) {
+        snprintf(urls[i], sizeof urls[i], "%s", g_search_all_res[i].cover);
+        kinds[i] = g_search_all_res[i].kind;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+
+    for (int i = start; i < cnt; ++i) {
+        if (__atomic_load_n(&g_search_cov_quit, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) != my_gen) {
+            break;
+        }
+        if (!urls[i][0]) continue;
+
+        int rh = 0, tw = 0, th = 0;
+        if (pg_search_row_metrics(kinds[i], &rh, &tw, &th) != 0 || tw <= 0 || th <= 0) {
+            continue;
+        }
+
+        char req_url[384];
+        if (img_url_cover(req_url, sizeof req_url, urls[i], tw, th) != 0) continue;
+
+        uint8_t *jpg = NULL;
+        size_t jpg_len = 0;
+        if (bs_http_get_bytes(req_url, NULL, &jpg, &jpg_len) != 0 || !jpg) continue;
+
+        uint8_t *dec = NULL;
+        int dw = 0, dh = 0;
+        int drc = sp_decode_jpeg_bgra(jpg, jpg_len, &dec, &dw, &dh);
+        free(jpg);
+        if (drc != 0 || !dec || dw <= 0 || dh <= 0) {
+            free(dec);
+            continue;
+        }
+
+        uint8_t *final_px = dec;
+        if (dw != tw || dh != th) {
+            uint8_t *scaled = resize_bgra_nn(dec, dw, dh, tw, th);
+            free(dec);
+            if (!scaled) continue;
+            final_px = scaled;
+            dw = tw;
+            dh = th;
+        }
+
+        pthread_mutex_lock(&g_app_mu);
+        if (__atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) == my_gen &&
+            !__atomic_load_n(&g_search_cov_quit, __ATOMIC_ACQUIRE)) {
+            free(g_search_cov_slots[i].bgra);
+            g_search_cov_slots[i].bgra = final_px;
+            g_search_cov_slots[i].w = dw;
+            g_search_cov_slots[i].h = dh;
+            g_search_cov_slots[i].accent = 0;
+            g_search_cov_slots[i].gen = my_gen;
+            g_search_cov_slots[i].ready = 1;
+            g_search_cov_slots[i].delivered = 0;
+            final_px = NULL;
+        }
+        pthread_mutex_unlock(&g_app_mu);
+        free(final_px);
+    }
+    return NULL;
+}
+
+static void start_search_cover_worker_from(int start_idx)
+{
+    stop_search_cover_worker_ex(start_idx == 0 ? 1 : 0);
+    __atomic_store_n(&g_search_cov_quit, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_app_mu);
+    g_search_cov_start = start_idx < 0 ? 0 : start_idx;
+    pthread_mutex_unlock(&g_app_mu);
+    uint32_t gen = __atomic_add_fetch(&g_search_cov_gen, 1u, __ATOMIC_ACQ_REL);
+    if (pthread_create(&g_search_cov_th, NULL, search_cov_worker_fn, (void *)(uintptr_t)gen) == 0) {
+        g_search_cov_th_active = 1;
+    }
+}
+
+static void ensure_search_hist_loaded(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    if (!g_search_hist_loaded) {
+        sh_load(&g_search_hist, APP_SEARCH_HIST_PATH);
+        g_search_hist_loaded = 1;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+}
+
+static void record_search_history(const char *kw)
+{
+    if (!kw || !kw[0]) return;
+    ensure_search_hist_loaded();
+    pthread_mutex_lock(&g_app_mu);
+    if (sh_add(&g_search_hist, kw) == 1) {
+        mkdir("/userdisk/bilipen", 0755);
+        sh_save(&g_search_hist, APP_SEARCH_HIST_PATH);
+        g_search_hist_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+}
+
 static void *search_init_worker_fn(void *arg)
 {
     (void)arg;
@@ -1142,14 +1304,83 @@ static void *search_init_worker_fn(void *arg)
 
 void app_ctrl_search_init(void)
 {
-    if (g_search_hot_cnt > 0 || g_search_def.keyword[0]) {
-        g_search_init_dirty = 1;
-        return;
+    ensure_search_hist_loaded();
+    pthread_mutex_lock(&g_app_mu);
+    g_search_hist_dirty = 1;
+    int has_hot = (g_search_hot_cnt > 0 || g_search_def.keyword[0]);
+    if (has_hot) g_search_init_dirty = 1;
+    if (g_search_has_session && g_search_kw[0]) {
+        g_search_restore_dirty = 1;
+        if (g_search_sug_cnt > 0) g_search_sug_dirty = 1;
     }
-    if (g_search_init_th_active) return;
-    if (pthread_create(&g_search_init_th, NULL, search_init_worker_fn, NULL) == 0) {
-        g_search_init_th_active = 1;
+    pthread_mutex_unlock(&g_app_mu);
+
+    if (!has_hot && !g_search_init_th_active) {
+        if (pthread_create(&g_search_init_th, NULL, search_init_worker_fn, NULL) == 0) {
+            g_search_init_th_active = 1;
+        }
     }
+}
+
+void app_ctrl_search_enter_fresh(void)
+{
+    cancel_search_cover_worker_async();
+    pthread_mutex_lock(&g_app_mu);
+    g_search_has_session = 0;
+    g_search_restore_dirty = 0;
+    g_search_dirty = 0;
+    g_search_sug_dirty = 0;
+    g_search_all_cnt = 0;
+    g_search_res_cnt = 0;
+    g_search_sug_cnt = 0;
+    g_search_kw[0] = '\0';
+    g_search_err[0] = '\0';
+    g_search_kind = BS_SEARCH_TYPE_VIDEO;
+    g_search_sort = 0;
+    g_search_page = 1;
+    pthread_mutex_unlock(&g_app_mu);
+    pg_search_reset_scroll();
+}
+
+void app_ctrl_search_back_discovery(void)
+{
+    cancel_search_cover_worker_async();
+    pthread_mutex_lock(&g_app_mu);
+    g_search_has_session = 0;
+    g_search_restore_dirty = 0;
+    g_search_dirty = 0;
+    g_search_sug_dirty = 0;
+    g_search_all_cnt = 0;
+    g_search_res_cnt = 0;
+    g_search_sug_cnt = 0;
+    g_search_kw[0] = '\0';
+    g_search_err[0] = '\0';
+    g_search_hist_dirty = 1;
+    pthread_mutex_unlock(&g_app_mu);
+    pg_search_show_discovery(1);
+}
+
+void app_ctrl_search_history_remove(int idx)
+{
+    ensure_search_hist_loaded();
+    pthread_mutex_lock(&g_app_mu);
+    if (sh_remove_at(&g_search_hist, idx) == 0) {
+        mkdir("/userdisk/bilipen", 0755);
+        sh_save(&g_search_hist, APP_SEARCH_HIST_PATH);
+        g_search_hist_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+}
+
+void app_ctrl_search_history_clear(void)
+{
+    ensure_search_hist_loaded();
+    pthread_mutex_lock(&g_app_mu);
+    sh_clear(&g_search_hist);
+    mkdir("/userdisk/bilipen", 0755);
+    sh_save(&g_search_hist, APP_SEARCH_HIST_PATH);
+    g_search_hist_dirty = 1;
+    pthread_mutex_unlock(&g_app_mu);
 }
 
 static const char *k_sort_keys[4] = { "", "click", "pubdate", "dm" };
@@ -1178,21 +1409,45 @@ static void *search_worker_fn(void *arg)
     if (sj->fetch_suggest && sj->kw[0]) {
         BsSearchTerm sug[10];
         int sn = bs_search_suggest(sj->kw, sug, 10);
+        pthread_mutex_lock(&g_app_mu);
         if (sn > 0) {
-            pthread_mutex_lock(&g_app_mu);
             memcpy(g_search_sug, sug, (size_t)sn * sizeof(BsSearchTerm));
             g_search_sug_cnt = sn;
-            g_search_sug_dirty = 1;
-            pthread_mutex_unlock(&g_app_mu);
+        } else {
+            g_search_sug_cnt = 0;
         }
+        g_search_sug_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
     }
 
     pthread_mutex_lock(&g_app_mu);
-    if (cnt > 0) memcpy(g_search_res, res, (size_t)cnt * sizeof(BsSearchResultItem));
-    g_search_res_cnt = cnt;
+    int batch_cnt = cnt;
+    int batch_start = 0;
+    if (!sj->append) {
+        if (batch_cnt > PG_SEARCH_MAX_RES) batch_cnt = PG_SEARCH_MAX_RES;
+        if (batch_cnt > 0) {
+            memcpy(g_search_all_res, res, (size_t)batch_cnt * sizeof(BsSearchResultItem));
+        }
+        g_search_all_cnt = batch_cnt;
+        batch_start = 0;
+    } else {
+        batch_start = g_search_all_cnt;
+        int room = PG_SEARCH_MAX_RES - g_search_all_cnt;
+        if (room < 0) room = 0;
+        if (batch_cnt > room) batch_cnt = room;
+        if (batch_cnt > 0) {
+            memcpy(g_search_all_res + batch_start, res, (size_t)batch_cnt * sizeof(BsSearchResultItem));
+            g_search_all_cnt += batch_cnt;
+        }
+    }
+    if (batch_cnt > 20) batch_cnt = 20;
+    if (batch_cnt > 0) memcpy(g_search_res, res, (size_t)batch_cnt * sizeof(BsSearchResultItem));
+    g_search_res_cnt = batch_cnt;
+    g_search_batch_start = batch_start;
     g_search_res_append = sj->append;
-    g_search_res_more = more;
+    g_search_res_more = (more && g_search_all_cnt < PG_SEARCH_MAX_RES) ? 1 : 0;
     snprintf(g_search_err, sizeof g_search_err, "%s", err);
+    g_search_has_session = 1;
     g_search_dirty = 1;
     pthread_mutex_unlock(&g_app_mu);
 
@@ -1203,6 +1458,10 @@ static void *search_worker_fn(void *arg)
 static void launch_search_job(const char *kw, int kind, int sort, int page, int append, int fetch_suggest)
 {
     if (!kw || !kw[0]) return;
+    if (!append) {
+        cancel_search_cover_worker_async();
+        pg_search_reset_scroll();
+    }
     if (g_search_th_active) {
         pthread_join(g_search_th, NULL);
         g_search_th_active = 0;
@@ -1217,6 +1476,11 @@ static void launch_search_job(const char *kw, int kind, int sort, int page, int 
     sj->fetch_suggest = fetch_suggest;
 
     if (!append) {
+        pthread_mutex_lock(&g_app_mu);
+        g_search_restore_dirty = 0;
+        g_search_all_cnt = 0;
+        if (fetch_suggest) g_search_sug_cnt = 0;
+        pthread_mutex_unlock(&g_app_mu);
         pg_search_set_query_state(kw, "正在搜索哔哩哔哩...");
     }
     if (pthread_create(&g_search_th, NULL, search_worker_fn, sj) == 0) {
@@ -1230,8 +1494,14 @@ void app_ctrl_search(const char *keyword)
 {
     if (!keyword || !keyword[0]) return;
 
+    char norm[SH_MAX_LEN];
+    if (sh_copy_utf8_trimmed(norm, sizeof norm, keyword) == 0u) return;
+
+    /* 普通关键词与 BV/av/ss/ep 直达均记入历史，方便二次快速进入 */
+    record_search_history(norm);
+
     BsDirectTarget dt;
-    if (bs_parse_direct_id(keyword, &dt) == 1) {
+    if (bs_parse_direct_id(norm, &dt) == 1) {
         if (dt.kind == BS_DIRECT_BVID) {
             app_ctrl_open_video(dt.bvid, 0, dt.bvid, NULL, 0);
             return;
@@ -1251,7 +1521,7 @@ void app_ctrl_search(const char *keyword)
     }
 
     pthread_mutex_lock(&g_app_mu);
-    snprintf(g_search_kw, sizeof g_search_kw, "%s", keyword);
+    snprintf(g_search_kw, sizeof g_search_kw, "%s", norm);
     g_search_page = 1;
     int kind = g_search_kind;
     int sort = g_search_sort;
@@ -1260,7 +1530,7 @@ void app_ctrl_search(const char *keyword)
     if (ui_current() != PAGE_SEARCH) {
         ui_show(PAGE_SEARCH);
     }
-    launch_search_job(keyword, kind, sort, 1, 0, 1);
+    launch_search_job(norm, kind, sort, 1, 0, 1);
 }
 
 void app_ctrl_search_set_kind(int kind)
@@ -1289,13 +1559,17 @@ void app_ctrl_search_cycle_sort(void)
 void app_ctrl_search_load_more(void)
 {
     if (!g_search_kw[0]) return;
+    pthread_mutex_lock(&g_app_mu);
+    int cur_all = g_search_all_cnt;
+    pthread_mutex_unlock(&g_app_mu);
+    if (cur_all >= PG_SEARCH_MAX_RES) return;
     g_search_page++;
     launch_search_job(g_search_kw, g_search_kind, g_search_sort, g_search_page, 1, 0);
 }
 
 void app_ctrl_search_reset_hot(void)
 {
-    g_search_init_dirty = 1;
+    app_ctrl_search_back_discovery();
 }
 
 void app_ctrl_search_tag(const char *tag)
@@ -3521,6 +3795,9 @@ static void launch_resume_worker(void)
 void app_ctrl_on_app_hide(int prev_ls_state)
 {
     int pg = ui_current();
+    if (pg == PAGE_SEARCH) {
+        cancel_search_cover_worker_async();
+    }
     if (pg != PAGE_PLAYER && pg != PAGE_CINEMA && pg != PAGE_PODCAST) {
         pthread_mutex_lock(&g_app_mu);
         g_resume_pending = 0;
@@ -3622,6 +3899,7 @@ void app_ctrl_start(void)
     static const HomeFeedSource k_live_src = { app_feed_cb, NULL };
     dm_load_config(APP_DM_CFG_PATH);
     load_local_progress();
+    ensure_search_hist_loaded();
     page_home_bind(&k_live_src);
     ui_show(PAGE_HOME);
     ui_tick();
@@ -3635,6 +3913,7 @@ void app_ctrl_stop(void)
     g_resume_was_paused = 0;
     pthread_mutex_unlock(&g_app_mu);
     stop_cover_worker();
+    stop_search_cover_worker_ex(1);
     stop_cache_queue_worker(1);
     pl_stop();
     __atomic_add_fetch(&g_play_gen, 1u, __ATOMIC_ACQ_REL);
@@ -3717,6 +3996,9 @@ void app_ctrl_tick(void)
     int cur_page = ui_current();
     static int s_prev_page = -1;
     int entering_player = (cur_page == PAGE_PLAYER && s_prev_page != PAGE_PLAYER);
+    if (s_prev_page == PAGE_SEARCH && cur_page != PAGE_SEARCH) {
+        cancel_search_cover_worker_async();
+    }
 
     int f_dirty = 0, f_err_dirty = 0, f_app_dirty = 0, f_app_start = 0, feed_cnt = 0, f_has_more = 0;
     int f_tab = 0, f_hsub = 0, dyn_up_dirty = 0, dyn_cnt = 0;
@@ -3725,11 +4007,14 @@ void app_ctrl_tick(void)
     static char dyn_names[24][64];
     static HomeItem f_app_items[APP_MAX_ITEMS];
 
-    int s_init_dirty = 0, s_sug_dirty = 0, s_dirty = 0;
+    int s_init_dirty = 0, s_sug_dirty = 0, s_dirty = 0, s_hist_dirty = 0, s_restore_dirty = 0;
     static BsSearchTerm s_def, s_hot[12], s_sug[12];
+    static SearchHistory s_hist;
     int s_hot_cnt = 0, s_sug_cnt = 0;
     static BsSearchResultItem s_res[20];
-    int s_cnt = 0, s_kind = 0, s_append = 0, s_more = 0, s_sort = 0;
+    static BsSearchResultItem s_all_res[PG_SEARCH_MAX_RES];
+    int s_cnt = 0, s_all_cnt = 0, s_batch_start = 0, s_kind = 0, s_append = 0, s_more = 0, s_sort = 0;
+    char s_kw[128] = { 0 };
     char s_err[64] = { 0 };
 
     int p_dirty = 0, c_dirty = 0, v_dirty = 0, c_loaded = 0;
@@ -3804,6 +4089,11 @@ void app_ctrl_tick(void)
     }
 
     if (cur_page == PAGE_SEARCH) {
+        if (g_search_hist_dirty) {
+            s_hist_dirty = 1;
+            s_hist = g_search_hist;
+            g_search_hist_dirty = 0;
+        }
         if (g_search_init_dirty) {
             s_init_dirty = 1;
             s_def = g_search_def;
@@ -3817,10 +4107,22 @@ void app_ctrl_tick(void)
             if (s_sug_cnt > 0) memcpy(s_sug, g_search_sug, (size_t)s_sug_cnt * sizeof(BsSearchTerm));
             g_search_sug_dirty = 0;
         }
+        if (g_search_restore_dirty) {
+            s_restore_dirty = 1;
+            snprintf(s_kw, sizeof s_kw, "%s", g_search_kw);
+            s_all_cnt = g_search_all_cnt < PG_SEARCH_MAX_RES ? g_search_all_cnt : PG_SEARCH_MAX_RES;
+            if (s_all_cnt > 0) memcpy(s_all_res, g_search_all_res, (size_t)s_all_cnt * sizeof(BsSearchResultItem));
+            s_kind = g_search_kind;
+            s_more = g_search_res_more;
+            s_sort = g_search_sort;
+            snprintf(s_err, sizeof s_err, "%s", g_search_err);
+            g_search_restore_dirty = 0;
+        }
         if (g_search_dirty) {
             s_dirty = 1;
             s_cnt = g_search_res_cnt < 20 ? g_search_res_cnt : 20;
             if (s_cnt > 0) memcpy(s_res, g_search_res, (size_t)s_cnt * sizeof(BsSearchResultItem));
+            s_batch_start = g_search_batch_start;
             s_kind = g_search_kind;
             s_append = g_search_res_append;
             s_more = g_search_res_more;
@@ -4054,6 +4356,13 @@ void app_ctrl_tick(void)
     }
 
     if (cur_page == PAGE_SEARCH) {
+        pg_search_tick();
+        if (s_hist_dirty) {
+            const char *hptrs[SH_MAX_ITEMS];
+            int hcnt = s_hist.count < SH_MAX_ITEMS ? s_hist.count : SH_MAX_ITEMS;
+            for (int i = 0; i < hcnt; ++i) hptrs[i] = s_hist.items[i];
+            pg_search_set_history(hptrs, hcnt);
+        }
         if (s_init_dirty) {
             pg_search_set_default_kw(s_def.show_name, s_def.keyword);
             if (s_hot_cnt > 0) {
@@ -4062,7 +4371,7 @@ void app_ctrl_tick(void)
                     lbls[i] = s_hot[i].show_name[0] ? s_hot[i].show_name : s_hot[i].keyword;
                     kws[i] = s_hot[i].keyword;
                 }
-                pg_search_set_pills("热门搜索", lbls, kws, s_hot_cnt, 0);
+                pg_search_set_hot_terms(lbls, kws, s_hot_cnt);
             }
         }
         if (s_sug_dirty) {
@@ -4071,10 +4380,43 @@ void app_ctrl_tick(void)
                 lbls[i] = s_sug[i].show_name[0] ? s_sug[i].show_name : s_sug[i].keyword;
                 kws[i] = s_sug[i].keyword;
             }
-            pg_search_set_pills("相关联想", lbls, kws, s_sug_cnt, 1);
+            pg_search_set_suggest(lbls, kws, s_sug_cnt);
+        }
+        if (s_restore_dirty) {
+            pg_search_set_query_state(s_kw, NULL);
+            pg_search_set_typed_results(s_kind, s_all_res, s_all_cnt, 0, s_more, s_sort, s_err);
+            pg_search_restore_scroll();
+            if (s_all_cnt > 0) {
+                start_search_cover_worker_from(0);
+            }
         }
         if (s_dirty) {
             pg_search_set_typed_results(s_kind, s_res, s_cnt, s_append, s_more, s_sort, s_err);
+            if (s_cnt > 0) {
+                start_search_cover_worker_from(s_batch_start);
+            }
+        }
+
+        uint32_t cur_sgen = __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE);
+        int delivered_now = 0;
+        for (int i = 0; i < PG_SEARCH_MAX_RES && delivered_now < 4; ++i) {
+            uint8_t *px_move = NULL;
+            int w = 0, h = 0;
+            pthread_mutex_lock(&g_app_mu);
+            if (g_search_cov_slots[i].ready && !g_search_cov_slots[i].delivered &&
+                g_search_cov_slots[i].gen == cur_sgen && g_search_cov_slots[i].bgra) {
+                px_move = g_search_cov_slots[i].bgra;
+                w = g_search_cov_slots[i].w;
+                h = g_search_cov_slots[i].h;
+                g_search_cov_slots[i].bgra = NULL;
+                g_search_cov_slots[i].delivered = 1;
+            }
+            pthread_mutex_unlock(&g_app_mu);
+            if (px_move) {
+                pg_search_apply_cover(i, px_move, w, h);
+                free(px_move);
+                delivered_now++;
+            }
         }
     }
 

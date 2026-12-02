@@ -1,4 +1,5 @@
 #include "bili_sdk/image_url.h"
+#include "bili_sdk/api_endpoints.h"
 #include "ui_lvgl/theme.h"
 
 #include <math.h>
@@ -13,7 +14,8 @@ int img_url_cover(char *out, size_t n, const char *base_url, int cardW, int cove
     const char *q = strrchr(base_url, '@');
     int blen = q ? (int)(q - base_url) : (int)strlen(base_url);
     if (blen <= 0) return -2;
-    int k = snprintf(out, n, "%.*s@%dw_%dh_1c.jpg", blen, base_url, cardW, coverH);
+    const char *prefix = (base_url[0] == '/' && base_url[1] == '/') ? BS_HTTPS_PREFIX : "";
+    int k = snprintf(out, n, "%s%.*s@%dw_%dh_1c.jpg", prefix, blen, base_url, cardW, coverH);
     return (k > 0 && (size_t)k < n) ? 0 : -1;
 }
 

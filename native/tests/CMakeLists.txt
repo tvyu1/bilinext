@@ -25,6 +25,7 @@ set(TEST_SRC
     test_card_fit.c
     test_player_bar.c
     test_search_layout.c
+    test_search_history.c
     test_gesture_map.c
     test_wbi.c
     test_api_convert.c
@@ -68,6 +69,7 @@ set(TEST_SRC
     ../bili_sdk/api_feed.c
     ../bili_sdk/api_interact.c
     ../bili_sdk/api_search.c
+    ../bili_sdk/search_history.c
     ../bili_sdk/api_space.c
     ../bili_sdk/api_pgc.c
     ../bili_sdk/image_url.c

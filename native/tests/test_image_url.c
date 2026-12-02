@@ -54,6 +54,9 @@ void test_image_url(void)
     char url2[256];
     CHECK_EQ_INT(img_url_cover(url2, sizeof url2, "https://i0.hdslb.com/bfs/archive/x.jpg@10w_10h.jpg", 200, 112), 0);
     CHECK_EQ_INT(strcmp(url2, "https://i0.hdslb.com/bfs/archive/x.jpg@200w_112h_1c.jpg"), 0);
+    char url3[256];
+    CHECK_EQ_INT(img_url_cover(url3, sizeof url3, "//i0.hdslb.com/bfs/archive/x.jpg", 75, 42), 0);
+    CHECK_EQ_INT(strcmp(url3, "https://i0.hdslb.com/bfs/archive/x.jpg@75w_42h_1c.jpg"), 0);
     CHECK_EQ_INT(img_url_cover(url, sizeof url, "https://i0.hdslb.com/bfs/archive/x.jpg", 0, 112), -2);
     CHECK_EQ_INT(img_url_cover(url, 8, "https://i0.hdslb.com/bfs/archive/x.jpg", 200, 112), -1);
 

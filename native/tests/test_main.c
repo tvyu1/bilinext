@@ -21,6 +21,8 @@ int main(int argc, char **argv)
         else if (strcmp(filter, "cache") == 0) test_cache_store();
         else if (strcmp(filter, "subtitle") == 0) test_subtitle();
         else if (strcmp(filter, "nav_icons") == 0) test_nav_icons();
+        else if (strcmp(filter, "search_history") == 0) test_search_history();
+        else if (strcmp(filter, "search_layout") == 0) test_search_layout();
         else {
             printf("UNKNOWN FILTER: %s\n", filter);
             return 2;
@@ -47,6 +49,7 @@ int main(int argc, char **argv)
     test_card_fit();
     test_player_bar();
     test_search_layout();
+    test_search_history();
     test_gesture_map();
     test_wbi();
     test_api_convert();

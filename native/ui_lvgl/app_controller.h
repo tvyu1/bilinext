@@ -37,14 +37,18 @@ void app_ctrl_open_pgc(int64_t season_id, int64_t ep_id, const char *title);
 void app_ctrl_open_offline_video(const char *bvid, int64_t cid, const char *title, const char *up, int64_t dur_ms);
 void app_ctrl_set_play_queue(const AppQueueItem *items, int n, int cur_idx, int kind);
 
-/* 搜索（热搜 / 默认词 / 联想 / 分类排序翻页 / 直达 / 标签跳转） */
+/* 搜索（热搜 / 历史 / 默认词 / 联想 / 分类排序翻页 / 直达 / 标签跳转） */
 void app_ctrl_search(const char *keyword);
 void app_ctrl_search_init(void);
+void app_ctrl_search_enter_fresh(void);
+void app_ctrl_search_back_discovery(void);
 void app_ctrl_search_set_kind(int kind);
 void app_ctrl_search_cycle_sort(void);
 void app_ctrl_search_load_more(void);
 void app_ctrl_search_reset_hot(void);
 void app_ctrl_search_tag(const char *tag);
+void app_ctrl_search_history_remove(int idx);
+void app_ctrl_search_history_clear(void);
 
 /* 播放器控制与 P1/PGC 辅助 */
 void  app_ctrl_cycle_speed(void);

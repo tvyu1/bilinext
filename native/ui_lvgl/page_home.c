@@ -265,6 +265,7 @@ static void nav_click_cb(lv_event_t *e)
         rebuild_sub_bar();
         app_ctrl_load_tab(slot->arg);
     } else if (slot->kind == 1) {
+        app_ctrl_search_enter_fresh();
         ui_show(PAGE_SEARCH);
     } else if (slot->kind == 2) {
         page_login_open_view(slot->arg, slot->arg != LOGIN_VIEW_INFO);

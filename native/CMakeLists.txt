@@ -165,6 +165,7 @@ add_library(jsapi_bili SHARED
     bili_sdk/api_feed.c
     bili_sdk/api_interact.c
     bili_sdk/api_search.c
+    bili_sdk/search_history.c
     bili_sdk/api_space.c
     bili_sdk/api_pgc.c
     bili_sdk/image_url.c
