@@ -2,13 +2,13 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
 #include "common/json_lite.h"
+#include "common/log_util.h"
 
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #define SP_MAX_CELLS  256
 #define SP_MAX_SHEETS 8
@@ -59,18 +59,10 @@ static SpriteState g_sp;
 #ifndef HOST_TEST
 static void sp_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 #else
 static void sp_log(const char *fmt, ...) { (void)fmt; }
@@ -871,6 +863,13 @@ int sp_update(int64_t seek_ms, int64_t duration_ms)
 int sp_end(void)
 {
     g_sp.dragging = 0;
+    /* 拖拽结束后释放整张解码大图（保留压缩 JPEG，避免 5.76 MB BGRA 长期驻留） */
+    for (int i = 0; i < SP_MAX_SHEETS; ++i) {
+        free(g_sp.sheet_dec[i].bgra);
+        g_sp.sheet_dec[i].bgra = NULL;
+        g_sp.sheet_dec[i].w = 0;
+        g_sp.sheet_dec[i].h = 0;
+    }
 #ifndef HOST_TEST
     if (g_sp.img) {
         lv_image_set_src(g_sp.img, NULL);

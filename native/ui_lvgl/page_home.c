@@ -8,6 +8,7 @@
 #include "ui_lvgl/app_controller.h"
 #include "bili_sdk/image_url.h"
 #include "common/clamp.h"
+#include "common/log_util.h"
 
 #ifndef HOST_TEST
 #include "bili_sdk/auth_qr.h"
@@ -18,14 +19,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 static const HomeFeedSource *g_feed_src = NULL;
 static int g_cur_tab = 0;
 
 #ifndef HOST_TEST
 #define HOME_MAX_CARDS  48
-#define HOME_COVER_LRU  HOME_MAX_CARDS
+#define HOME_COVER_LRU  20
 #define HOME_MAX_DYN_UP 20
 #define HOME_NAV_COUNT  10
 
@@ -91,18 +91,10 @@ static int64_t g_dyn_active_mid = 0;
 
 static void home_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 static void drop_cover_slot(int i)

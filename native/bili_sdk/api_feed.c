@@ -4,6 +4,7 @@
 #include "common/json_lite.h"
 
 #ifndef HOST_TEST
+#include "bili_sdk/auth_qr.h"
 #include "bili_sdk/http.h"
 #endif
 
@@ -87,6 +88,7 @@ static int wbi_get_signed_url(const char *fmt, const char *raw_query, const char
         if (json_lite_get_int(*out_json, "code", &code) == 0 && (code == -352 || code == -412)) {
             bs_http_free(*out_json);
             *out_json = NULL;
+            bs_auth_refresh_buvid(1);
             if (bs_wbi_refresh_keys(1) == 0 && bs_wbi_sign(raw_query, sq, sizeof sq) == 0) {
                 snprintf(url, sizeof url, fmt, sq);
                 rc = bs_http_get_json(url, referer, out_json);

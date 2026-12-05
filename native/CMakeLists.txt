@@ -171,7 +171,8 @@ add_library(jsapi_bili SHARED
     bili_sdk/image_url.c
     bili_sdk/cache_store.c
     bili_sdk/cache_play.c
-    common/json_lite.c)
+    common/json_lite.c
+    common/log_util.c)
 
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。
 target_include_directories(jsapi_bili PRIVATE "${CMAKE_SOURCE_DIR}")

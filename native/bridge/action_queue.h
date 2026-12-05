@@ -1,11 +1,12 @@
 #ifndef BRIDGE_ACTION_QUEUE_H
 #define BRIDGE_ACTION_QUEUE_H
 
-/* T3.9 动作队列（只承载 0/1/2；防息屏锁由状态机同步释放，禁止入队） */
+/* T3.9 动作队列：0=键盘 1=音量 2=亮度 3=防息屏常亮（HIDE/DESTROY 另由前端同步兜底释放） */
 enum {
     AQ_OPEN_KEYBOARD = 0,
     AQ_SET_VOLUME = 1,
-    AQ_SET_BRIGHTNESS = 2
+    AQ_SET_BRIGHTNESS = 2,
+    AQ_KEEP_SCREEN = 3
 };
 
 int  aq_push(int kind, const char *payload_json);

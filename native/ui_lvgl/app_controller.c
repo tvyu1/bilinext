@@ -125,6 +125,7 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "player/viewport.h"
 #include "bridge/lifecycle.h"
 #include "common/json_lite.h"
+#include "common/log_util.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -344,6 +345,7 @@ static int g_buvid_checked = 0;
 
 static pthread_t g_feed_th;
 static int g_feed_th_active = 0;
+static int g_feed_running = 0;
 static int g_feed_req_tab = 0;
 static int g_feed_req_page = 1;
 static int g_feed_page[3] = { 1, 1, 1 };
@@ -392,18 +394,10 @@ static uint32_t g_last_hb_ms = 0;
 
 static void app_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 static int hex_v(char c)
@@ -881,6 +875,21 @@ static void start_cover_worker_from(int start_idx)
     }
 }
 
+static void sync_home_view_range(int start, int end)
+{
+    if (start < 0) start = 0;
+    if (end > APP_MAX_ITEMS) end = APP_MAX_ITEMS;
+    for (int i = start; i < end; ++i) {
+        g_home_view[i].id = g_feed_items[i].cid;
+        g_home_view[i].bvid = g_feed_items[i].bvid;
+        g_home_view[i].title = g_feed_items[i].title;
+        g_home_view[i].cover = g_feed_items[i].cover;
+        g_home_view[i].up = g_feed_items[i].up;
+        g_home_view[i].dur_s = g_feed_items[i].dur_s;
+        g_home_view[i].tab = g_feed_tab;
+    }
+}
+
 static int app_feed_cb(int tab, int page, HomeItem **out, int *n)
 {
     (void)tab;
@@ -890,15 +899,7 @@ static int app_feed_cb(int tab, int page, HomeItem **out, int *n)
         pthread_mutex_unlock(&g_app_mu);
         return -1;
     }
-    for (int i = 0; i < g_feed_cnt; ++i) {
-        g_home_view[i].id = g_feed_items[i].cid;
-        g_home_view[i].bvid = g_feed_items[i].bvid;
-        g_home_view[i].title = g_feed_items[i].title;
-        g_home_view[i].cover = g_feed_items[i].cover;
-        g_home_view[i].up = g_feed_items[i].up;
-        g_home_view[i].dur_s = g_feed_items[i].dur_s;
-        g_home_view[i].tab = g_feed_tab;
-    }
+    sync_home_view_range(0, g_feed_cnt);
     *out = g_home_view;
     *n = g_feed_cnt;
     pthread_mutex_unlock(&g_app_mu);
@@ -990,17 +991,18 @@ static void *feed_worker_fn(void *arg)
 
     if (gen != __atomic_load_n(&g_feed_gen, __ATOMIC_ACQUIRE)) {
         if (js) bs_http_free(js);
+        __atomic_store_n(&g_feed_running, 0, __ATOMIC_RELEASE);
         return NULL;
     }
 
     if (rc == 0 && js) {
         g_buvid_checked = 1;
-        AppVideoItem parsed[APP_MAX_ITEMS];
-        int cnt = parse_video_list(js, tab, parsed, 24);
+        AppVideoItem *parsed = (AppVideoItem *)calloc(APP_MAX_ITEMS, sizeof(AppVideoItem));
+        int cnt = parsed ? parse_video_list(js, tab, parsed, 24) : 0;
         app_log("[APP] FEED tab=%d sub=%d pg=%d app=%d rc=%d parsed=%d more=%d",
                 tab, hot_sub, page, append, rc, cnt, has_more);
         pthread_mutex_lock(&g_app_mu);
-        if (g_feed_req_tab == tab && g_feed_req_page == page) {
+        if (parsed && g_feed_req_tab == tab && g_feed_req_page == page) {
             g_feed_err_dirty = 0;
             if (!append) {
                 int take = cnt < APP_MAX_ITEMS ? cnt : APP_MAX_ITEMS;
@@ -1025,11 +1027,12 @@ static void *feed_worker_fn(void *arg)
                 }
                 snprintf(g_dyn_offset, sizeof g_dyn_offset, "%s", next_off);
                 g_feed_has_more = (has_more && added > 0 && g_feed_cnt < APP_MAX_ITEMS) ? 1 : 0;
-                g_feed_append_start = old_cnt;
+                if (!g_feed_append_dirty) g_feed_append_start = old_cnt;
                 g_feed_append_dirty = 1;
             }
         }
         pthread_mutex_unlock(&g_app_mu);
+        free(parsed);
         bs_http_free(js);
     } else {
         app_log("[APP] FEED_ERR tab=%d pg=%d rc=%d", tab, page, rc);
@@ -1046,6 +1049,7 @@ static void *feed_worker_fn(void *arg)
         }
         pthread_mutex_unlock(&g_app_mu);
     }
+    __atomic_store_n(&g_feed_running, 0, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -1059,6 +1063,7 @@ static void start_feed_fetch_ex(int tab, int page, int append)
     }
     if (!append) stop_cover_worker();
     uint32_t gen = __atomic_add_fetch(&g_feed_gen, 1u, __ATOMIC_ACQ_REL);
+    /* 务必回收已结束的旧线程句柄，防止 uClibc 泄漏线程栈 */
     if (g_feed_th_active) {
         pthread_join(g_feed_th, NULL);
         g_feed_th_active = 0;
@@ -1093,9 +1098,11 @@ static void start_feed_fetch_ex(int tab, int page, int append)
         if (append) page_home_set_load_more_state(1, g_feed_has_more);
         else page_home_show_loading(tab);
     }
+    __atomic_store_n(&g_feed_running, 1, __ATOMIC_RELEASE);
     if (pthread_create(&g_feed_th, NULL, feed_worker_fn, fj) == 0) {
         g_feed_th_active = 1;
     } else {
+        __atomic_store_n(&g_feed_running, 0, __ATOMIC_RELEASE);
         free(fj);
     }
 }
@@ -1121,9 +1128,8 @@ void app_ctrl_load_more_home(void)
     int tab = g_feed_tab;
     if (tab < 0 || tab > 2) return;
     if (tab == 1 && g_hot_sub != HOT_SUB_POPULAR) return;
-    if (!g_feed_has_more || g_feed_cnt >= APP_MAX_ITEMS || g_feed_th_active) {
-        if (g_feed_th_active) return;
-    }
+    if (!g_feed_has_more || g_feed_cnt >= APP_MAX_ITEMS) return;
+    if (__atomic_load_n(&g_feed_running, __ATOMIC_ACQUIRE)) return;
     g_feed_page[tab]++;
     start_feed_fetch_ex(tab, g_feed_page[tab], 1);
 }
@@ -1693,7 +1699,7 @@ static void load_sub_track_blocking(int idx, uint32_t gen)
     pthread_mutex_unlock(&g_app_mu);
 
     char *sjs = NULL;
-    if (surl[0] && bs_fetch_subtitle_json(surl, &sjs) == 0 && sjs) {
+    if (surl[0] && bs_fetch_subtitle_json_cancel(surl, &sjs, &g_play_gen, gen) == 0 && sjs) {
         if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
             int n = sub_load_json(sjs);
             if (n > 0) sub_set_enabled(1);
@@ -1853,8 +1859,8 @@ static void *play_worker_fn(void *arg)
             char dm_url[256];
             snprintf(dm_url, sizeof dm_url, BS_EP_DM_SEG_FMT, (long long)cid, 1);
             uint8_t *dm_buf = NULL; size_t dm_len = 0;
-            if (bs_http_get_bytes(dm_url, NULL, &dm_buf, &dm_len) == 0 && dm_buf && dm_len > 0 &&
-                gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+            if (bs_http_get_bytes_cancel(dm_url, NULL, &dm_buf, &dm_len, &g_play_gen, gen) == 0 &&
+                dm_buf && dm_len > 0 && gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
                 if (dm_load_seg(dm_buf, dm_len) == 0) {
                     pthread_mutex_lock(&g_app_mu);
                     if (gen == g_play_gen) { g_dm_loaded_mask = 1ULL; g_dm_last_seg = 1; }
@@ -1873,7 +1879,7 @@ static void *play_worker_fn(void *arg)
             char *rjs = NULL;
             PlayerComment cmts[12];
             int ccnt = 0;
-            if (bs_comment_page(aid, 1, 12, g_cmt_sort_hot, &rjs) == 0 && rjs) {
+            if (bs_comment_page_cancel(aid, 1, 12, g_cmt_sort_hot, &rjs, &g_play_gen, gen) == 0 && rjs) {
                 ccnt = parse_comments_json(rjs, cmts, 12);
             }
             if (rjs) bs_http_free(rjs);
@@ -2020,7 +2026,7 @@ static void *play_worker_fn(void *arg)
         snprintf(dm_url, sizeof dm_url, BS_EP_DM_SEG_FMT, (long long)cid, init_seg);
         uint8_t *dm_buf = NULL;
         size_t dm_len = 0;
-        int hrc = bs_http_get_bytes(dm_url, NULL, &dm_buf, &dm_len);
+        int hrc = bs_http_get_bytes_cancel(dm_url, NULL, &dm_buf, &dm_len, &g_play_gen, gen);
         int drc = -1;
         if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE) && hrc == 0 && dm_buf && dm_len > 0) {
             drc = dm_load_seg(dm_buf, dm_len);
@@ -2055,7 +2061,8 @@ static void *play_worker_fn(void *arg)
     /* 1. 互动与关注状态回显（赞/币/藏/关注） */
     if (aid > 0 && bs_auth_is_login()) {
         BsVideoRelation rel;
-        if (bs_video_relation(aid, bvid, &rel) == 0 && gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+        if (bs_video_relation_cancel(aid, bvid, &rel, &g_play_gen, gen) == 0 &&
+            gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&g_app_mu);
             if (gen == g_play_gen) {
                 g_rel_like = rel.like;
@@ -2071,9 +2078,9 @@ static void *play_worker_fn(void *arg)
     }
 
     /* 1b. 在看人数、视频标签与 AI 总结 */
-    {
+    if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
         char online[32] = { 0 };
-        if (bs_online_total(bvid, cid, online, sizeof online) == 0 && online[0] &&
+        if (bs_online_total_cancel(bvid, cid, online, sizeof online, &g_play_gen, gen) == 0 && online[0] &&
             gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&g_app_mu);
             if (gen == g_play_gen) {
@@ -2084,10 +2091,14 @@ static void *play_worker_fn(void *arg)
         }
 
         char tags[12][48];
-        int tcnt = bs_video_tags(bvid, cid, tags, 12);
+        int tcnt = (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE))
+                       ? bs_video_tags_cancel(bvid, cid, tags, 12, &g_play_gen, gen)
+                       : 0;
         BsAiSummary ai;
         memset(&ai, 0, sizeof ai);
-        bs_ai_conclusion(bvid, cid, up_mid, &ai);
+        if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+            bs_ai_conclusion_cancel(bvid, cid, up_mid, &ai, &g_play_gen, gen);
+        }
         if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&g_app_mu);
             if (gen == g_play_gen) {
@@ -2103,7 +2114,7 @@ static void *play_worker_fn(void *arg)
     /* 2. 相关推荐列表 */
     if (gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
         char *rel_js = NULL;
-        if (bs_related_videos(bvid, &rel_js) == 0 && rel_js) {
+        if (bs_related_videos_cancel(bvid, &rel_js, &g_play_gen, gen) == 0 && rel_js) {
             AppVideoItem parsed[APP_MAX_REL];
             int rcnt = parse_video_list(rel_js, 0, parsed, APP_MAX_REL);
             bs_http_free(rel_js);
@@ -2132,7 +2143,7 @@ static void *play_worker_fn(void *arg)
     /* 3. 评论第 1 页 */
     if (aid > 0 && gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
         char *rjs = NULL;
-        int rrc = bs_comment_page(aid, 1, 12, g_cmt_sort_hot, &rjs);
+        int rrc = bs_comment_page_cancel(aid, 1, 12, g_cmt_sort_hot, &rjs, &g_play_gen, gen);
         PlayerComment cmts[12];
         int ccnt = 0;
         if (rrc == 0 && rjs) {
@@ -2160,13 +2171,13 @@ static void *play_worker_fn(void *arg)
     char vs_url[256];
     snprintf(vs_url, sizeof vs_url, BS_EP_VIDEOSHOT_FMT, bvid, (long long)cid);
     char *vs_js = NULL;
-    if (bs_http_get_json(vs_url, NULL, &vs_js) == 0 && vs_js) {
+    if (bs_http_get_json_cancel(vs_url, NULL, &vs_js, &g_play_gen, gen) == 0 && vs_js) {
         char img_url[320] = { 0 };
         extract_first_vs_image(vs_js, img_url, sizeof img_url);
         uint8_t *sjpg = NULL;
         size_t slen = 0;
-        if (img_url[0]) {
-            bs_http_get_bytes(img_url, NULL, &sjpg, &slen);
+        if (img_url[0] && gen == __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE)) {
+            bs_http_get_bytes_cancel(img_url, NULL, &sjpg, &slen, &g_play_gen, gen);
         }
         app_log("[APP] VIDEOSHOT cid=%lld jpg=%zu", (long long)cid, slen);
         size_t vs_len = strlen(vs_js);
@@ -3873,6 +3884,7 @@ int app_ctrl_resume_if_stopped(void)
 
 void app_ctrl_on_stop_video(void)
 {
+    ls_set_keep_screen_on(0);
     pthread_mutex_lock(&g_app_mu);
     g_resume_pending = 0;
     g_resume_was_paused = 0;
@@ -4068,6 +4080,7 @@ void app_ctrl_tick(void)
             f_app_start = g_feed_append_start;
             feed_cnt = g_feed_cnt;
             if (f_app_start >= 0 && feed_cnt > f_app_start && feed_cnt <= APP_MAX_ITEMS) {
+                sync_home_view_range(f_app_start, feed_cnt);
                 memcpy(f_app_items, &g_home_view[f_app_start],
                        (size_t)(feed_cnt - f_app_start) * sizeof(HomeItem));
             }
@@ -4480,6 +4493,10 @@ void app_ctrl_tick(void)
     if (cur_page == PAGE_LOGIN) {
         page_login_tick();
     }
+    int keep_on = ((cur_page == PAGE_PLAYER || cur_page == PAGE_CINEMA) &&
+                   pl_is_running() && !pl_is_eof() && ls_current() == LS_APP_SHOW) ? 1 : 0;
+    ls_set_keep_screen_on(keep_on);
+
     if ((cur_page == PAGE_PLAYER || cur_page == PAGE_CINEMA || cur_page == PAGE_PODCAST) &&
         pl_is_running()) {
         if (pl_has_error() && !g_pl_err_shown) {
@@ -4546,6 +4563,31 @@ void app_ctrl_tick(void)
                                       nxt.start_ms, nxt.offline, 1);
                 } else if (!g_open_offline && r_cnt > 0) {
                     app_ctrl_open_related(0);
+                } else {
+                    /* 无下一条可连播时优雅停止并释放管线与常亮锁，点继续可重播 */
+                    pl_stop();
+                    ls_set_keep_screen_on(0);
+                    pthread_mutex_lock(&g_app_mu);
+                    g_resume_pending = 1;
+                    g_resume_pos_ms = 0;
+                    g_resume_was_paused = 0;
+                    snprintf(g_pl_status, sizeof g_pl_status, "播放完毕，点继续重播");
+                    pthread_mutex_unlock(&g_app_mu);
+                    if (cur_page == PAGE_PLAYER) {
+                        pg_player_set_meta(t, u, "播放完毕，点继续重播");
+                    }
+                }
+            } else {
+                pl_stop();
+                ls_set_keep_screen_on(0);
+                pthread_mutex_lock(&g_app_mu);
+                g_resume_pending = 1;
+                g_resume_pos_ms = 0;
+                g_resume_was_paused = 0;
+                snprintf(g_pl_status, sizeof g_pl_status, "播放完毕，点继续重播");
+                pthread_mutex_unlock(&g_app_mu);
+                if (cur_page == PAGE_PLAYER) {
+                    pg_player_set_meta(t, u, "播放完毕，点继续重播");
                 }
             }
         }

@@ -44,9 +44,13 @@ int bs_fav_deal(int64_t aid, int64_t add_media_id, int64_t del_media_id);
 int bs_like_video(int64_t aid, int like);
 int bs_coin_video(int64_t aid, int multiply, int select_like);
 int bs_video_relation(int64_t aid, const char *bvid, BsVideoRelation *out);
+int bs_video_relation_cancel(int64_t aid, const char *bvid, BsVideoRelation *out,
+                             const uint32_t *gen_ptr, uint32_t expected_gen);
 
 int bs_comment_replies(int64_t oid, int64_t root, char **out_json);
 int bs_comment_page(int64_t oid, int page, int ps, int sort_hot, char **out_json);
+int bs_comment_page_cancel(int64_t oid, int page, int ps, int sort_hot, char **out_json,
+                           const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_comment_sub(int64_t oid, int64_t root_rpid, int page, int ps, char **out_json);
 
 int bs_fav_folders_all(int64_t up_mid, int64_t rid, BsFavFolder *out, int max_n);

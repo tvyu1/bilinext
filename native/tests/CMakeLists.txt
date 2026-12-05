@@ -36,6 +36,7 @@ set(TEST_SRC
     test_subtitle.c
     test_nav_icons.c
     ../common/json_lite.c
+    ../common/log_util.c
     ../bridge/probe.c
     ../bridge/calib_frame.c
     ../bridge/frame_pool.c

@@ -8,6 +8,7 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/pages.h"
 #include "bridge/lifecycle.h"
+#include "common/log_util.h"
 
 #include <libavutil/imgutils.h>
 #include <libyuv.h>
@@ -18,7 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
 static pthread_mutex_t g_vd_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -54,21 +54,17 @@ static int g_last_w = 0;
 static int g_last_h = 0;
 static int g_last_vx = 0;
 static int g_last_vy = 0;
+static int g_last_dx = -1;
+static int g_last_dy = -1;
+static int g_last_dw = -1;
+static int g_last_dh = -1;
 
 static void vdec_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 static int64_t mono_ms(void)
@@ -260,20 +256,47 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     if (vy < 0) vy = 0;
     if (vx + tw > fp_w) tw = fp_w - vx;
     if (vy + th > fp_h) th = fp_h - vy;
-    if (tw <= 0 || th <= 0 || ensure_scratch(tw, th) != 0) {
+    if (tw <= 0 || th <= 0) {
         pthread_mutex_unlock(&g_vd_mu);
         return;
     }
 
     int64_t t_scale0 = mono_ms();
+    int vp_mode = vp_current_mode();
     int crop_en = 0, crop_off = 500;
     vp_get_crop(&crop_en, &crop_off);
+    int sar_num = fr->sample_aspect_ratio.num > 0 ? fr->sample_aspect_ratio.num : 1;
+    int sar_den = fr->sample_aspect_ratio.den > 0 ? fr->sample_aspect_ratio.den : 1;
+
+    /* 工作台 (mode=0) 与影院适应 (mode=1 且未裁切) 按真实 DAR 等比内切，其余按裁切或显式拉伸填满视口 */
+    int use_fit = (vp_mode == 0 || (vp_mode == 1 && !crop_en)) ? 1 : 0;
     VpRect src;
-    vp_calc_crop_rect(fr->width, fr->height, tw, th, crop_en, crop_off, &src);
-    if (src.w <= 0 || src.h <= 0 || src.x < 0 || src.y < 0 ||
-        src.x + src.w > fr->width || src.y + src.h > fr->height) {
+    VpRect dst = { vx, vy, tw, th };
+    if (use_fit) {
         src = (VpRect){ 0, 0, fr->width, fr->height };
+        vp_calc_fit_rect(fr->width, fr->height, sar_num, sar_den, vx, vy, tw, th, &dst);
+        if (dst.w <= 0 || dst.h <= 0 || dst.x < vx || dst.y < vy ||
+            dst.x + dst.w > vx + tw || dst.y + dst.h > vy + th) {
+            dst = (VpRect){ vx, vy, tw, th };
+        }
+    } else {
+        vp_calc_crop_rect_sar(fr->width, fr->height, sar_num, sar_den,
+                              tw, th, crop_en, crop_off, &src);
+        if (src.w <= 0 || src.h <= 0 || src.x < 0 || src.y < 0 ||
+            src.x + src.w > fr->width || src.y + src.h > fr->height) {
+            src = (VpRect){ 0, 0, fr->width, fr->height };
+        }
     }
+
+    int dw = dst.w;
+    int dh = dst.h;
+    int dx = dst.x - vx;
+    int dy = dst.y - vy;
+    if (ensure_scratch(dw, dh) != 0) {
+        pthread_mutex_unlock(&g_vd_mu);
+        return;
+    }
+
     int sw = src.w;
     int sh = src.h;
     int ssy = fr->linesize[0];
@@ -283,29 +306,55 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     const uint8_t *su = fr->data[1] + (src.y / 2) * ssu + (src.x / 2);
     const uint8_t *sv = fr->data[2] + (src.y / 2) * ssv + (src.x / 2);
 
-    if (sw == tw && sh == th) {
-        I420ToARGB(sy, ssy, su, ssu, sv, ssv, g_bgra, tw * 4, tw, th);
+    if (sw == dw && sh == dh) {
+        I420ToARGB(sy, ssy, su, ssu, sv, ssv, g_bgra, dw * 4, dw, dh);
     } else {
-        int cw = (tw + 1) / 2;
+        int cw = (dw + 1) / 2;
         I420Scale(sy, ssy, su, ssu, sv, ssv, sw, sh,
-                  g_ty, tw, g_tu, cw, g_tv, cw, tw, th, kFilterLinear);
-        I420ToARGB(g_ty, tw, g_tu, cw, g_tv, cw, g_bgra, tw * 4, tw, th);
+                  g_ty, dw, g_tu, cw, g_tv, cw, dw, dh, kFilterLinear);
+        I420ToARGB(g_ty, dw, g_tu, cw, g_tv, cw, g_bgra, dw * 4, dw, dh);
     }
     perf_record(PERF_SCALE, mono_ms() - t_scale0);
 
     int64_t t_commit0 = mono_ms();
     int fsz = tw * th * 4;
     pthread_mutex_lock(&g_last_mu);
+    int geom_changed = 0;
     if (g_last_w != tw || g_last_h != th || !g_last_bgra) {
         free(g_last_bgra);
         g_last_bgra = (uint8_t *)malloc((size_t)fsz);
         g_last_w = tw;
         g_last_h = th;
+        geom_changed = 1;
+    }
+    if (g_last_dx != dx || g_last_dy != dy || g_last_dw != dw || g_last_dh != dh) {
+        geom_changed = 1;
     }
     if (g_last_bgra) {
-        memcpy(g_last_bgra, g_bgra, (size_t)fsz);
+        /* 仅在视口或目标子框几何变化时全图填黑边清底，避免稳态逐帧重复刷写 */
+        if (geom_changed && (dx != 0 || dy != 0 || dw != tw || dh != th)) {
+            size_t total_px = (size_t)tw * (size_t)th;
+            uint32_t *p32 = (uint32_t *)g_last_bgra;
+            for (size_t i = 0; i < total_px; i++) {
+                p32[i] = 0xFF000000u;
+            }
+        }
+        if (dx == 0 && dy == 0 && dw == tw && dh == th) {
+            memcpy(g_last_bgra, g_bgra, (size_t)fsz);
+        } else {
+            size_t row_bytes = (size_t)dw * 4u;
+            size_t dst_stride = (size_t)tw * 4u;
+            for (int r = 0; r < dh; ++r) {
+                memcpy(g_last_bgra + (size_t)(dy + r) * dst_stride + (size_t)dx * 4u,
+                       g_bgra + (size_t)r * row_bytes, row_bytes);
+            }
+        }
         g_last_vx = vx;
         g_last_vy = vy;
+        g_last_dx = dx;
+        g_last_dy = dy;
+        g_last_dw = dw;
+        g_last_dh = dh;
     }
     pthread_mutex_unlock(&g_last_mu);
     pthread_mutex_unlock(&g_vd_mu);
@@ -521,6 +570,10 @@ void vdec_close(void)
     g_last_bgra = NULL;
     g_last_w = 0;
     g_last_h = 0;
+    g_last_dx = -1;
+    g_last_dy = -1;
+    g_last_dw = -1;
+    g_last_dh = -1;
     pthread_mutex_unlock(&g_last_mu);
     g_drop_since_ms = 0;
     g_rendered_count = 0;

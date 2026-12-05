@@ -12,11 +12,11 @@
 #include "player/demux.h"
 #include "player/video_decode.h"
 #include "player/viewport.h"
+#include "common/log_util.h"
 
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <sys/stat.h>
 
 static int g_mode = 0;
 static lv_obj_t *g_cinema_root = NULL;
@@ -57,18 +57,10 @@ static int64_t g_cn_seek_target = 0;
 
 static void cn_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 static void fade_cb(lv_timer_t *t)

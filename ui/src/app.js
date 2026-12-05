@@ -14,6 +14,18 @@ import bili from 'bili'
  * 一个类（且继承 $falcon.App，与 vendor 模板一致），否则 App.meta 赋值与实例化都会失败。
  */
 
+/* 退后台/销毁时同步兜底释放防息屏锁（C-43 铁律） */
+function releaseKeepScreen() {
+  try {
+    const br = typeof $falcon !== 'undefined' && $falcon && $falcon.jsapi ? $falcon.jsapi.brightness : null
+    if (br && typeof br.stopAlwaysScreenOn === 'function') {
+      br.stopAlwaysScreenOn()
+    }
+  } catch (e) {
+    /* 忽略 */
+  }
+}
+
 /* 原生生命周期迁移：0=hide 1=show 2=destroy（gang.txt §3.5） */
 function notifyLifecycle(state) {
   try {
@@ -67,15 +79,17 @@ class App extends $falcon.App {
     notifyLifecycle(1)
   }
 
-  /* 后台：立即停渲染与音频（C-32 铁律），帧循环由页面停表 */
+  /* 后台：立即停渲染与音频（C-32 铁律），同步释放常亮锁 */
   onHide() {
     if (typeof super.onHide === 'function') super.onHide()
+    releaseKeepScreen()
     notifyLifecycle(0)
   }
 
   /* 销毁：原生侧回收帧池，页面侧停 tick */
   onDestroy() {
     if (typeof super.onDestroy === 'function') super.onDestroy()
+    releaseKeepScreen()
     notifyLifecycle(2)
   }
 }

@@ -20,7 +20,7 @@ static int g_cnt = 0;
 
 int aq_push(int kind, const char *payload_json)
 {
-    if (kind < AQ_OPEN_KEYBOARD || kind > AQ_SET_BRIGHTNESS) return -1;
+    if (kind < AQ_OPEN_KEYBOARD || kind > AQ_KEEP_SCREEN) return -1;
     const char *p = (payload_json && payload_json[0]) ? payload_json : "{}";
 
     pthread_mutex_lock(&g_aq_mu);

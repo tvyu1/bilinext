@@ -603,12 +603,17 @@ int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out)
     return rc;
 }
 
-int bs_related_videos(const char *bvid, char **out_json)
+int bs_related_videos_cancel(const char *bvid, char **out_json, const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!bvid || !bvid[0] || !out_json) return -1;
     char url[192];
     snprintf(url, sizeof url, BS_EP_RELATED_FMT, bvid);
-    return bs_http_get_json(url, NULL, out_json);
+    return bs_http_get_json_cancel(url, NULL, out_json, gen_ptr, expected_gen);
+}
+
+int bs_related_videos(const char *bvid, char **out_json)
+{
+    return bs_related_videos_cancel(bvid, out_json, NULL, 0);
 }
 
 int bs_play_last_config(PlayConfig *out)
@@ -634,6 +639,7 @@ int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *o
             if (json_lite_get_int(json, "code", &code) == 0 && (code == -352 || code == -412)) {
                 bs_http_free(json);
                 json = NULL;
+                bs_auth_refresh_buvid(1);
                 bs_wbi_refresh_keys(1);
                 if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
                     snprintf(url, sizeof url, BS_EP_PLAYURL_WBI_FMT, sq);
@@ -685,7 +691,8 @@ int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms)
     return rc;
 }
 
-int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out)
+int bs_ai_conclusion_cancel(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out,
+                            const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
     memset(out, 0, sizeof *out);
@@ -698,7 +705,7 @@ int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary 
     if (bs_wbi_sign(q, sq, sizeof sq) != 0) return -1;
     snprintf(url, sizeof url, BS_EP_AI_CONCLUSION_FMT, sq);
     char *js = NULL;
-    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+    if (bs_http_get_json_cancel(url, NULL, &js, gen_ptr, expected_gen) != 0 || !js) {
         if (js) bs_http_free(js);
         return -1;
     }
@@ -707,13 +714,19 @@ int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary 
     return rc;
 }
 
-int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap)
+int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out)
+{
+    return bs_ai_conclusion_cancel(bvid, cid, up_mid, out, NULL, 0);
+}
+
+int bs_online_total_cancel(const char *bvid, int64_t cid, char *out_total, int cap,
+                           const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !out_total) return -1;
     char url[256];
     snprintf(url, sizeof url, BS_EP_ONLINE_TOTAL_FMT, bvid, (long long)cid);
     char *js = NULL;
-    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+    if (bs_http_get_json_cancel(url, NULL, &js, gen_ptr, expected_gen) != 0 || !js) {
         if (js) bs_http_free(js);
         return -1;
     }
@@ -722,13 +735,19 @@ int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap)
     return rc;
 }
 
-int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n)
+int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap)
+{
+    return bs_online_total_cancel(bvid, cid, out_total, cap, NULL, 0);
+}
+
+int bs_video_tags_cancel(const char *bvid, int64_t cid, char tags[][48], int max_n,
+                         const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!bvid || !bvid[0] || !tags || max_n <= 0) return -1;
     char url[256];
     snprintf(url, sizeof url, BS_EP_VIDEO_TAGS_FMT, bvid, (long long)(cid > 0 ? cid : 0));
     char *js = NULL;
-    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+    if (bs_http_get_json_cancel(url, NULL, &js, gen_ptr, expected_gen) != 0 || !js) {
         if (js) bs_http_free(js);
         return -1;
     }
@@ -737,7 +756,13 @@ int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n)
     return n;
 }
 
-int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json)
+int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n)
+{
+    return bs_video_tags_cancel(bvid, cid, tags, max_n, NULL, 0);
+}
+
+int bs_fetch_subtitle_json_cancel(const char *subtitle_url, char **out_json,
+                                  const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!subtitle_url || !subtitle_url[0] || !out_json) return -1;
     char full_url[384];
@@ -746,7 +771,12 @@ int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json)
     } else {
         snprintf(full_url, sizeof full_url, "%s", subtitle_url);
     }
-    return bs_http_get_json(full_url, NULL, out_json);
+    return bs_http_get_json_cancel(full_url, NULL, out_json, gen_ptr, expected_gen);
+}
+
+int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json)
+{
+    return bs_fetch_subtitle_json_cancel(subtitle_url, out_json, NULL, 0);
 }
 
 #else

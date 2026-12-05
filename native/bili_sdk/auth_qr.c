@@ -3,6 +3,7 @@
 #include "bili_sdk/http.h"
 #include "bili_sdk/wbi.h"
 #include "common/json_lite.h"
+#include "common/log_util.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -35,19 +36,20 @@ static char g_auth_path[256] = "/userdisk/bilipen/auth.json";
 
 static void auth_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
+
+static int64_t auth_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int64_t g_last_buvid_refresh_ms = 0;
 
 static void rebuild_cookie(void)
 {
@@ -321,6 +323,18 @@ const char *bs_auth_cookie(void)
     return g_auth.cookie;
 }
 
+int bs_auth_copy_cookie(char *out, size_t cap)
+{
+    if (!out || cap == 0) return -1;
+    out[0] = '\0';
+    pthread_mutex_lock(&g_auth_mu);
+    if (g_auth.cookie[0]) {
+        snprintf(out, cap, "%s", g_auth.cookie);
+    }
+    pthread_mutex_unlock(&g_auth_mu);
+    return out[0] ? 0 : -1;
+}
+
 const char *bs_auth_jct(void)
 {
     return g_auth.bili_jct;
@@ -372,11 +386,21 @@ int bs_auth_logout(void)
     return bs_auth_clear();
 }
 
-int bs_auth_ensure_buvid(void)
+int bs_auth_refresh_buvid(int force)
 {
     int need_spi = 0;
+    int64_t now_ms = auth_mono_ms();
     pthread_mutex_lock(&g_auth_mu);
-    need_spi = (!g_auth.buvid_spi_ok || !g_auth.buvid3[0] || !g_auth.buvid4[0]);
+    if (force) {
+        /* 30s 冷却防并发 -352 风暴重复轰炸 ExClimbWuzhi */
+        if (g_last_buvid_refresh_ms == 0 || (now_ms - g_last_buvid_refresh_ms) >= 30000LL) {
+            need_spi = 1;
+            g_last_buvid_refresh_ms = now_ms;
+        }
+    } else {
+        need_spi = (!g_auth.buvid_spi_ok || !g_auth.buvid3[0] || !g_auth.buvid4[0]);
+        if (need_spi) g_last_buvid_refresh_ms = now_ms;
+    }
     pthread_mutex_unlock(&g_auth_mu);
     if (!need_spi) return 0;
 
@@ -405,13 +429,18 @@ int bs_auth_ensure_buvid(void)
             int acode = -1;
             if (arc == 0 && act_js) json_lite_get_int(act_js, "code", &acode);
             if (act_js) bs_http_free(act_js);
-            auth_log("[T3.7] SPI_BUVID ok b3=%.12s act_rc=%d code=%d", b3, arc, acode);
+            auth_log("[T3.7] SPI_BUVID ok force=%d b3=%.12s act_rc=%d code=%d", force, b3, arc, acode);
             return 0;
         }
     } else if (js) {
         bs_http_free(js);
     }
     return -1;
+}
+
+int bs_auth_ensure_buvid(void)
+{
+    return bs_auth_refresh_buvid(0);
 }
 
 static void unescape_json_utf8(char *s)

@@ -15,6 +15,7 @@
 #include "bili_sdk/auth_qr.h"
 #include "bili_sdk/cache_store.h"
 #include "bili_sdk/http.h"
+#include "bili_sdk/wbi.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@
 #include <time.h>
 
 #define LOGIN_MAX_CACHE 24
-#define LOGIN_MAX_LIST  24
+#define LOGIN_MAX_LIST  60
 
 static lv_obj_t *g_login_root = NULL;
 static lv_obj_t *g_qr_box = NULL;
@@ -129,6 +130,8 @@ static int g_pgc_res_cnt = 0;
 static BsFollowingItem g_flw_res_items[LOGIN_MAX_LIST];
 static int g_flw_res_cnt = 0;
 static char g_list_err_msg[64] = { 0 };
+static int g_list_res_relogin = 0;
+static int g_list_need_relogin = 0;
 
 static void free_avatar_img(void)
 {
@@ -490,6 +493,14 @@ static void stop_list_worker(void)
     pthread_mutex_unlock(&g_qr_mu);
 }
 
+static void list_sleep_check(int ms)
+{
+    struct timespec ts = { 0, 50000000L };
+    for (int el = 0; el < ms && !__atomic_load_n(&g_list_quit, __ATOMIC_ACQUIRE); el += 50) {
+        nanosleep(&ts, NULL);
+    }
+}
+
 static void *list_worker_fn(void *arg)
 {
     LoginListJob *j = (LoginListJob *)arg;
@@ -503,11 +514,12 @@ static void *list_worker_fn(void *arg)
     int64_t view_at = j->view_at;
     free(j);
 
-    BsMediaListItem items[LOGIN_MAX_LIST];
-    BsFavFolder dirs[LOGIN_MAX_LIST];
-    BsPgcFollowItem pitems[LOGIN_MAX_LIST];
-    BsFollowingItem fitems[LOGIN_MAX_LIST];
-    int cnt = 0, more = 0, res_view = LOGIN_VIEW_INFO;
+    /* 按需堆分配，避免在 uClibc 线程栈上放置 4 个巨型数组 */
+    BsMediaListItem *items = NULL;
+    BsFavFolder *dirs = NULL;
+    BsPgcFollowItem *pitems = NULL;
+    BsFollowingItem *fitems = NULL;
+    int cnt = 0, more = 0, res_view = LOGIN_VIEW_INFO, need_relogin = 0;
     int64_t out_max = 0, out_vat = 0;
     char err[64] = { 0 };
 
@@ -542,80 +554,162 @@ static void *list_worker_fn(void *arg)
         }
     }
 
-    if (op == 0) {
-        res_view = LOGIN_VIEW_HIST;
-        char *js = NULL;
-        int rc = bs_history_list(max_id, view_at, 16, &js);
-        if (rc == 0 && js) {
-            BsHistoryCursor cur;
-            cnt = bs_parse_history_json(js, items, LOGIN_MAX_LIST, &cur);
-            if (cnt < 0) cnt = 0;
-            more = cur.has_more;
-            out_max = cur.max_id;
-            out_vat = cur.view_at;
-        } else {
-            snprintf(err, sizeof err, "读取历史失败(%d)", rc);
-        }
-        if (js) bs_http_free(js);
-    } else if (op == 1) {
-        res_view = LOGIN_VIEW_LATER;
-        char *js = NULL;
-        int rc = bs_toview_list(1, LOGIN_MAX_LIST, &js);
-        if (rc == 0 && js) {
-            cnt = bs_parse_media_list_json(js, items, LOGIN_MAX_LIST, &more);
-            if (cnt < 0) cnt = 0;
-            more = 0;
-        } else if (!err[0]) {
-            snprintf(err, sizeof err, "读取稍后再看失败(%d)", rc);
-        }
-        if (js) bs_http_free(js);
+    if (op == 0 || op == 1 || op == 3) {
+        items = (BsMediaListItem *)calloc(LOGIN_MAX_LIST, sizeof *items);
     } else if (op == 2) {
-        res_view = LOGIN_VIEW_FAV_DIR;
-        if (mid > 0) {
-            cnt = bs_fav_folders_all(mid, 0, dirs, LOGIN_MAX_LIST);
-            if (cnt < 0) {
-                snprintf(err, sizeof err, "读取收藏夹失败(%d)", cnt);
-                cnt = 0;
-            }
-        } else {
-            snprintf(err, sizeof err, "请先扫码登录");
-        }
-    } else if (op == 3) {
-        res_view = LOGIN_VIEW_FAV_VID;
-        char *js = NULL;
-        int rc = bs_fav_folder_videos(folder_id, page > 0 ? page : 1, 16, &js);
-        if (rc == 0 && js) {
-            cnt = bs_parse_media_list_json(js, items, LOGIN_MAX_LIST, &more);
-            if (cnt < 0) cnt = 0;
-        } else if (!err[0]) {
-            snprintf(err, sizeof err, "读取收藏内容失败(%d)", rc);
-        }
-        if (js) bs_http_free(js);
+        dirs = (BsFavFolder *)calloc(LOGIN_MAX_LIST, sizeof *dirs);
     } else if (op == 6) {
-        res_view = LOGIN_VIEW_PGC;
-        if (mid > 0) {
-            cnt = bs_pgc_follow_list(mid, (int)folder_id, page > 0 ? page : 1, 16, pitems, LOGIN_MAX_LIST, &more);
-            if (cnt < 0) {
-                snprintf(err, sizeof err, "读取追番失败(%d)", cnt);
-                cnt = 0;
-            }
-        } else {
-            snprintf(err, sizeof err, "请先扫码登录");
-        }
+        pitems = (BsPgcFollowItem *)calloc(LOGIN_MAX_LIST, sizeof *pitems);
     } else if (op == 7) {
-        res_view = LOGIN_VIEW_FOLLOW;
-        if (mid > 0) {
-            cnt = bs_followings_list(mid, page > 0 ? page : 1, 16, fitems, LOGIN_MAX_LIST, &more);
-            if (cnt < 0) {
-                snprintf(err, sizeof err, "读取关注失败(%d)", cnt);
-                cnt = 0;
-            }
-        } else {
-            snprintf(err, sizeof err, "请先扫码登录");
-        }
+        fitems = (BsFollowingItem *)calloc(LOGIN_MAX_LIST, sizeof *fitems);
     }
 
-    if (__atomic_load_n(&g_list_quit, __ATOMIC_ACQUIRE)) return NULL;
+    for (int attempt = 0; attempt < 2 && !__atomic_load_n(&g_list_quit, __ATOMIC_ACQUIRE); ++attempt) {
+        int retry_net = 0, retry_risk = 0;
+        if (attempt > 0) {
+            err[0] = '\0';
+            need_relogin = 0;
+            cnt = 0;
+            more = 0;
+        }
+
+        if (op == 0) {
+            res_view = LOGIN_VIEW_HIST;
+            char *js = NULL;
+            int rc = bs_history_list(max_id, view_at, 16, &js);
+            if (rc == 0 && js && items) {
+                BsHistoryCursor cur;
+                int prc = bs_parse_history_json(js, items, LOGIN_MAX_LIST, &cur);
+                if (prc == -101) {
+                    need_relogin = 1;
+                    snprintf(err, sizeof err, "登录已失效，请重新扫码");
+                } else if (prc == -352 || prc == -412) {
+                    retry_risk = 1;
+                    snprintf(err, sizeof err, "风控校验拦截(%d)，请重试", prc);
+                } else if (prc < 0) {
+                    snprintf(err, sizeof err, "读取历史失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                    more = cur.has_more;
+                    out_max = cur.max_id;
+                    out_vat = cur.view_at;
+                }
+            } else {
+                retry_net = 1;
+                snprintf(err, sizeof err, "读取历史失败(%d)", rc);
+            }
+            if (js) bs_http_free(js);
+        } else if (op == 1) {
+            res_view = LOGIN_VIEW_LATER;
+            char *js = NULL;
+            int rc = bs_toview_list(1, LOGIN_MAX_LIST, &js);
+            if (rc == 0 && js && items) {
+                int prc = bs_parse_media_list_json(js, items, LOGIN_MAX_LIST, &more);
+                if (prc == -101) {
+                    need_relogin = 1;
+                    snprintf(err, sizeof err, "登录已失效，请重新扫码");
+                } else if (prc == -352 || prc == -412) {
+                    retry_risk = 1;
+                    snprintf(err, sizeof err, "风控校验拦截(%d)，请重试", prc);
+                } else if (prc < 0) {
+                    if (!err[0]) snprintf(err, sizeof err, "读取稍后再看失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                }
+                more = 0;
+            } else {
+                retry_net = 1;
+                if (!err[0]) snprintf(err, sizeof err, "读取稍后再看失败(%d)", rc);
+            }
+            if (js) bs_http_free(js);
+        } else if (op == 2) {
+            res_view = LOGIN_VIEW_FAV_DIR;
+            if (mid > 0 && dirs) {
+                int prc = bs_fav_folders_all(mid, 0, dirs, LOGIN_MAX_LIST);
+                if (prc == -101) {
+                    need_relogin = 1;
+                    snprintf(err, sizeof err, "登录已失效，请重新扫码");
+                } else if (prc == -352 || prc == -412) {
+                    retry_risk = 1;
+                    snprintf(err, sizeof err, "风控校验拦截(%d)，请重试", prc);
+                } else if (prc < 0) {
+                    retry_net = (prc == -1);
+                    snprintf(err, sizeof err, "读取收藏夹失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                }
+            } else {
+                need_relogin = 1;
+                snprintf(err, sizeof err, "请先扫码登录");
+            }
+        } else if (op == 3) {
+            res_view = LOGIN_VIEW_FAV_VID;
+            char *js = NULL;
+            int rc = bs_fav_folder_videos(folder_id, page > 0 ? page : 1, 16, &js);
+            if (rc == 0 && js && items) {
+                int prc = bs_parse_media_list_json(js, items, LOGIN_MAX_LIST, &more);
+                if (prc == -101) {
+                    need_relogin = 1;
+                    snprintf(err, sizeof err, "登录已失效，请重新扫码");
+                } else if (prc == -352 || prc == -412) {
+                    retry_risk = 1;
+                    snprintf(err, sizeof err, "风控校验拦截(%d)，请重试", prc);
+                } else if (prc < 0) {
+                    if (!err[0]) snprintf(err, sizeof err, "读取收藏内容失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                }
+            } else {
+                retry_net = 1;
+                if (!err[0]) snprintf(err, sizeof err, "读取收藏内容失败(%d)", rc);
+            }
+            if (js) bs_http_free(js);
+        } else if (op == 6) {
+            res_view = LOGIN_VIEW_PGC;
+            if (mid > 0 && pitems) {
+                int prc = bs_pgc_follow_list(mid, (int)folder_id, page > 0 ? page : 1, 16, pitems, LOGIN_MAX_LIST, &more);
+                if (prc < 0) {
+                    retry_net = (prc == -1);
+                    snprintf(err, sizeof err, "读取追番失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                }
+            } else {
+                need_relogin = 1;
+                snprintf(err, sizeof err, "请先扫码登录");
+            }
+        } else if (op == 7) {
+            res_view = LOGIN_VIEW_FOLLOW;
+            if (mid > 0 && fitems) {
+                int prc = bs_followings_list(mid, page > 0 ? page : 1, 16, fitems, LOGIN_MAX_LIST, &more);
+                if (prc < 0) {
+                    retry_net = (prc == -1);
+                    snprintf(err, sizeof err, "读取关注失败(%d)", prc);
+                } else {
+                    cnt = prc;
+                }
+            } else {
+                need_relogin = 1;
+                snprintf(err, sizeof err, "请先扫码登录");
+            }
+        }
+
+        if (attempt == 0 && retry_risk) {
+            bs_auth_refresh_buvid(1);
+            bs_wbi_refresh_keys(1);
+            continue;
+        }
+        if (attempt == 0 && retry_net) {
+            list_sleep_check(800);
+            continue;
+        }
+        break;
+    }
+
+    if (__atomic_load_n(&g_list_quit, __ATOMIC_ACQUIRE)) {
+        free(items); free(dirs); free(pitems); free(fitems);
+        return NULL;
+    }
 
     pthread_mutex_lock(&g_qr_mu);
     if (!__atomic_load_n(&g_list_quit, __ATOMIC_ACQUIRE)) {
@@ -624,23 +718,25 @@ static void *list_worker_fn(void *arg)
         g_list_res_more = more;
         g_list_res_max_id = out_max;
         g_list_res_view_at = out_vat;
+        g_list_res_relogin = need_relogin;
         snprintf(g_list_err_msg, sizeof g_list_err_msg, "%s", err);
         if (res_view == LOGIN_VIEW_FAV_DIR) {
             g_fav_res_cnt = cnt;
-            if (cnt > 0) memcpy(g_fav_res_dirs, dirs, (size_t)cnt * sizeof(BsFavFolder));
+            if (cnt > 0 && dirs) memcpy(g_fav_res_dirs, dirs, (size_t)cnt * sizeof(BsFavFolder));
         } else if (res_view == LOGIN_VIEW_PGC) {
             g_pgc_res_cnt = cnt;
-            if (cnt > 0) memcpy(g_pgc_res_items, pitems, (size_t)cnt * sizeof(BsPgcFollowItem));
+            if (cnt > 0 && pitems) memcpy(g_pgc_res_items, pitems, (size_t)cnt * sizeof(BsPgcFollowItem));
         } else if (res_view == LOGIN_VIEW_FOLLOW) {
             g_flw_res_cnt = cnt;
-            if (cnt > 0) memcpy(g_flw_res_items, fitems, (size_t)cnt * sizeof(BsFollowingItem));
+            if (cnt > 0 && fitems) memcpy(g_flw_res_items, fitems, (size_t)cnt * sizeof(BsFollowingItem));
         } else {
             g_list_res_cnt = cnt;
-            if (cnt > 0) memcpy(g_list_res_items, items, (size_t)cnt * sizeof(BsMediaListItem));
+            if (cnt > 0 && items) memcpy(g_list_res_items, items, (size_t)cnt * sizeof(BsMediaListItem));
         }
         g_list_dirty = 1;
     }
     pthread_mutex_unlock(&g_qr_mu);
+    free(items); free(dirs); free(pitems); free(fitems);
     return NULL;
 }
 
@@ -711,8 +807,8 @@ static void list_open_item_cb(lv_event_t *e)
         int64_t start_ms = it->progress_s > 0 ? (int64_t)it->progress_s * 1000LL : 0;
         app_ctrl_open_video_at(it->bvid, it->cid, it->title, it->up, it->dur_s, start_ms);
     } else {
-        AppQueueItem q[LOGIN_MAX_LIST];
-        memset(q, 0, sizeof q);
+        AppQueueItem *q = (AppQueueItem *)calloc((size_t)g_list_cnt, sizeof *q);
+        if (!q) return;
         for (int i = 0; i < g_list_cnt; ++i) {
             snprintf(q[i].bvid, sizeof q[i].bvid, "%s", g_list_items[i].bvid);
             q[i].cid = g_list_items[i].cid;
@@ -725,6 +821,7 @@ static void list_open_item_cb(lv_event_t *e)
         }
         int qkind = (g_cur_view == LOGIN_VIEW_LATER) ? 1 : 2;
         app_ctrl_set_play_queue(q, g_list_cnt, idx, qkind);
+        free(q);
     }
 }
 
@@ -785,6 +882,75 @@ static void pgc_type_toggle_cb(lv_event_t *e)
     start_list_job(6, 0, 1, 0, (int64_t)g_pgc_type, 0, 0);
 }
 
+static void open_remote_list_view(int view);
+
+static void list_retry_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_cur_view == LOGIN_VIEW_FAV_VID && g_cur_fav_id > 0) {
+        g_fav_vid_page = 1;
+        g_list_cnt = 0;
+        g_list_has_more = 0;
+        g_list_need_relogin = 0;
+        if (g_list_hdr) lv_label_set_text(g_list_hdr, g_cur_fav_title[0] ? g_cur_fav_title : "收藏夹");
+        if (g_list_scroll) {
+            lv_obj_clean(g_list_scroll);
+            add_scroll_empty_msg(g_list_scroll, "正在重新加载...");
+        }
+        start_list_job(3, 0, 1, 0, g_cur_fav_id, 0, 0);
+        return;
+    }
+    open_remote_list_view(g_cur_view);
+}
+
+static void list_relogin_cb(lv_event_t *e)
+{
+    (void)e;
+    stop_list_worker();
+    stop_profile_worker();
+    bs_auth_clear();
+    g_user_mid = 0;
+    g_list_need_relogin = 0;
+    ui_show(PAGE_HOME);
+    page_login_open_view(LOGIN_VIEW_INFO, 0);
+}
+
+static void add_list_err_actions(lv_obj_t *parent, int list_w, const char *err_msg)
+{
+    const LayoutMetrics *m = lm_get();
+    const lv_font_t *fm = fa_get(m->fontMeta);
+    add_scroll_empty_msg(parent, err_msg);
+    lv_obj_t *row = lv_obj_create(parent);
+    th_style_panel_flat(row, TH_CARD, 0, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(row, list_w, m->barH + 6);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, m->pad, 0);
+
+    int bw = g_list_need_relogin ? ((list_w - m->pad) / 2) : list_w;
+    lv_obj_t *rb = lv_button_create(row);
+    th_style_btn_compact(rb, TH_INFO, 4);
+    lv_obj_set_size(rb, bw, m->barH + 2);
+    lv_obj_t *rl = lv_label_create(rb);
+    lv_label_set_text(rl, "点击重试");
+    lv_obj_set_style_text_font(rl, fm, 0);
+    lv_obj_set_style_text_color(rl, lv_color_white(), 0);
+    lv_obj_center(rl);
+    lv_obj_add_event_cb(rb, list_retry_cb, LV_EVENT_SHORT_CLICKED, NULL);
+
+    if (g_list_need_relogin) {
+        lv_obj_t *lb = lv_button_create(row);
+        th_style_btn_compact(lb, TH_ACCENT, 4);
+        lv_obj_set_size(lb, bw, m->barH + 2);
+        lv_obj_t *ll = lv_label_create(lb);
+        lv_label_set_text(ll, "重新扫码登录");
+        lv_obj_set_style_text_font(ll, fm, 0);
+        lv_obj_set_style_text_color(ll, lv_color_white(), 0);
+        lv_obj_center(ll);
+        lv_obj_add_event_cb(lb, list_relogin_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    }
+}
+
 static void populate_remote_list(const char *err_msg)
 {
     if (!g_list_scroll) return;
@@ -817,7 +983,8 @@ static void populate_remote_list(const char *err_msg)
 
     if (g_cur_view == LOGIN_VIEW_PGC) {
         if (g_pgc_cnt == 0) {
-            add_scroll_empty_msg(g_list_scroll, (err_msg && err_msg[0]) ? err_msg : "暂无追番/追剧");
+            if (err_msg && err_msg[0]) add_list_err_actions(g_list_scroll, list_w, err_msg);
+            else add_scroll_empty_msg(g_list_scroll, "暂无追番/追剧");
             return;
         }
         for (int i = 0; i < g_pgc_cnt; ++i) {
@@ -844,7 +1011,8 @@ static void populate_remote_list(const char *err_msg)
 
     if (g_cur_view == LOGIN_VIEW_FOLLOW) {
         if (g_flw_cnt == 0) {
-            add_scroll_empty_msg(g_list_scroll, (err_msg && err_msg[0]) ? err_msg : "暂无关注 UP");
+            if (err_msg && err_msg[0]) add_list_err_actions(g_list_scroll, list_w, err_msg);
+            else add_scroll_empty_msg(g_list_scroll, "暂无关注 UP");
             return;
         }
         for (int i = 0; i < g_flw_cnt; ++i) {
@@ -869,7 +1037,8 @@ static void populate_remote_list(const char *err_msg)
 
     if (g_cur_view == LOGIN_VIEW_FAV_DIR) {
         if (g_fav_dir_cnt == 0) {
-            add_scroll_empty_msg(g_list_scroll, (err_msg && err_msg[0]) ? err_msg : "暂无收藏夹");
+            if (err_msg && err_msg[0]) add_list_err_actions(g_list_scroll, list_w, err_msg);
+            else add_scroll_empty_msg(g_list_scroll, "暂无收藏夹");
             return;
         }
         for (int i = 0; i < g_fav_dir_cnt; ++i) {
@@ -881,7 +1050,8 @@ static void populate_remote_list(const char *err_msg)
     }
 
     if (g_list_cnt == 0) {
-        add_scroll_empty_msg(g_list_scroll, (err_msg && err_msg[0]) ? err_msg : "列表为空");
+        if (err_msg && err_msg[0]) add_list_err_actions(g_list_scroll, list_w, err_msg);
+        else add_scroll_empty_msg(g_list_scroll, "列表为空");
         return;
     }
     int can_del = (g_cur_view == LOGIN_VIEW_LATER || g_cur_view == LOGIN_VIEW_FAV_VID);
@@ -1742,7 +1912,7 @@ void page_login_tick(void)
 
     int dirty = 0, url_dirty = 0, done = 0;
     int p_dirty = 0, av_dirty = 0, av_w = 0, av_h = 0;
-    int l_dirty = 0, l_view = 0, l_append = 0, l_more = 0, l_cnt = 0;
+    int l_dirty = 0, l_view = 0, l_append = 0, l_more = 0, l_cnt = 0, l_relogin = 0;
     int64_t l_max_id = 0, l_view_at = 0;
     char url[512] = { 0 };
     char status[128] = { 0 };
@@ -1785,6 +1955,7 @@ void page_login_tick(void)
         l_more = g_list_res_more;
         l_max_id = g_list_res_max_id;
         l_view_at = g_list_res_view_at;
+        l_relogin = g_list_res_relogin;
         snprintf(l_err, sizeof l_err, "%s", g_list_err_msg);
         if (l_view == LOGIN_VIEW_FAV_DIR) {
             l_cnt = g_fav_res_cnt;
@@ -1804,6 +1975,7 @@ void page_login_tick(void)
     pthread_mutex_unlock(&g_qr_mu);
 
     if (l_dirty && g_cur_view == l_view) {
+        g_list_need_relogin = l_relogin;
         if (l_view == LOGIN_VIEW_FAV_DIR) {
             g_fav_dir_cnt = l_cnt;
             if (l_cnt > 0) memcpy(g_fav_dirs, l_dirs, (size_t)l_cnt * sizeof(BsFavFolder));

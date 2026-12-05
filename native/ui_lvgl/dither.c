@@ -1,9 +1,9 @@
 #include "ui_lvgl/dither.h"
 #include "common/clamp.h"
+#include "common/log_util.h"
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <sys/stat.h>
 
 static const uint8_t k_bayer4[4][4] = {
     {  0,  8,  2, 10 },
@@ -22,18 +22,10 @@ void dt_set_stats(int enabled)
 #ifndef HOST_TEST
 static void dt_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 static int row_run_max(const uint16_t *row, int w)

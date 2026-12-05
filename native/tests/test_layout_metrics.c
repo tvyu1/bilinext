@@ -130,6 +130,46 @@ void test_layout_metrics(void)
         vp_get_crop(&ce, &co);
         CHECK_EQ_INT(ce, 1); CHECK_EQ_INT(co, 1000);
         vp_set_crop(0, 500);
+
+        /* 非 16:9 等比内切单测（工作台与影院适应模式：无拉伸、偶数对齐、支持 SAR） */
+        VpRect dst;
+        /* 1) 16:9 源 640x360 进 Y09 工作台 306x172：基本铺满 */
+        vp_calc_fit_rect(640, 360, 1, 1, 0, 0, 306, 172, &dst);
+        CHECK_EQ_INT(dst.w, 306); CHECK_EQ_INT(dst.h, 172);
+        CHECK_EQ_INT(dst.x, 0); CHECK_EQ_INT(dst.y, 0);
+
+        /* 2) 4:3 源 480x360 进 Y09 306x172：满高 172，等比宽 ~230，左右黑边居中 */
+        vp_calc_fit_rect(480, 360, 1, 1, 0, 0, 306, 172, &dst);
+        CHECK_EQ_INT(dst.h, 172);
+        CHECK_EQ_INT(dst.w % 2, 0);
+        CHECK(dst.w >= 228 && dst.w <= 230);
+        CHECK_EQ_INT(dst.x, (306 - dst.w) / 2);
+        CHECK_EQ_INT(dst.y, 0);
+
+        /* 3) 9:16 竖屏 360x640 进 A7P 影院适应 427x240 @(296,0)：满高 240，宽 ~134，左右黑边居中 */
+        vp_calc_fit_rect(360, 640, 1, 1, 296, 0, 427, 240, &dst);
+        CHECK_EQ_INT(dst.h, 240);
+        CHECK_EQ_INT(dst.w % 2, 0);
+        CHECK(dst.w >= 134 && dst.w <= 136);
+        CHECK(dst.x > 296 && dst.x + dst.w < 296 + 427);
+        CHECK_EQ_INT(dst.y, 0);
+
+        /* 4) 21:9 超宽 840x360 进 A6P 302x170 @(129,0)：满宽 302，等比高 ~130，上下黑边居中 */
+        vp_calc_fit_rect(840, 360, 1, 1, 129, 0, 302, 170, &dst);
+        CHECK_EQ_INT(dst.w, 302);
+        CHECK_EQ_INT(dst.h % 2, 0);
+        CHECK(dst.h >= 128 && dst.h <= 130);
+        CHECK_EQ_INT(dst.x, 129);
+        CHECK_EQ_INT(dst.y, (170 - dst.h) / 2);
+
+        /* 5) 1:1 方形 360x360 进 306x172：满高 172，宽 172 */
+        vp_calc_fit_rect(360, 360, 1, 1, 0, 0, 306, 172, &dst);
+        CHECK_EQ_INT(dst.w, 172); CHECK_EQ_INT(dst.h, 172);
+        CHECK_EQ_INT(dst.x, (306 - 172) / 2); CHECK_EQ_INT(dst.y, 0);
+
+        /* 6) 非方像素 SAR 4:3（如 480x360 SAR 4:3 -> 实际 DAR 16:9）进 306x172：满铺无黑边 */
+        vp_calc_fit_rect(480, 360, 4, 3, 0, 0, 306, 172, &dst);
+        CHECK_EQ_INT(dst.w, 306); CHECK_EQ_INT(dst.h, 172);
     }
 
     /* A7P vctl 共享内存音量解析与防误静音单测 */

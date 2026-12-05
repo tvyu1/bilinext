@@ -56,6 +56,7 @@
 #include "bili_sdk/cache_store.h"
 #include "bili_sdk/cache_play.h"
 #include "common/json_lite.h"
+#include "common/log_util.h"
 
 #include <inttypes.h>
 #include <libavcodec/avcodec.h>
@@ -66,28 +67,12 @@
 extern int registerCModuleLoader(const char *name,
                                  JSModuleDef *(*load_fn)(JSContext *, const char *));
 
-/* 诊断日志（C-40：C 侧日志落 /userdisk/bilipen/debug.log） */
-#define BILI_LOG_DIR  "/userdisk/bilipen"
-#define BILI_LOG_FILE "/userdisk/bilipen/debug.log"
-
 static void bili_log(const char *fmt, ...)
 {
-    char buf[512];
     va_list ap;
-    int n;
-    FILE *f;
-
     va_start(ap, fmt);
-    n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-
-    mkdir(BILI_LOG_DIR, 0755);              /* 已存在则忽略 */
-    f = fopen(BILI_LOG_FILE, "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 /* ---------------------------------------------------------------- 全局状态 */
@@ -140,9 +125,15 @@ static JSValue js_is_calib_mode(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_NewInt32(ctx, is_calib_mode());
 }
 
+static int g_ks_state = -1;
+
 static int hook_keep_screen(int on)
 {
-    bili_log("[T3.9] KEEPSCREEN %s", on ? "on" : "off");
+    int want = on ? 1 : 0;
+    if (g_ks_state == want) return 0;
+    g_ks_state = want;
+    aq_push(AQ_KEEP_SCREEN, want ? "{\"on\":1}" : "{\"on\":0}");
+    bili_log("[T3.9] KEEPSCREEN %s", want ? "on" : "off");
     return 0;
 }
 
@@ -192,6 +183,7 @@ static int bili_init_impl(const char *cfg_json)
     lm_update(w, h);
     pl_set_viewport(lm_get()->videoW, lm_get()->videoH, 0);
     vdec_set_frame_pool(g_fp);
+    g_ks_state = -1;
     ls_set_hooks(hook_keep_screen, hook_audio_stop, hook_touch_stop);
 
     /* 状态机：只有从 DESTROY 出发才走重建入口 ls_boot（C-43）；

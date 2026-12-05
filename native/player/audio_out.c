@@ -1,6 +1,7 @@
 #include "player/audio_out.h"
 #include "player/audio_clock.h"
 #include "bridge/lifecycle.h"
+#include "common/log_util.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -14,27 +15,12 @@
 #include <sys/shm.h>
 #include <unistd.h>
 
-/* ---------------- 日志（C-40 统一落点） ---------------- */
-#define AO_LOG_DIR  "/userdisk/bilipen"
-#define AO_LOG_FILE "/userdisk/bilipen/debug.log"
-
 static void ao_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
-    FILE *f;
-    int n;
-
     va_start(ap, fmt);
-    n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir(AO_LOG_DIR, 0755);
-    f = fopen(AO_LOG_FILE, "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 /* ============================================================
@@ -152,31 +138,35 @@ static int ta_try_open_card(unsigned card, unsigned dev, unsigned ch, unsigned r
 
     for (li = 0; li < 2; li++) {
         for (fi = 0; fi < 2; fi++) {
-            ta_pcm *p;
-            cfg_fill(&cfg, li, ch, rate, 1024, 4);
-            p = g_ta.open(card, dev, flags_set[fi], &cfg);
-            if (!p) continue;
-            if (g_ta.is_ready && !g_ta.is_ready(p)) {
-                g_ta.close(p);
-                continue;
-            }
-            /* 布局自证：读回的 rate/channels 必须与请求一致 */
-            if (g_ta.get_rate && g_ta.get_channels) {
-                unsigned r = g_ta.get_rate(p);
-                unsigned c = g_ta.get_channels(p);
-                if (r != rate || c != ch) {
-                    ao_log("[T1.6] card%u dev%u layout%d flag0x%x 打开成功但读回 rate=%u ch=%u（不符），跳过",
-                           card, dev, li, flags_set[fi], r, c);
+            static const unsigned k_periods[2] = { 1024u, 512u };
+            int pi;
+            for (pi = 0; pi < 2; pi++) {
+                ta_pcm *p;
+                cfg_fill(&cfg, li, ch, rate, k_periods[pi], 4u);
+                p = g_ta.open(card, dev, flags_set[fi], &cfg);
+                if (!p) continue;
+                if (g_ta.is_ready && !g_ta.is_ready(p)) {
                     g_ta.close(p);
                     continue;
                 }
+                /* 布局自证：读回的 rate/channels 必须与请求一致 */
+                if (g_ta.get_rate && g_ta.get_channels) {
+                    unsigned r = g_ta.get_rate(p);
+                    unsigned c = g_ta.get_channels(p);
+                    if (r != rate || c != ch) {
+                        ao_log("[T1.6] card%u dev%u layout%d flag0x%x 打开成功但读回 rate=%u ch=%u（不符），跳过",
+                               card, dev, li, flags_set[fi], r, c);
+                        g_ta.close(p);
+                        continue;
+                    }
+                }
+                g_ta_pcm = p;
+                g_ta_layout = li;
+                g_ta_flags = flags_set[fi];
+                ao_log("[T1.6] tinyalsa 打开成功 card=%u dev=%u layout=%d flags=0x%x period=%u %uHz/%uch",
+                       card, dev, li, flags_set[fi], k_periods[pi], rate, ch);
+                return 0;
             }
-            g_ta_pcm = p;
-            g_ta_layout = li;
-            g_ta_flags = flags_set[fi];
-            ao_log("[T1.6] tinyalsa 打开成功 card=%u dev=%u layout=%d flags=0x%x %uHz/%uch",
-                   card, dev, li, flags_set[fi], rate, ch);
-            return 0;
         }
     }
     return -1;
@@ -659,26 +649,44 @@ static int vctl_volume(void)
 
 /* ---------------- 公开接口 ---------------- */
 
+/* 探测系统是否具备蓝牙/ALSA音频栈（Y09/A7/A7P 有 /usr/lib/libasound.so.2；
+ * A6P 无蓝牙且无 libasound.so.2，其 libyddal_business.so 为 681KB 精简分支，
+ * 优先直连同哈希 libtinyalsa.so.2 可规避 YAudioModule ABI 差异与关闭死机）。 */
+static int has_bt_alsa_stack(void)
+{
+    return (access("/usr/lib/libasound.so.2", R_OK) == 0 ||
+            access("/lib/libasound.so.2", R_OK) == 0) ? 1 : 0;
+}
+
 int ao_probe(void)
 {
+    int prefer_host = has_bt_alsa_stack();
     g_backend = AO_BACKEND_NONE;
 
     /* 先读一次系统音量（vctl 共享内存），作为"能否联动的证据"落日志 */
     (void)vctl_volume();
 
-    /* B 路（首选，用户定案 ①）：宿主 YAudioModule::writePcm —— 走 HAL，继承系统音量与耳机路由 */
-    if (host_load() == 0) {
-        g_backend = AO_BACKEND_HOST;
-        ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule::writePcm)");
-        return g_backend;
+    if (prefer_host) {
+        /* 带蓝牙栈机型（Y09/A7/A7P）：优先 B 路 YAudioModule，继承蓝牙耳机路由 */
+        if (host_load() == 0) {
+            g_backend = AO_BACKEND_HOST;
+            ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule::writePcm, bt_alsa=1)");
+            return g_backend;
+        }
     }
 
-    /* A 路（回落）：tinyalsa 直出多声卡，与设备 HAL 同路径 */
+    /* A 路：tinyalsa 直出多声卡（无蓝牙纯扬声器机型如 A6P 首选；其余机型回落） */
     if (ta_load() == 0 && ta_try_open(2, 44100) == 0) {
         g_ta.close(g_ta_pcm);
         g_ta_pcm = NULL;
         g_backend = AO_BACKEND_ALSA;
-        ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa)");
+        ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa, bt_alsa=%d)", prefer_host);
+        return g_backend;
+    }
+
+    if (!prefer_host && host_load() == 0) {
+        g_backend = AO_BACKEND_HOST;
+        ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule fallback, bt_alsa=0)");
         return g_backend;
     }
 

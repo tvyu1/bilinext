@@ -110,6 +110,7 @@ export default {
      * T1.4 起在此注销 $page.$npage 的 'backpressed' 监听。 */
     this.ticking = false
     if (this._actTimer) clearInterval(this._actTimer)
+    this._setKeepScreen(false)
     try {
       if (this._onBack && this.$page && this.$page.$npage) {
         this.$page.$npage.off('backpressed', this._onBack)
@@ -573,9 +574,57 @@ export default {
                 br.setValue(Math.max(10, Math.min(255, Math.round(((Number(act.payload.value) || 50) * 255) / 100))))
               }
             } catch (e) {}
+          } else if (act && act.kind === 3 && act.payload) {
+            this._setKeepScreen(!!act.payload.on)
           }
         } catch (e) {}
       }, 200)
+    },
+
+    /* 防息屏常亮保活：
+     * 1) 优先调用 $falcon.jsapi.brightness 的 startAlwaysScreenOn / stopAlwaysScreenOn 或 keepScreenOn；
+     * 2) 同步结合已验证全机型可用的 global.Global().keepScreenOn() 10s 周期脉冲重置自动息屏计时器，
+     *    离开播放/暂停/退后台时立即停脉冲并释放常亮锁，杜绝漏锁耗电与 3 分钟自动息屏冻屏。 */
+    _setKeepScreen(on) {
+      const want = !!on
+      if (this._keepScreenOn === want) return
+      this._keepScreenOn = want
+      if (this._keepScreenTimer) {
+        clearInterval(this._keepScreenTimer)
+        this._keepScreenTimer = null
+      }
+      let mode = 'none'
+      try {
+        const br = typeof $falcon !== 'undefined' && $falcon && $falcon.jsapi ? $falcon.jsapi.brightness : null
+        if (br) {
+          try {
+            if (want && typeof br.startAlwaysScreenOn === 'function') {
+              br.startAlwaysScreenOn()
+              mode = 'falcon.startAlways'
+            } else if (!want && typeof br.stopAlwaysScreenOn === 'function') {
+              br.stopAlwaysScreenOn()
+              mode = 'falcon.stopAlways'
+            } else if (typeof br.keepScreenOn === 'function') {
+              br.keepScreenOn(want)
+              mode = 'falcon.keepScreenOn'
+            }
+          } catch (e) {
+            /* 回落 global 脉冲 */
+          }
+        }
+        if (want) {
+          const pulsed = kb.keepScreenPulse()
+          if (pulsed) {
+            mode = mode === 'none' ? 'global.pulse' : mode + '+global.pulse'
+            this._keepScreenTimer = setInterval(() => {
+              if (this._keepScreenOn) kb.keepScreenPulse()
+            }, 10000)
+          }
+        }
+      } catch (e) {
+        /* 常亮接口不可用时不阻断主链路 */
+      }
+      jlog('[T3.9] js keepScreen(' + want + ') mode=' + mode)
     },
 
     /* T1.7：帧率基线采样（M0 专用）。
@@ -758,7 +807,11 @@ export default {
         }
         /* 显式准备 ArrayBuffer（W*H*4，C-14）：不依赖宿主 ImageData 的底层实现 */
         const need = this.screenW * this.screenH * 4
-        if (!this.ab || this.ab.byteLength !== need) this.ab = new ArrayBuffer(need)
+        if (!this.ab || this.ab.byteLength !== need) {
+          this.ab = new ArrayBuffer(need)
+          this.abView = new Uint8ClampedArray(this.ab)
+        }
+        if (!this.abView) this.abView = new Uint8ClampedArray(this.ab)
 
         const t0 = Date.now()
         const seq = bili.pull(this.ab)
@@ -779,7 +832,7 @@ export default {
           if (this._tickCount <= 3) jlog('tick: 取不到 ImageData 容器')
           return
         }
-        this.imgData.data.set(new Uint8ClampedArray(this.ab))
+        this.imgData.data.set(this.abView)
         this.ctx.putImageData(this.imgData, 0, 0)
         const t2 = Date.now()
         if (this._playTestActive && typeof bili.notifySys === 'function') {

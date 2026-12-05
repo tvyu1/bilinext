@@ -7,13 +7,13 @@
 #include "ui_lvgl/app_controller.h"
 #include "ui_lvgl/gesture.h"
 #include "ui_lvgl/layout_metrics.h"
+#include "common/log_util.h"
 
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
 #ifndef HOST_TEST
@@ -29,18 +29,10 @@ static pthread_mutex_t g_touch_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void ui_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 void ui_composite_lock(void)

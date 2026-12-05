@@ -150,6 +150,12 @@ void test_api_convert(void)
     CHECK(items[0].aid == 701);
     CHECK_EQ_INT(strcmp(items[0].up, "UF1"), 0);
 
+    /* 8b. 历史/收藏/稍后接口业务错误码 (-101 未登录 / -352 风控) 原样透出，不再吞为 0 或 -2 */
+    CHECK_EQ_INT(bs_parse_history_json("{\"code\":-101,\"message\":\"账号未登录\"}", items, 4, &hcur), -101);
+    CHECK_EQ_INT(bs_parse_history_json("{\"code\":-352,\"message\":\"风控校验失败\"}", items, 4, &hcur), -352);
+    CHECK_EQ_INT(bs_parse_fav_folders_json("{\"code\":-101,\"message\":\"账号未登录\"}", dirs, 4), -101);
+    CHECK_EQ_INT(bs_parse_media_list_json("{\"code\":-412,\"message\":\"请求被拦截\"}", items, 4, &more), -412);
+
     /* 9. ID 直达识别 (BV / av / ss / ep) 与搜索联想词（data.result.tag 与 根 result.tag） */
     BsDirectTarget dt;
     CHECK_EQ_INT(bs_parse_direct_id("BV1xx411c7mD", &dt), 1);

@@ -5,13 +5,15 @@
 
 #include <string.h>
 
+static int g_ks_on_cnt = 0;
 static int g_ks_release_cnt = 0;
 static int g_ao_stop_cnt = 0;
 static int g_to_stop_cnt = 0;
 
 static int mock_keep_screen(int on)
 {
-    if (!on) g_ks_release_cnt++;
+    if (on) g_ks_on_cnt++;
+    else g_ks_release_cnt++;
     return 0;
 }
 static void mock_ao_stop(void) { g_ao_stop_cnt++; }
@@ -92,17 +94,24 @@ void test_lifecycle(void)
     CHECK_EQ_INT(ls_transition((LifecycleState)99), -1);
     CHECK_EQ_INT(ls_transition((LifecycleState)-1), -1);
 
-    /* 12) T3.9: HIDE 同步调用 keepScreenOn 释放钩子 + 动作队列 */
+    /* 12) T3.9: SHOW 允许开启防息屏，PAUSED/HIDE 同步释放 */
+    g_ks_on_cnt = 0;
     g_ks_release_cnt = 0;
     g_ao_stop_cnt = 0;
     g_to_stop_cnt = 0;
     ls_reset();
     ls_set_hooks(mock_keep_screen, mock_ao_stop, mock_to_stop);
     CHECK_EQ_INT(ls_boot(), 0);
+    CHECK_EQ_INT(ls_set_keep_screen_on(1), 0);
+    CHECK_EQ_INT(g_ks_on_cnt, 1);
+    CHECK_EQ_INT(ls_transition(LS_PAUSED), 0);
+    CHECK_EQ_INT(g_ks_release_cnt, 1);
+    CHECK_EQ_INT(ls_set_keep_screen_on(1), -1); /* 暂停态禁止开启常亮 */
+    CHECK_EQ_INT(ls_transition(LS_APP_SHOW), 0);
     CHECK_EQ_INT(ls_transition(LS_APP_HIDE), 0);
     CHECK_EQ_INT(ls_audio_allowed(), 0);
-    CHECK_EQ_INT(g_ks_release_cnt, 1);
-    CHECK_EQ_INT(g_ao_stop_cnt, 1);
+    CHECK_EQ_INT(g_ks_release_cnt, 2);
+    CHECK_EQ_INT(g_ao_stop_cnt, 2);
     CHECK_EQ_INT(g_to_stop_cnt, 1);
 
     /* 13) 播客模式息屏保活（SHOW -> SCREEN_OFF_AUDIO -> SHOW 不停音频） */
@@ -123,11 +132,16 @@ void test_lifecycle(void)
     CHECK_EQ_INT(aq_push(AQ_OPEN_KEYBOARD, "{\"uuid\":\"kb_1\"}"), 0);
     CHECK_EQ_INT(aq_push(AQ_SET_VOLUME, "{\"value\":42}"), 0);
     CHECK_EQ_INT(aq_push(AQ_SET_BRIGHTNESS, "{\"value\":70}"), 0);
-    CHECK_EQ_INT(aq_push(3, "{\"value\":1}"), -1); /* 非法 kind 拒绝 */
-    CHECK_EQ_INT(aq_size(), 3);
+    CHECK_EQ_INT(aq_push(AQ_KEEP_SCREEN, "{\"on\":1}"), 0);
+    CHECK_EQ_INT(aq_push(4, "{\"value\":1}"), -1); /* 非法 kind 拒绝 */
+    CHECK_EQ_INT(aq_size(), 4);
     char aq_buf[256];
     CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 1);
     CHECK(strstr(aq_buf, "\"kind\":0") != NULL);
+    CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 1);
+    CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 1);
+    CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 1);
+    CHECK(strstr(aq_buf, "\"kind\":3") != NULL);
     aq_clear();
     CHECK_EQ_INT(aq_pop(aq_buf, sizeof aq_buf), 0);
 

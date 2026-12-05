@@ -1,6 +1,7 @@
 #include "bili_sdk/cache_play.h"
 #include "bili_sdk/cache_store.h"
 #include "bili_sdk/api_endpoints.h"
+#include "common/log_util.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -21,18 +22,10 @@ static int g_cp_abort = 0;
 
 static void cp_log(const char *fmt, ...)
 {
-    char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 void cp_abort_downloads(int on)
@@ -93,7 +86,7 @@ int cp_download_range(const char *url, const char *bvid, int64_t cid, int kind,
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -331,7 +324,7 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             curl_easy_reset(curl);
             curl_easy_setopt(curl, CURLOPT_URL, target);
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
             curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -406,7 +399,7 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             curl_easy_reset(curl);
             curl_easy_setopt(curl, CURLOPT_URL, primary_url);
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+            curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
             curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);

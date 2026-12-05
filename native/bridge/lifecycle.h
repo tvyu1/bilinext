@@ -26,7 +26,8 @@ void ls_set_podcast_mode(int on);          /* T4.4 听播客模式开关；默�
 int  ls_is_podcast_mode(void);             /* T4.4 查询当前是否处于播客模式 */
 void ls_reset(void);                       /* 仅供单测：回到 DESTROY 初态 */
 int  ls_boot(void);                        /* **唯一合法重建入口**：DESTROY -> SHOW，只允许 bili.init 调用 */
-int  ls_release_keep_screen_on(void);      /* HIDE/DESTROY 时由状态机内部同步调用（T3.9） */
+int  ls_set_keep_screen_on(int on);        /* 仅前台 SHOW 允许开启常亮；关随时允许 */
+int  ls_release_keep_screen_on(void);      /* HIDE/PAUSED/DESTROY 时由状态机内部同步调用（T3.9） */
 void ls_set_hooks(int (*keep_screen_cb)(int on),
                   void (*on_audio_stop)(void),
                   void (*on_touch_stop)(void));

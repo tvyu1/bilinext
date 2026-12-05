@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static int is_lower_hex32(const char *s)
 {
@@ -44,5 +45,22 @@ void test_wbi(void)
 
     CHECK_EQ_INT(bs_wbi_sign_at("foo=1&bar=2", 1700000001LL, out3, sizeof out3), 0);
     CHECK(strcmp(out1, out3) != 0);
+
+    /* 4. 跨日与 4 小时单调时钟 TTL 过期判定 */
+    {
+        time_t now = time(NULL);
+        struct tm tmv;
+        gmtime_r(&now, &tmv);
+        int today = (tmv.tm_year + 1900) * 1000 + tmv.tm_yday;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now_mono = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+
+        CHECK_EQ_INT(bs_wbi_keys_expired(today, now_mono + 60000LL), 0);
+        CHECK_EQ_INT(bs_wbi_keys_expired(today + 1, now_mono + 60000LL), 1);
+        CHECK_EQ_INT(bs_wbi_keys_expired(today, now_mono + 4LL * 3600LL * 1000LL + 1000LL), 2);
+        bs_wbi_set_keys(NULL, NULL);
+        CHECK_EQ_INT(bs_wbi_keys_expired(today, now_mono), 1);
+    }
     printf("WBI_PASS\n");
 }

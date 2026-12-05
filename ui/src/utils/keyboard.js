@@ -150,3 +150,19 @@ export function destroy() {
   handler = null
   cached = null
 }
+
+/* 防息屏保活脉冲：通过宿主已验证存在的 global.Global().keepScreenOn() 重置自动息屏计时器。
+ * 绝不引入额外外部模块名，确保 Y09 / A7 / A7P / A6P 全机型安全。 */
+export function keepScreenPulse() {
+  try {
+    if (!globalModule || typeof globalModule.Global !== 'function') return false
+    const g = ensure()
+    if (g && typeof g.keepScreenOn === 'function') {
+      g.keepScreenOn()
+      return true
+    }
+  } catch (e) {
+    /* 忽略 */
+  }
+  return false
+}

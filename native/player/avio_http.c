@@ -1,5 +1,6 @@
 #include "player/avio_http.h"
 #include "player/play_config.h"
+#include "common/log_util.h"
 
 #include <curl/curl.h>
 #include <libavformat/avformat.h>
@@ -15,22 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/stat.h>
+#include <time.h>
 
 static void pl_log(const char *fmt, ...)
 {
-    char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 /*
@@ -142,13 +135,24 @@ static void log_url_host(const char *tag, CURLcode rc, long http, int64_t pos, c
     pl_log("[T2.1] %s rc=%d http=%ld pos=%" PRId64 " host=%s", tag, (int)rc, http, pos, host);
 }
 
+static int sleep_quit_ms(const HttpAvio *h, int ms)
+{
+    struct timespec ts = { 0, 20 * 1000000L };
+    for (int el = 0; el < ms; el += 20) {
+        if (h && __atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) return 1;
+        nanosleep(&ts, NULL);
+    }
+    return (h && __atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) ? 1 : 0;
+}
+
 static int fetch_chunk(HttpAvio *h, int64_t start)
 {
     if (!h || !h->curl || !h->chunk_buf) return AVERROR(EINVAL);
     if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) return AVERROR_EXIT;
     if (h->size > 0 && start >= h->size) return AVERROR_EOF;
 
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    int force_fresh = 0;
+    for (int attempt = 0; attempt < 4; ++attempt) {
         if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE)) return AVERROR_EXIT;
 
         const char *target = (h->use_backup && h->backup[0]) ? h->backup : h->url;
@@ -167,7 +171,7 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
         curl_easy_reset(h->curl);
         curl_easy_setopt(h->curl, CURLOPT_URL, target);
         curl_easy_setopt(h->curl, CURLOPT_HTTPHEADER, h->headers);
-        curl_easy_setopt(h->curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+        curl_easy_setopt(h->curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
         curl_easy_setopt(h->curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
         curl_easy_setopt(h->curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(h->curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -175,7 +179,10 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
         curl_easy_setopt(h->curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(h->curl, CURLOPT_CONNECTTIMEOUT_MS, 4500L);
         curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-        curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_TIME, 5L);
+        curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_TIME, 8L);
+        if (force_fresh) {
+            curl_easy_setopt(h->curl, CURLOPT_FRESH_CONNECT, 1L);
+        }
         curl_easy_setopt(h->curl, CURLOPT_RANGE, range_str);
         curl_easy_setopt(h->curl, CURLOPT_WRITEFUNCTION, write_chunk_cb);
         curl_easy_setopt(h->curl, CURLOPT_WRITEDATA, &sink);
@@ -199,16 +206,19 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
                             (http_code == 403 || http_code == 412 || http_code >= 500) ||
                             (http_code != 0 && http_code != 200 && http_code != 206);
         if (need_failover) {
+            force_fresh = 1;
             if (!h->use_backup && h->backup[0]) {
                 log_url_host("AVIO_FAILOVER", rc, http_code, start, target);
                 h->use_backup = 1;
                 h->chunk_len = 0;
+                if (sleep_quit_ms(h, 150)) return AVERROR_EXIT;
                 continue;
             }
-            if (attempt < 2) {
+            if (attempt < 3) {
                 log_url_host("AVIO_RETRY", rc, http_code, start, target);
                 if (h->backup[0] && h->use_backup) h->use_backup = 0;
                 h->chunk_len = 0;
+                if (sleep_quit_ms(h, attempt >= 2 ? 400 : 150)) return AVERROR_EXIT;
                 continue;
             }
             log_url_host("AVIO_ERR", rc, http_code, start, target);

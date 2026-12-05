@@ -68,6 +68,7 @@ int bs_video_detail(const char *bvid, BsVideoDetail *out);
 int bs_video_detail_by_aid(int64_t aid, BsVideoDetail *out);
 int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out);
 int bs_related_videos(const char *bvid, char **out_json);
+int bs_related_videos_cancel(const char *bvid, char **out_json, const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out);
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms);
 int bs_play_last_config(PlayConfig *out);
@@ -75,8 +76,16 @@ int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms);
 
 /* P1 播放辅助接口 */
 int bs_ai_conclusion(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out);
+int bs_ai_conclusion_cancel(const char *bvid, int64_t cid, int64_t up_mid, BsAiSummary *out,
+                            const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_online_total(const char *bvid, int64_t cid, char *out_total, int cap);
+int bs_online_total_cancel(const char *bvid, int64_t cid, char *out_total, int cap,
+                           const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_video_tags(const char *bvid, int64_t cid, char tags[][48], int max_n);
+int bs_video_tags_cancel(const char *bvid, int64_t cid, char tags[][48], int max_n,
+                         const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_fetch_subtitle_json(const char *subtitle_url, char **out_json);
+int bs_fetch_subtitle_json_cancel(const char *subtitle_url, char **out_json,
+                                  const uint32_t *gen_ptr, uint32_t expected_gen);
 
 #endif /* BILI_SDK_API_PLAYER_H */

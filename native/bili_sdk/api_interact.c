@@ -125,7 +125,7 @@ int bs_parse_fav_folders_json(const char *json, BsFavFolder *out, int max_n)
 {
     if (!json || !out || max_n <= 0) return -1;
     int code = 0;
-    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return (code < 0) ? code : -2;
     const char *rb = NULL;
     const char *lb = find_array_bounds(json, "list", &rb);
     if (!lb || !rb) return 0;
@@ -165,7 +165,7 @@ int bs_parse_history_json(const char *json, BsMediaListItem *out, int max_n, BsH
     if (!json || !out || max_n <= 0) return -1;
     if (cur_out) memset(cur_out, 0, sizeof *cur_out);
     int code = 0;
-    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return (code < 0) ? code : -2;
 
     if (cur_out) {
         char *csub = dup_sub_obj(json, "cursor", NULL);
@@ -228,7 +228,7 @@ int bs_parse_media_list_json(const char *json, BsMediaListItem *out, int max_n, 
     if (!json || !out || max_n <= 0) return -1;
     if (has_more) *has_more = 0;
     int code = 0;
-    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return -2;
+    if (json_lite_get_int(json, "code", &code) == 0 && code != 0) return (code < 0) ? code : -2;
 
     if (has_more) {
         *has_more = parse_bool_field(json, "has_more");
@@ -356,19 +356,25 @@ int bs_coin_video(int64_t aid, int multiply, int select_like)
     return parse_api_code_and_free(rc, js);
 }
 
-int bs_video_relation(int64_t aid, const char *bvid, BsVideoRelation *out)
+int bs_video_relation_cancel(int64_t aid, const char *bvid, BsVideoRelation *out,
+                             const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!out || (aid <= 0 && (!bvid || !bvid[0]))) return -1;
     char url[256];
     snprintf(url, sizeof url, BS_EP_RELATION_FMT, (long long)(aid > 0 ? aid : 0), bvid ? bvid : "");
     char *js = NULL;
-    if (bs_http_get_json(url, NULL, &js) != 0 || !js) {
+    if (bs_http_get_json_cancel(url, NULL, &js, gen_ptr, expected_gen) != 0 || !js) {
         if (js) bs_http_free(js);
         return -1;
     }
     int rc = bs_parse_relation_json(js, out);
     bs_http_free(js);
     return rc;
+}
+
+int bs_video_relation(int64_t aid, const char *bvid, BsVideoRelation *out)
+{
+    return bs_video_relation_cancel(aid, bvid, out, NULL, 0);
 }
 
 int bs_comment_replies(int64_t oid, int64_t root, char **out_json)
@@ -379,7 +385,8 @@ int bs_comment_replies(int64_t oid, int64_t root, char **out_json)
     return bs_http_get_json(url, NULL, out_json);
 }
 
-int bs_comment_page(int64_t oid, int page, int ps, int sort_hot, char **out_json)
+int bs_comment_page_cancel(int64_t oid, int page, int ps, int sort_hot, char **out_json,
+                           const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (oid <= 0 || !out_json) return -1;
     int pn = page > 0 ? page : 1;
@@ -392,7 +399,12 @@ int bs_comment_page(int64_t oid, int page, int ps, int sort_hot, char **out_json
         snprintf(url, sizeof url, BS_EP_REPLY_MAIN_FMT,
                  (long long)oid, sort_hot ? 3 : 2, pn - 1, pss);
     }
-    return bs_http_get_json(url, NULL, out_json);
+    return bs_http_get_json_cancel(url, NULL, out_json, gen_ptr, expected_gen);
+}
+
+int bs_comment_page(int64_t oid, int page, int ps, int sort_hot, char **out_json)
+{
+    return bs_comment_page_cancel(oid, page, ps, sort_hot, out_json, NULL, 0);
 }
 
 int bs_comment_sub(int64_t oid, int64_t root_rpid, int page, int ps, char **out_json)
@@ -450,7 +462,20 @@ int bs_toview_list(int page, int ps, char **out_json)
     snprintf(q, sizeof q, "pn=%d&ps=%d&viewed=0&asc=false&need_split=true&web_location=333.881", pn, pss);
     if (bs_wbi_sign(q, sq, sizeof sq) != 0) return -2;
     snprintf(url, sizeof url, BS_EP_TOVIEW_WBI_FMT, sq);
-    return bs_http_get_json(url, NULL, out_json);
+    int rc = bs_http_get_json(url, NULL, out_json);
+    if (rc == 0 && *out_json) {
+        int code = 0;
+        if (json_lite_get_int(*out_json, "code", &code) == 0 && (code == -352 || code == -412)) {
+            bs_http_free(*out_json);
+            *out_json = NULL;
+            bs_auth_refresh_buvid(1);
+            if (bs_wbi_refresh_keys(1) == 0 && bs_wbi_sign(q, sq, sizeof sq) == 0) {
+                snprintf(url, sizeof url, BS_EP_TOVIEW_WBI_FMT, sq);
+                rc = bs_http_get_json(url, NULL, out_json);
+            }
+        }
+    }
+    return rc;
 }
 
 int bs_toview_add(int64_t aid, const char *bvid)

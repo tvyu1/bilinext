@@ -3,11 +3,11 @@
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/sprite_preview.h"
 #include "common/clamp.h"
+#include "common/log_util.h"
 
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <sys/stat.h>
 
 static int g_W = 0;
 static int g_H = 0;
@@ -19,18 +19,10 @@ static int g_speed_on = 0;
 
 static void gs_log(const char *fmt, ...)
 {
-    char buf[256];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    bili_log_vfmt(fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    mkdir("/userdisk/bilipen", 0755);
-    FILE *f = fopen("/userdisk/bilipen/debug.log", "ab");
-    if (!f) return;
-    fputs(buf, f);
-    fputc('\n', f);
-    fclose(f);
 }
 
 int gs_init(void)

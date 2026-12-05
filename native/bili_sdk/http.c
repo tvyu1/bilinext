@@ -98,12 +98,34 @@ static size_t cookie_hdr_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     return add;
 }
 
+typedef struct {
+    const uint32_t *gen_ptr;
+    uint32_t expected;
+} HttpCancelCtx;
+
+static int http_xfer_cancel_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                               curl_off_t ultotal, curl_off_t ulnow)
+{
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    const HttpCancelCtx *ctx = (const HttpCancelCtx *)clientp;
+    if (ctx && ctx->gen_ptr &&
+        __atomic_load_n(ctx->gen_ptr, __ATOMIC_ACQUIRE) != ctx->expected) {
+        return 1;
+    }
+    return 0;
+}
+
 static int perform_req_ex(const char *url, const char *referer, const char *post_body, int is_json_req,
-                          char **out, char *cookie_hdrs, size_t cookie_cap)
+                          char **out, char *cookie_hdrs, size_t cookie_cap,
+                          const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!url || !url[0] || !out) return -1;
     *out = NULL;
     if (cookie_hdrs && cookie_cap > 0) cookie_hdrs[0] = '\0';
+    if (gen_ptr && __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) != expected_gen) return -2;
     pthread_once(&g_http_once, init_curl);
 
     CURL *curl = curl_easy_init();
@@ -111,6 +133,7 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
 
     MemBuf mem = { NULL, 0, 0, 0 };
     HdrBuf hbuf = { cookie_hdrs, 0, cookie_cap };
+    HttpCancelCtx cctx = { gen_ptr, expected_gen };
     struct curl_slist *hdr = NULL;
     char ref_hdr[512];
     snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
@@ -122,7 +145,7 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -137,9 +160,14 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cookie_hdr_cb);
         curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hbuf);
     }
+    if (gen_ptr) {
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cancel_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cctx);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    }
 
-    const char *ck = bs_auth_cookie();
-    if (ck && ck[0]) {
+    char ck[1536];
+    if (bs_auth_copy_cookie(ck, sizeof ck) == 0) {
         curl_easy_setopt(curl, CURLOPT_COOKIE, ck);
     }
     if (post_body) {
@@ -177,38 +205,47 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
 
 int bs_http_get_json(const char *url, const char *referer, char **out)
 {
-    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0);
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, NULL, 0);
+}
+
+int bs_http_get_json_cancel(const char *url, const char *referer, char **out,
+                            const uint32_t *gen_ptr, uint32_t expected_gen)
+{
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, gen_ptr, expected_gen);
 }
 
 int bs_http_get_json_cookies(const char *url, const char *referer, char **out,
                              char *cookie_hdrs, size_t cookie_cap)
 {
-    return perform_req_ex(url, referer, NULL, 0, out, cookie_hdrs, cookie_cap);
+    return perform_req_ex(url, referer, NULL, 0, out, cookie_hdrs, cookie_cap, NULL, 0);
 }
 
 int bs_http_post_json(const char *url, const char *referer, const char *form, char **out)
 {
     if (!form) return -1;
-    return perform_req_ex(url, referer, form, 0, out, NULL, 0);
+    return perform_req_ex(url, referer, form, 0, out, NULL, 0, NULL, 0);
 }
 
 int bs_http_post_json_body(const char *url, const char *referer, const char *json_body, char **out)
 {
     if (!json_body) return -1;
-    return perform_req_ex(url, referer, json_body, 1, out, NULL, 0);
+    return perform_req_ex(url, referer, json_body, 1, out, NULL, 0, NULL, 0);
 }
 
-int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len)
+int bs_http_get_bytes_cancel(const char *url, const char *referer, uint8_t **out, size_t *out_len,
+                             const uint32_t *gen_ptr, uint32_t expected_gen)
 {
     if (!url || !url[0] || !out || !out_len) return -1;
     *out = NULL;
     *out_len = 0;
+    if (gen_ptr && __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) != expected_gen) return -2;
     pthread_once(&g_http_once, init_curl);
 
     CURL *curl = curl_easy_init();
     if (!curl) return -5;
 
     MemBuf mem = { NULL, 0, 0, 0 };
+    HttpCancelCtx cctx = { gen_ptr, expected_gen };
     struct curl_slist *hdr = NULL;
     char ref_hdr[512];
     snprintf(ref_hdr, sizeof ref_hdr, "Referer: %s", (referer && referer[0]) ? referer : BS_REFERER_DEFAULT);
@@ -217,7 +254,7 @@ int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_0);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -227,6 +264,11 @@ int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
+    if (gen_ptr) {
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cancel_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cctx);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    }
 
     CURLcode rc = curl_easy_perform(curl);
     long code = 0;
@@ -241,6 +283,11 @@ int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_
     *out = (uint8_t *)mem.buf;
     *out_len = mem.len;
     return 0;
+}
+
+int bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len)
+{
+    return bs_http_get_bytes_cancel(url, referer, out, out_len, NULL, 0);
 }
 
 void bs_http_free(char *p)

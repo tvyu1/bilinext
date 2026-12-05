@@ -16,6 +16,13 @@ void ls_set_hooks(int (*keep_screen_cb)(int on),
     g_touch_stop_cb = on_touch_stop;
 }
 
+int ls_set_keep_screen_on(int on)
+{
+    if (on && ls_current() != LS_APP_SHOW) return -1;
+    if (g_keep_screen_cb) return g_keep_screen_cb(on ? 1 : 0);
+    return 0;
+}
+
 int ls_release_keep_screen_on(void)
 {
     if (g_keep_screen_cb) return g_keep_screen_cb(0);
@@ -77,6 +84,7 @@ int ls_transition(LifecycleState next)
                 if (g_audio_stop_cb) g_audio_stop_cb();
                 if (g_touch_stop_cb) g_touch_stop_cb();
             } else if (next == LS_PAUSED) {
+                ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
             }
             return 0;
@@ -125,6 +133,7 @@ int ls_transition(LifecycleState next)
                 if (g_audio_stop_cb) g_audio_stop_cb();
                 if (g_touch_stop_cb) g_touch_stop_cb();
             } else if (next == LS_PAUSED) {
+                ls_release_keep_screen_on();
                 if (g_audio_stop_cb) g_audio_stop_cb();
             }
             return 0;
