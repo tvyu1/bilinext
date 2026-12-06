@@ -206,7 +206,9 @@ export default {
       }
     },
 
-    /* A 路径：裸触摸事件（逻辑坐标）。顶部禁区内的起始滑动放行给系统（C-37）。 */
+    /* A 路径：裸触摸事件（逻辑坐标）。
+     * C-37 顶部手势避让：仅放行「从顶部禁区起手并向下拖动」的系统下拉手势；
+     * 落在顶部禁区内的短按（如 560×170 屏顶行"全屏/返回"按钮）在抬手时补发完整点击，避免按钮上半截失灵。 */
     onTouch(e, phase) {
       try {
         const t = (e && e.touches && e.touches[0]) || (e && e.changedTouches && e.changedTouches[0])
@@ -216,16 +218,64 @@ export default {
         const y = t.clientY != null ? t.clientY : t.y
         if (x == null || y == null) return
 
+        const rx = Math.round(x)
+        const ry = Math.round(y)
+        const guardH = Math.max(18, this.screenH * 0.1)
+
         if (phase === 0) {
-          /* C-37：起始点落在顶部禁区内（< max(18px, H*0.10)）的滑动必须放行给系统 */
-          this.topGuard = y < Math.max(18, this.screenH * 0.1)
+          this.topGuard = false
+          if (y < guardH) {
+            this._topPending = { x: rx, y: ry }
+            return
+          }
+          this._topPending = null
+        } else if (phase === 1) {
+          if (this.topGuard) return
+          if (this._topPending) {
+            const dx = rx - this._topPending.x
+            const dy = ry - this._topPending.y
+            if (dy >= 10 && dy > Math.abs(dx)) {
+              /* 明确为顶部下拉手势：放行给系统通知栏 */
+              this.topGuard = true
+              this._topPending = null
+              return
+            }
+            if (Math.abs(dx) >= 12 || Math.abs(dy) >= 12) {
+              /* 非下拉方向的拖动：补发按下点后转交应用内处理 */
+              const p0 = this._topPending
+              this._topPending = null
+              this._lastTouchMs = Date.now()
+              this._idleTicks = 0
+              if (bili && typeof bili.feedTouch === 'function') {
+                bili.feedTouch(p0.x, p0.y, 0)
+                bili.feedTouch(rx, ry, 1)
+              }
+              return
+            }
+            return
+          }
+        } else {
+          const wasGuard = this.topGuard
+          const pend = this._topPending
+          this.topGuard = false
+          this._topPending = null
+          if (wasGuard) return
+          if (pend) {
+            /* 顶部区域短按：按序补发按下与抬起，保证"全屏/返回"等顶栏按钮可点 */
+            this._lastTouchMs = Date.now()
+            this._idleTicks = 0
+            if (bili && typeof bili.feedTouch === 'function') {
+              bili.feedTouch(pend.x, pend.y, 0)
+              bili.feedTouch(rx, ry, 2)
+            }
+            return
+          }
         }
-        if (this.topGuard) return
 
         this._lastTouchMs = Date.now()
         this._idleTicks = 0
         if (bili && typeof bili.feedTouch === 'function') {
-          bili.feedTouch(Math.round(x), Math.round(y), phase)
+          bili.feedTouch(rx, ry, phase)
         }
       } catch (err) {
         /* 单次触摸异常不影响帧循环 */

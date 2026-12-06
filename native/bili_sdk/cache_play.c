@@ -565,7 +565,8 @@ int cp_cache_stream(const char *bvid, int64_t cid, const PlayConfig *online_cfg,
 int cp_play_offline(const char *bvid, int64_t cid, int64_t start_ms)
 {
     PlayConfig cfg;
-    if (cs_verify(bvid, cid) != 0) return -1;
+    /* 下载落盘时已执行完整 MD5 校验，起播阶段采用毫秒级清单+文件大小校验，避免低速闪存卡顿数秒 */
+    if (cs_verify_fast(bvid, cid) != 0) return -1;
     if (cs_build_play_config(bvid, cid, start_ms, &cfg) != 0) return -1;
     return pl_start(&cfg);
 }

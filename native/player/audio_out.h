@@ -18,8 +18,14 @@
 
 enum {
     AO_BACKEND_NONE = 0,
-    AO_BACKEND_ALSA = 1,   /* ALSA 直出（受系统混音器音量影响） */
-    AO_BACKEND_HOST = 2    /* 宿主 YAudioModule::writePcm（仅探测，本实现不调用） */
+    AO_BACKEND_ALSA = 1,   /* ALSA / tinyalsa 直出（受系统混音器与软件音量控制） */
+    AO_BACKEND_HOST = 2    /* 宿主 YAudioModule::writePcm（含蓝牙 A2DP 路由） */
+};
+
+enum {
+    AO_ROUTE_SPK       = 0, /* 内置扬声器 */
+    AO_ROUTE_WIRED_USB = 1, /* Type-C 数字有线耳机（USB Audio 声卡） */
+    AO_ROUTE_BT        = 2  /* 蓝牙耳机（A2DP / bluealsa） */
 };
 
 /* 依次尝试两条后端，返回 AO_BACKEND_*；结果写日志。 */
@@ -34,8 +40,70 @@ int ao_write(const int16_t *pcm, int frames);
 /* 暂停 >3s 或切后台必须调用（§3.4）。 */
 void ao_close(void);
 
-/* 当前实际后端与上次错误码（诊断上报用）。 */
+/* 当前实际后端、采样率、输出路由与上次错误码 */
 int ao_backend(void);
+int ao_active_rate(void);
+int ao_current_route(void);
+int ao_is_bt_active(void);
+
+/* 耳机/蓝牙断开防外放（Becoming-Noisy）状态查询与消费 */
+int  ao_peek_becoming_noisy(void);
+int  ao_consume_becoming_noisy(void);
+void ao_clear_becoming_noisy(void);
+
+/* 纯函数：判断是否发生“外设(蓝牙/有线耳机) -> 内置扬声器”的防外放熔断切换 */
+static inline int ao_should_become_noisy(int prev_route, int cur_route)
+{
+    return ((prev_route == AO_ROUTE_BT || prev_route == AO_ROUTE_WIRED_USB) &&
+            cur_route == AO_ROUTE_SPK) ? 1 : 0;
+}
+
+/* 纯函数：从 /proc/asound/cards 文本解析已插入的 USB-C 数字耳机声卡号（>=1）；无则返回 -1 */
+static inline int ao_parse_usb_card_from_proc(const char *cards_text)
+{
+    const char *p;
+    int cur_card = -1;
+    if (!cards_text || !cards_text[0]) return -1;
+
+    p = cards_text;
+    while (*p) {
+        const char *eol = p;
+        while (*eol && *eol != '\n') eol++;
+
+        /* 新卡头行格式如：" 1 [Audio          ]: USB-Audio - ..." */
+        {
+            const char *q = p;
+            int has_digit = 0, num = 0;
+            while (q < eol && (*q == ' ' || *q == '\t')) q++;
+            while (q < eol && *q >= '0' && *q <= '9') {
+                has_digit = 1;
+                num = num * 10 + (*q - '0');
+                q++;
+            }
+            if (has_digit && q < eol && (*q == ' ' || *q == '\t')) {
+                while (q < eol && (*q == ' ' || *q == '\t')) q++;
+                if (q < eol && *q == '[') {
+                    cur_card = num;
+                }
+            }
+        }
+
+        if (cur_card >= 1 && cur_card <= 15) {
+            const char *s;
+            for (s = p; s + 2 < eol; s++) {
+                char c0 = (s[0] >= 'A' && s[0] <= 'Z') ? (char)(s[0] + 32) : s[0];
+                char c1 = (s[1] >= 'A' && s[1] <= 'Z') ? (char)(s[1] + 32) : s[1];
+                char c2 = (s[2] >= 'A' && s[2] <= 'Z') ? (char)(s[2] + 32) : s[2];
+                if (c0 == 'u' && c1 == 's' && c2 == 'b') {
+                    return cur_card;
+                }
+            }
+        }
+
+        p = (*eol == '\n') ? (eol + 1) : eol;
+    }
+    return -1;
+}
 
 /* 软件增益（0..100%），供 JS 侧把系统音量下推给原生（T1.6）。 */
 void ao_set_volume_percent(int percent);
@@ -112,6 +180,28 @@ static inline int ao_select_vctl_volume_tracked(const uint32_t words[6],
         return *seen_nonzero ? 0 : -1;
     }
     return ao_select_vctl_volume(words, *seen_nonzero);
+}
+
+/* 路由感知版 vctl 音量选择：
+ * 当当前输出路由明确为内置扬声器(AO_ROUTE_SPK)时，严格只信 words[1]（扬声器槽位），
+ * 若 words[1]==0（扬声器已静音）则绝不回退到蓝牙/耳机槽位 words[2..5]，彻底杜绝静音外放泄漏。 */
+static inline int ao_select_vctl_volume_for_route(int route,
+                                                  const uint32_t words[6],
+                                                  uint32_t prev_words[6],
+                                                  int *has_prev,
+                                                  int *active_slot,
+                                                  int *seen_nonzero)
+{
+    int i;
+    if (!words || !prev_words || !has_prev || !active_slot || !seen_nonzero) return -1;
+    if (route == AO_ROUTE_SPK && words[1] <= 100u) {
+        for (i = 0; i < 6; i++) prev_words[i] = words[i];
+        *has_prev = 1;
+        *active_slot = 1;
+        if (words[1] > 0u) *seen_nonzero = 1;
+        return (int)words[1];
+    }
+    return ao_select_vctl_volume_tracked(words, prev_words, has_prev, active_slot, seen_nonzero);
 }
 
 /* 纯函数：仲裁系统音量(sys_vol)与应用内手势手动音量(manual_vol)。

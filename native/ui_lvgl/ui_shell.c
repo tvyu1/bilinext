@@ -371,12 +371,16 @@ void ui_show(int id)
     ui_composite_lock();
     g_cur = id;
     if (id == PAGE_PLAYER || id == PAGE_CINEMA) {
-        /* 切入视频页时失效旧快照并强制重绘整页，防浏览器页残影渗入 */
+        /* 切入视频页时失效旧快照并强制重绘整页，防浏览器页或工作台残影渗入 */
         g_ui_snapshot_valid = 0;
     }
     ui_composite_unlock();
     if (id == PAGE_PLAYER || id == PAGE_CINEMA) {
         lv_obj_invalidate(g_page[id]);
+        /* 仅在 g_cur 切至目标视频页之后重渲染末帧，使 g_last_bgra 立即匹配新视口尺寸（含暂停切全屏/退全屏） */
+        if (pl_is_running() && (id == PAGE_CINEMA || prev_id == PAGE_CINEMA)) {
+            vdec_rerender_last();
+        }
     }
     ui_log("UI_SHOW id=%d", id);
 }

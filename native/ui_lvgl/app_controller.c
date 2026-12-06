@@ -119,6 +119,7 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "bili_sdk/http.h"
 #include "bili_sdk/image_url.h"
 #include "bili_sdk/wbi.h"
+#include "player/audio_out.h"
 #include "player/danmaku.h"
 #include "player/subtitle.h"
 #include "player/demux.h"
@@ -1805,13 +1806,19 @@ static void *play_worker_fn(void *arg)
 
     if (offline) {
         int64_t start_ms = explicit_start_ms > 0 ? explicit_start_ms : lookup_local_progress(bvid, cid, cur_dur_ms);
+        PlayConfig ocfg;
+        memset(&ocfg, 0, sizeof ocfg);
+        if (cur_dur_ms <= 0 && cs_build_play_config(bvid, cid, start_ms, &ocfg) == 0 && ocfg.dur_ms > 0) {
+            cur_dur_ms = ocfg.dur_ms;
+        }
         dm_clear();
         sub_clear();
         int rc = cp_play_offline(bvid, cid, start_ms);
-        app_log("[APP] OFFLINE_PLAY bvid=%s cid=%lld start=%lld rc=%d",
-                bvid, (long long)cid, (long long)start_ms, rc);
+        app_log("[APP] OFFLINE_PLAY bvid=%s cid=%lld start=%lld dur=%lld rc=%d",
+                bvid, (long long)cid, (long long)start_ms, (long long)cur_dur_ms, rc);
         pthread_mutex_lock(&g_app_mu);
         if (gen == g_play_gen) {
+            if (cur_dur_ms > 0 && g_pl_dur_ms <= 0) g_pl_dur_ms = cur_dur_ms;
             if (rc == 0 && start_ms > 0) {
                 char ts[16];
                 pg_player_format_ms(start_ms, ts, sizeof ts);
@@ -4685,6 +4692,35 @@ void app_ctrl_tick(void)
     int keep_on = ((cur_page == PAGE_PLAYER || cur_page == PAGE_CINEMA) &&
                    pl_is_running() && !pl_is_eof() && ls_current() == LS_APP_SHOW) ? 1 : 0;
     ls_set_keep_screen_on(keep_on);
+
+    /* 蓝牙/Type-C 有线耳机断连防外放（Becoming-Noisy）：
+     * 音频线程已即时静音并请求暂停，此处同步 UI 暂停态与明确提示文案。 */
+    {
+        int noisy_src = ao_consume_becoming_noisy();
+        if (noisy_src != 0) {
+            const char *tip = (noisy_src == AO_ROUTE_BT)
+                                  ? "蓝牙已断开，已自动暂停"
+                                  : "耳机已断开，已自动暂停";
+            ls_transition(LS_PAUSED);
+            pthread_mutex_lock(&g_app_mu);
+            snprintf(g_pl_status, sizeof g_pl_status, "%s", tip);
+            snprintf(t, sizeof t, "%s", g_pl_title);
+            snprintf(u, sizeof u, "%s", g_pl_up);
+            dur_ms = g_pl_dur_ms;
+            pthread_mutex_unlock(&g_app_mu);
+            int64_t pos_now = pl_is_running() ? pl_master_pts_ms() : 0;
+            int64_t dur_now = dur_ms > 0 ? dur_ms : 180000LL;
+            if (cur_page == PAGE_PLAYER) {
+                pg_player_set_meta(t, u, tip);
+                pg_player_set_progress(pos_now, dur_now);
+            } else if (cur_page == PAGE_CINEMA) {
+                page_cinema_touch();
+                page_cinema_set_meta(tip);
+                page_cinema_set_progress(pos_now, dur_now);
+            }
+            app_log("[APP] BECOMING_NOISY src=%d page=%d -> paused", noisy_src, cur_page);
+        }
+    }
 
     if ((cur_page == PAGE_PLAYER || cur_page == PAGE_CINEMA || cur_page == PAGE_PODCAST) &&
         pl_is_running()) {

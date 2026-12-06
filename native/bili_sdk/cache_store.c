@@ -373,14 +373,14 @@ static int parse_subobj(const char *json, const char *sec, char *path, size_t pc
     sub[slen] = '\0';
 
     int r1 = json_lite_get_str(sub, "path", path, pcap);
-    int isz = 0;
-    int r2 = json_lite_get_int(sub, "size", &isz);
+    int64_t isz = 0;
+    int r2 = json_lite_get_i64(sub, "size", &isz);
     int r3 = md5 ? json_lite_get_str(sub, "md5", md5, mcap) : 0;
     free(sub);
 
     if (r1 != 0 || r2 != 0 || isz <= 0) return -1;
     if (md5 && r3 != 0) return -1;
-    *sz = (int64_t)isz;
+    *sz = isz;
     return 0;
 }
 
@@ -391,6 +391,44 @@ static int verify_track(const char *path, int64_t expected_size, const char *exp
     if (cs_compute_md5_file(path, hex, &actual) != 0) return -1;
     if (actual != expected_size) return -1;
     if (strcmp(hex, expected_md5) != 0) return -1;
+    return 0;
+}
+
+static int verify_track_fast(const char *path, int64_t expected_size)
+{
+    struct stat st;
+    if (!path || !path[0] || expected_size <= 0) return -1;
+    if (stat(path, &st) != 0) return -1;
+    return ((int64_t)st.st_size == expected_size) ? 0 : -1;
+}
+
+int cs_verify_fast(const char *bvid, int64_t cid)
+{
+    char *js = NULL;
+    if (cs_manifest_read(bvid, cid, &js) != 0 || !js) return -1;
+
+    char ap[640] = { 0 };
+    char vp[640] = { 0 };
+    int64_t asz = 0, vsz = 0;
+
+    int ra = parse_subobj(js, "audio", ap, sizeof ap, &asz, NULL, 0);
+    if (ra != 0 || verify_track_fast(ap, asz) != 0) {
+        free(js);
+        return -1;
+    }
+
+    int rv = parse_subobj(js, "video", vp, sizeof vp, &vsz, NULL, 0);
+    if (rv == 0) {
+        if (verify_track_fast(vp, vsz) != 0) {
+            free(js);
+            return -1;
+        }
+    } else if (rv < 0 && strstr(js, "\"video\"") != NULL) {
+        free(js);
+        return -1;
+    }
+
+    free(js);
     return 0;
 }
 
@@ -698,9 +736,9 @@ int cs_build_play_config(const char *bvid, int64_t cid, int64_t start_ms, PlayCo
     cfg.muxed = 0;
     cfg.start_ms = start_ms > 0 ? start_ms : 0;
 
-    int dur = 0;
-    if (json_lite_get_int(js, "dur_ms", &dur) == 0 && dur > 0) {
-        cfg.dur_ms = (int64_t)dur;
+    int64_t dur = 0;
+    if (json_lite_get_i64(js, "dur_ms", &dur) == 0 && dur > 0) {
+        cfg.dur_ms = dur;
     }
 
     int ra = parse_subobj(js, "audio", cfg.audio_url, sizeof cfg.audio_url, &cfg.audio_size, NULL, 0);

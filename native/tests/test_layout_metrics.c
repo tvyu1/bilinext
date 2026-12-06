@@ -218,6 +218,51 @@ void test_layout_metrics(void)
         /* 5) 无手动覆盖时直接跟系统音量 */
         CHECK_EQ_INT(ao_resolve_gain_percent(45, -1, -1, &clr), 45);
         CHECK_EQ_INT(clr, 0);
+
+        /* Becoming-Noisy 防外放熔断判定：仅 外设(BT/USB) -> 内置扬声器 触发 */
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_BT, AO_ROUTE_SPK), 1);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_WIRED_USB, AO_ROUTE_SPK), 1);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_SPK, AO_ROUTE_BT), 0);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_SPK, AO_ROUTE_WIRED_USB), 0);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_BT, AO_ROUTE_WIRED_USB), 0);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_WIRED_USB, AO_ROUTE_BT), 0);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_SPK, AO_ROUTE_SPK), 0);
+        CHECK_EQ_INT(ao_should_become_noisy(AO_ROUTE_BT, AO_ROUTE_BT), 0);
+
+        /* USB-C 数字耳机声卡号 /proc/asound/cards 解析 */
+        CHECK_EQ_INT(ao_parse_usb_card_from_proc(NULL), -1);
+        CHECK_EQ_INT(ao_parse_usb_card_from_proc(""), -1);
+        CHECK_EQ_INT(ao_parse_usb_card_from_proc(
+            " 0 [rockchiprv1106a]: rockchip_rv1106 - rockchip,rv1106-acodec\n"
+            "                      rockchip,rv1106-acodec\n"), -1);
+        CHECK_EQ_INT(ao_parse_usb_card_from_proc(
+            " 0 [rockchiprv1106a]: rockchip_rv1106 - rockchip,rv1106-acodec\n"
+            " 1 [Audio          ]: USB-Audio - TypeC Digital Headset\n"
+            "                      Generic TypeC Digital Headset at usb-ff300000.usb-1, full speed\n"), 1);
+        CHECK_EQ_INT(ao_parse_usb_card_from_proc(
+            " 0 [acodec         ]: rv1106-acodec - rv1106-acodec\n"
+            " 2 [Headset        ]: Vendor - DAC\n"
+            "                      DAC at usb-xhci-hcd.0.auto-1, high speed\n"), 2);
+
+        /* 路由感知版 vctl 音量：扬声器静音(words[1]==0) 时严禁回退读取蓝牙/耳机槽位(words[2..5]) */
+        uint32_t r_prev[6] = { 0 };
+        int r_has_prev = 0, r_slot = -1, r_seen_nz = 0;
+        uint32_t w_spk_mute_bt_loud[6] = { 110u, 0u, 0u, 65u, 0u, 0u };
+        uint32_t w_spk_loud_bt_loud[6] = { 110u, 35u, 0u, 65u, 0u, 0u };
+        uint32_t w_bt_chg2[6]          = { 110u, 0u, 0u, 50u, 0u, 0u };
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_spk_mute_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 0);
+        CHECK_EQ_INT(r_slot, 1);
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_spk_loud_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 35);
+        CHECK_EQ_INT(r_slot, 1);
+        /* 切换到蓝牙路由后重新初始化追踪，应读蓝牙槽位 65 并在调节后跟到 50 */
+        r_has_prev = 0; r_slot = -1; r_seen_nz = 0;
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_BT, w_spk_mute_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 65);
+        CHECK_EQ_INT(r_slot, 3);
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_BT, w_bt_chg2, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 50);
+        CHECK_EQ_INT(r_slot, 3);
+        /* 蓝牙断开瞬间回落到扬声器：即便历史 slot=3，SPK 路由也严格返回 words[1]==0 */
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_bt_chg2, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 0);
+        CHECK_EQ_INT(r_slot, 1);
     }
 
     /* 恢复 640x172 以免影响后续测试 */

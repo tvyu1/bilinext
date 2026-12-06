@@ -100,6 +100,35 @@ static int read_cfg_tp(char *out, int cap)
     return 0;
 }
 
+#define TP_ABS_WORDS ((ABS_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long)))
+
+static int tp_has_abs_bit(const unsigned long *bits, unsigned bit)
+{
+    return (bits[bit / (8 * sizeof(unsigned long))] &
+            (1UL << (bit % (8 * sizeof(unsigned long))))) != 0;
+}
+
+static int tp_is_touch_fd(int fd)
+{
+    unsigned long ev[2] = { 0, 0 };
+    unsigned long abs[TP_ABS_WORDS];
+    char name[64] = { 0 };
+
+    if (ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) < 0) return 0;
+    if (!(ev[0] & (1UL << EV_ABS))) return 0;
+    memset(abs, 0, sizeof abs);
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs) < 0) return 0;
+    if (!tp_has_abs_bit(abs, ABS_X) && !tp_has_abs_bit(abs, ABS_MT_POSITION_X)) return 0;
+    if (ioctl(fd, EVIOCGNAME(sizeof name - 1), name) >= 0) {
+        if (strstr(name, "pwrkey") || strstr(name, "gpio-keys") ||
+            strstr(name, "headphone") || strstr(name, "Headphone") ||
+            strstr(name, "fake-keys")) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int open_touch_resolved(char *opened_path, int path_cap)
 {
     char cfg_tp[128];
@@ -126,6 +155,19 @@ static int open_touch_resolved(char *opened_path, int path_cap)
             if (opened_path && path_cap > 0) snprintf(opened_path, (size_t)path_cap, "%s", p);
             return fd;
         }
+    }
+
+    /* 兜底能力枚举：当 cfg.json 与预设 by-path 均不匹配时扫描 event0..15 查找触摸屏 */
+    for (int i = 0; i < 16; i++) {
+        char ep[32];
+        snprintf(ep, sizeof ep, "/dev/input/event%d", i);
+        int fd = open(ep, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        if (tp_is_touch_fd(fd)) {
+            if (opened_path && path_cap > 0) snprintf(opened_path, (size_t)path_cap, "%s", ep);
+            return fd;
+        }
+        close(fd);
     }
     return -1;
 }

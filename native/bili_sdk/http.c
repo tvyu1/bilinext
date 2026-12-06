@@ -10,7 +10,7 @@
 #define BS_HTTP_TIMEOUT_S  10L
 #define BS_HTTP_CONNECT_MS 3000L
 #define BS_HTTP_MAX_BODY   (4 * 1024 * 1024)
-#define BS_HTTP_POOL_MAX   4
+#define BS_HTTP_POOL_MAX   2
 #define BS_HTTP_MAXCONNS   2L
 
 typedef struct {

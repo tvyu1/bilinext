@@ -42,6 +42,7 @@ void test_cache_store(void)
     CHECK_EQ_INT(cs_manifest_write("BV1TEST00001", 101, man), 0);
     CHECK_EQ_INT(cs_task_upsert("BV1TEST00001", 101, 1, 192), 0);
     CHECK_EQ_INT(cs_verify("BV1TEST00001", 101), 0);
+    CHECK_EQ_INT(cs_verify_fast("BV1TEST00001", 101), 0);
 
     CHECK_EQ_INT(cs_build_play_config("BV1TEST00001", 101, 5000, &cfg), 0);
     CHECK_EQ_INT(cfg.src_kind, 1);
@@ -51,10 +52,15 @@ void test_cache_store(void)
     CHECK_EQ_INT(strcmp(cfg.audio_url, ap), 0);
     CHECK_EQ_INT(strcmp(cfg.video_url, vp), 0);
 
-    /* 3. 篡改分片后 cs_verify 返回 -1 */
+    /* 3. 篡改分片后 cs_verify 返回 -1；文件大小截断后 cs_verify_fast 也返回 -1 */
     const uint8_t bad[4] = { 0x12, 0x34, 0x56, 0x78 };
     CHECK_EQ_INT(cs_write_segment("BV1TEST00001", 101, 0, 10, bad, 4), 0);
     CHECK_EQ_INT(cs_verify("BV1TEST00001", 101), -1);
+    CHECK_EQ_INT(cs_verify_fast("BV1TEST00001", 101), 0); /* 原位覆盖未改长度，快检仍通过 */
+    CHECK_EQ_INT(truncate(vp, 16), 0);
+    CHECK_EQ_INT(cs_verify_fast("BV1TEST00001", 101), -1); /* 长度不符，快检拒绝 */
+    CHECK_EQ_INT(unlink(vp), 0);
+    CHECK_EQ_INT(cs_verify_fast("BV1TEST00001", 101), -1); /* 缺文件，快检拒绝 */
 
     /* 4. LRU 超限淘汰最旧任务 */
     CHECK_EQ_INT(cs_task_upsert("BV1TEST00002", 102, 1, 300), 0);

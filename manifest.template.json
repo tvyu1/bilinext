@@ -1,6 +1,6 @@
 {
   "appName": "笔上哔哩",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "appid": "8000000000000020",
   "icon": "app_icon.png",
   "quickjs": { "version": "20200705", "bigNum": false },

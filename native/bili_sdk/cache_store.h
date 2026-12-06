@@ -38,6 +38,7 @@ int     cs_write_segment(const char *bvid, int64_t cid, int kind, int64_t off, c
 int     cs_manifest_write(const char *bvid, int64_t cid, const char *json);
 int     cs_manifest_read(const char *bvid, int64_t cid, char **out_json);
 int     cs_verify(const char *bvid, int64_t cid);
+int     cs_verify_fast(const char *bvid, int64_t cid);
 int     cs_lru_evict(int64_t limit_bytes);
 int     cs_build_play_config(const char *bvid, int64_t cid, int64_t start_ms, PlayConfig *out);
 

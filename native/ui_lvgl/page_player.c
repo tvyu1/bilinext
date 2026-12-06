@@ -288,7 +288,7 @@ static void video_click_cb(lv_event_t *e)
         return;
     }
     uint32_t now = lv_tick_get();
-    if (s_last_tick && lv_tick_elaps(s_last_tick) < 350) {
+    if (s_last_tick && lv_tick_elaps(s_last_tick) < 450) {
         s_last_tick = 0;
         ui_show(PAGE_CINEMA);
     } else {

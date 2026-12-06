@@ -371,7 +371,7 @@ void page_cinema_reset_crop(void)
     if (g_mode == 1) vp_set_crop(1, g_crop_off);
 }
 
-int page_cinema_set_mode(int mode)
+static int page_cinema_apply_mode(int mode, int rerender)
 {
     const LayoutMetrics *m = lm_get();
     int x = 0, y = 0, w = 0, h = 0;
@@ -400,8 +400,13 @@ int page_cinema_set_mode(int mode)
         cn_log("[T3.4] CINEMA_GLOW vp=%dx%d", w, h);
     }
     cn_log("[T3.4] CINEMA_MODE m=%d crop_off=%d vp=%dx%d", mode, g_crop_off, w, h);
-    vdec_rerender_last();
+    if (rerender) vdec_rerender_last();
     return 0;
+}
+
+int page_cinema_set_mode(int mode)
+{
+    return page_cinema_apply_mode(mode, 1);
 }
 
 void page_cinema_touch(void)
@@ -563,7 +568,7 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
         g_crop_fade = lv_timer_create(crop_fade_cb, 1500, NULL);
         lv_timer_pause(g_crop_fade);
     }
-    page_cinema_set_mode(g_mode >= 0 && g_mode <= 2 ? g_mode : 0);
+    page_cinema_apply_mode(g_mode >= 0 && g_mode <= 2 ? g_mode : 0, 0);
     sp_set_centered(1);
     sp_attach(root);
     gs_indicator_draw(root);
