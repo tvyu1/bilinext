@@ -60,6 +60,76 @@ static inline int ao_select_vctl_volume(const uint32_t words[6], int seen_nonzer
     return -1;
 }
 
+/* 多槽位追踪版：words[1..5] 分别对应扬声器/有线耳机/蓝牙等输出设备音量，
+ * 任一合法槽位发生变化时立即切到该槽位，解决切耳机/蓝牙后下拉调音量失灵。 */
+static inline int ao_select_vctl_volume_tracked(const uint32_t words[6],
+                                                uint32_t prev_words[6],
+                                                int *has_prev,
+                                                int *active_slot,
+                                                int *seen_nonzero)
+{
+    int i, slot;
+    if (!words || !prev_words || !has_prev || !active_slot || !seen_nonzero) return -1;
+
+    if (!*has_prev) {
+        slot = -1;
+        if (words[1] >= 1u && words[1] <= 100u) {
+            slot = 1;
+            *seen_nonzero = 1;
+        } else if (words[1] == 0u && *seen_nonzero) {
+            slot = 1;
+        } else {
+            for (i = 2; i < 6; i++) {
+                if (words[i] >= 1u && words[i] <= 100u) {
+                    slot = i;
+                    *seen_nonzero = 1;
+                    break;
+                }
+            }
+        }
+        for (i = 0; i < 6; i++) prev_words[i] = words[i];
+        *has_prev = 1;
+        *active_slot = slot;
+        return (slot >= 1 && slot < 6 && words[slot] <= 100u) ? (int)words[slot] : -1;
+    }
+
+    /* 检测哪个输出设备的槽位刚刚被系统音量条改写 */
+    for (i = 1; i < 6; i++) {
+        if (words[i] != prev_words[i] && words[i] <= 100u) {
+            *active_slot = i;
+            if (words[i] > 0u) *seen_nonzero = 1;
+            break;
+        }
+    }
+    for (i = 0; i < 6; i++) prev_words[i] = words[i];
+
+    slot = *active_slot;
+    if (slot >= 1 && slot < 6 && words[slot] <= 100u) {
+        if (words[slot] > 0u) {
+            *seen_nonzero = 1;
+            return (int)words[slot];
+        }
+        return *seen_nonzero ? 0 : -1;
+    }
+    return ao_select_vctl_volume(words, *seen_nonzero);
+}
+
+/* 纯函数：仲裁系统音量(sys_vol)与应用内手势手动音量(manual_vol)。
+ * 1) 手势设完音量后若系统音量未从 sys_at_manual 变化，始终优先执行 manual_vol；
+ * 2) 一旦系统下拉/物理键改了音量（sys_vol != sys_at_manual），立刻交回系统音量并置 clear_manual=1。 */
+static inline int ao_resolve_gain_percent(int sys_vol, int manual_vol, int sys_at_manual, int *clear_manual)
+{
+    if (clear_manual) *clear_manual = 0;
+    if (manual_vol >= 0) {
+        if (sys_vol >= 0 && sys_at_manual >= 0 && sys_vol != sys_at_manual) {
+            if (clear_manual) *clear_manual = 1;
+            return sys_vol;
+        }
+        return manual_vol;
+    }
+    return sys_vol;
+}
+
 /* M0 自检音：1 kHz 方波，duration_ms 毫秒，44100/16bit/立体声。
  * 返回 0 成功；<0 失败（-1 未打开 / -2 打开失败 / -3 写失败）。M4 前移除。 */
 int ao_selftest_tone(int duration_ms);

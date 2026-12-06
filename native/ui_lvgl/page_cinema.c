@@ -109,6 +109,7 @@ static void cinema_gesture_cb(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         g_cn_p0 = pt;
         g_cn_t0 = lv_tick_get();
+        g_cn_aq_t = 0;
         g_cn_mode = 0;
         g_cn_suppress_click = 0;
         g_cn_crop_base = g_crop_off;
@@ -161,27 +162,29 @@ static void cinema_gesture_cb(lv_event_t *e)
         gs_handle(gx, (int)pt.y, 1, dx, dy, dur, &res);
 
         if (res.action == GS_BRIGHT && (g_cn_mode == 0 || g_cn_mode == 1)) {
+            int changed = (g_cn_mode == 0 || res.value != g_cn_bright);
             g_cn_mode = 1;
             g_cn_suppress_click = 1;
             g_cn_bright = res.value;
             gs_indicator_show(1, res.value);
-            if (lv_tick_elaps(g_cn_aq_t) >= 150u) {
+            if (changed && (g_cn_aq_t == 0u || lv_tick_elaps(g_cn_aq_t) >= 100u)) {
                 char pay[48];
                 snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
                 aq_push(AQ_SET_BRIGHTNESS, pay);
-                g_cn_aq_t = lv_tick_get();
+                g_cn_aq_t = lv_tick_get() ? lv_tick_get() : 1u;
             }
         } else if (res.action == GS_VOLUME && (g_cn_mode == 0 || g_cn_mode == 2)) {
+            int changed = (g_cn_mode == 0 || res.value != g_cn_vol);
             g_cn_mode = 2;
             g_cn_suppress_click = 1;
             g_cn_vol = res.value;
-            ao_set_volume_percent(res.value);
+            if (changed) ao_set_volume_percent(res.value);
             gs_indicator_show(0, res.value);
-            if (lv_tick_elaps(g_cn_aq_t) >= 150u) {
+            if (changed && (g_cn_aq_t == 0u || lv_tick_elaps(g_cn_aq_t) >= 100u)) {
                 char pay[48];
                 snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
                 aq_push(AQ_SET_VOLUME, pay);
-                g_cn_aq_t = lv_tick_get();
+                g_cn_aq_t = lv_tick_get() ? lv_tick_get() : 1u;
             }
         } else if (res.action == GS_SEEK && (g_cn_mode == 0 || g_cn_mode == 3)) {
             if (g_cn_mode != 3) {
@@ -210,7 +213,16 @@ static void cinema_gesture_cb(lv_event_t *e)
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         GsResult res;
         gs_handle((int)pt.x, (int)pt.y, 2, 0, 0, dur, &res);
-        if (g_cn_mode == 3) {
+        if (g_cn_mode == 1) {
+            char pay[48];
+            snprintf(pay, sizeof pay, "{\"value\":%d}", g_cn_bright);
+            aq_push(AQ_SET_BRIGHTNESS, pay);
+        } else if (g_cn_mode == 2) {
+            char pay[48];
+            ao_set_volume_percent(g_cn_vol);
+            snprintf(pay, sizeof pay, "{\"value\":%d}", g_cn_vol);
+            aq_push(AQ_SET_VOLUME, pay);
+        } else if (g_cn_mode == 3) {
             sp_end();
             if (pl_is_running()) pl_seek(g_cn_seek_target);
         } else if (g_cn_mode == 4) {

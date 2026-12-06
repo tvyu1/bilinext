@@ -286,4 +286,20 @@ void test_api_convert(void)
     const char *pfol_js = "{\"code\":0,\"data\":{\"total\":1,\"list\":[{\"season_id\":28281,\"title\":\"测试番剧\",\"season_type\":1,\"progress\":\"看到第2话\",\"new_ep\":{\"index_show\":\"更新至12话\"}}]}}";
     CHECK_EQ_INT(bs_parse_pgc_follow_list_json(pfol_js, 1, 20, pfol, 4, &pfmore), 1);
     CHECK(pfol[0].season_id == 28281 && strcmp(pfol[0].index_show, "更新至12话") == 0);
+
+    /* 14. 防跨视频缓存串流：PlayConfig 严格绑定 (bvid, cid) 并在切视频时可清空 */
+    PlayConfig cfg_a, cfg_out;
+    memset(&cfg_a, 0, sizeof cfg_a);
+    memset(&cfg_out, 0, sizeof cfg_out);
+    snprintf(cfg_a.video_url, sizeof cfg_a.video_url, "https://v.bili/video_a.m4s");
+    snprintf(cfg_a.audio_url, sizeof cfg_a.audio_url, "https://a.bili/audio_a.m4s");
+    bs_play_set_last_config("BV1VIDEOAAA", 10001, &cfg_a);
+    CHECK_EQ_INT(bs_play_last_config_for("BV1VIDEOAAA", 10001, &cfg_out), 0);
+    CHECK_EQ_INT(strcmp(cfg_out.video_url, "https://v.bili/video_a.m4s"), 0);
+    /* 不同视频 BV 或同视频不同分 P cid 必须严格拒绝，绝不返回视频 A 的流 */
+    CHECK(bs_play_last_config_for("BV1VIDEOBBB", 20002, &cfg_out) != 0);
+    CHECK(bs_play_last_config_for("BV1VIDEOAAA", 10002, &cfg_out) != 0);
+    bs_play_clear_last_config();
+    CHECK(bs_play_last_config_for("BV1VIDEOAAA", 10001, &cfg_out) != 0);
+    CHECK(bs_play_last_config(&cfg_out) != 0);
 }

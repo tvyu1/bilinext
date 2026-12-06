@@ -58,6 +58,7 @@ static int g_gain_num = 256, g_gain_den = 256;  /* 软件增益（Q8），默认
 static int g_vol_last = -1;
 
 static pthread_mutex_t g_ao_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_vol_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_backend = AO_BACKEND_NONE;
 static int g_last_err;
 static int g_rate = 44100;
@@ -258,6 +259,81 @@ static unsigned char g_host_obj[1024] __attribute__((aligned(8)));
 static int g_host_ready;
 static int g_host_fail_streak;
 static int g_manual_vol_pct = -1;
+static int g_sys_vol_at_manual = -1;
+
+/* 宿主音量单例（YDALAPI::YVolumeModule::Instance()->setVolume(int)）：
+ * 与系统下拉音量条完全同一条 C++ 通路，可同步更新扬声器/有线耳机/蓝牙音量与 vctl shm。 */
+#define SYM_YVOL_INST "_ZN7YDALAPI13YVolumeModule8InstanceEv"
+#define SYM_YVOL_SET  "_ZN7YDALAPI13YVolumeModule9setVolumeEi"
+
+typedef void *(*yvol_inst_fn)(void);
+typedef void  (*yvol_set_fn)(void *self, int vol);
+
+static struct {
+    int probed;
+    void *lib;
+    yvol_inst_fn instance;
+    yvol_set_fn set_vol;
+} g_yvol;
+
+static void *host_sym(const char *name);
+
+static int yvol_load_locked(void)
+{
+    static const char *libs[] = {
+        "libyddal_business_core.so",
+        "/oem/YoudaoDictPen/output/libs/libyddal_business_core.so",
+        "libyddal_business.so",
+        "/oem/YoudaoDictPen/output/libs/libyddal_business.so"
+    };
+    unsigned i;
+
+    if (g_yvol.probed) return (g_yvol.instance && g_yvol.set_vol) ? 0 : -1;
+    g_yvol.probed = 1;
+
+    g_yvol.instance = (yvol_inst_fn)host_sym(SYM_YVOL_INST);
+    g_yvol.set_vol = (yvol_set_fn)host_sym(SYM_YVOL_SET);
+    if (g_yvol.instance && g_yvol.set_vol) {
+        ao_log("[T1.6][vol] YVolumeModule 符号就绪(RTLD_DEFAULT)");
+        return 0;
+    }
+
+    for (i = 0; i < sizeof libs / sizeof libs[0]; i++) {
+        void *h = dlopen(libs[i], RTLD_NOW);
+        if (!h) continue;
+        yvol_inst_fn ins = (yvol_inst_fn)dlsym(h, SYM_YVOL_INST);
+        yvol_set_fn sv = (yvol_set_fn)dlsym(h, SYM_YVOL_SET);
+        if (ins && sv) {
+            g_yvol.lib = h;
+            g_yvol.instance = ins;
+            g_yvol.set_vol = sv;
+            ao_log("[T1.6][vol] YVolumeModule 符号就绪(%s)", libs[i]);
+            return 0;
+        }
+        dlclose(h);
+    }
+    ao_log("[T1.6][vol] YVolumeModule 不可用，手势音量仅走软件增益");
+    return -1;
+}
+
+static int yvol_set_system(int pct)
+{
+    yvol_inst_fn ins = NULL;
+    yvol_set_fn sv = NULL;
+
+    pthread_mutex_lock(&g_vol_mu);
+    if (yvol_load_locked() == 0) {
+        ins = g_yvol.instance;
+        sv = g_yvol.set_vol;
+    }
+    pthread_mutex_unlock(&g_vol_mu);
+
+    if (!ins || !sv) return -1;
+    void *obj = ins();
+    if (!obj) return -1;
+    sv(obj, pct);
+    return 0;
+}
 
 static void *host_sym(const char *name)
 {
@@ -591,8 +667,11 @@ static long long g_vctl_last_ms;
 static int g_vctl_cached = -1;
 static int g_vctl_seen_nonzero;
 static int g_vctl_raw_logged;
+static uint32_t g_vctl_prev[6];
+static int g_vctl_has_prev;
+static int g_vctl_slot = -1;
 
-static int vctl_attach(void)
+static int vctl_attach_locked(void)
 {
     int id;
     void *p;
@@ -614,20 +693,20 @@ static int vctl_attach(void)
     return 0;
 }
 
-/* 读系统音量 0..100；不可用返回 -1。缓存 500ms，避免每帧都读。 */
-static int vctl_volume(void)
+/* 读系统音量 0..100；不可用返回 -1。缓存 100ms（force!=0 时强制即刻重读），由 g_vol_mu 保护。 */
+static int vctl_volume_locked(int force)
 {
     struct timespec ts;
     uint32_t words[6];
-    int v;
+    int v, old_slot;
     long long now;
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
     now = (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
-    if (g_vctl_last_ms && now - g_vctl_last_ms < 500) return g_vctl_cached;
+    if (!force && g_vctl_last_ms && now - g_vctl_last_ms < 100) return g_vctl_cached;
     g_vctl_last_ms = now;
 
-    if (vctl_attach() != 0) {
+    if (vctl_attach_locked() != 0) {
         g_vctl_cached = -1;
         return -1;
     }
@@ -638,55 +717,67 @@ static int vctl_volume(void)
                (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
                (unsigned)words[3], (unsigned)words[4], (unsigned)words[5]);
     }
-    if (words[1] >= 1u && words[1] <= 100u) g_vctl_seen_nonzero = 1;
-    v = ao_select_vctl_volume(words, g_vctl_seen_nonzero);
-    if (v != g_vctl_cached) {
+    old_slot = g_vctl_slot;
+    v = ao_select_vctl_volume_tracked(words, g_vctl_prev, &g_vctl_has_prev,
+                                      &g_vctl_slot, &g_vctl_seen_nonzero);
+    if (v != g_vctl_cached || g_vctl_slot != old_slot) {
         g_vctl_cached = v;
-        ao_log("[T1.6][vol] 系统音量 = %d%%（vctl shm）", v);
+        ao_log("[T1.6][vol] 系统音量 = %d%%（vctl slot=%d raw=[%u,%u,%u,%u,%u,%u]）",
+               v, g_vctl_slot,
+               (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
+               (unsigned)words[3], (unsigned)words[4], (unsigned)words[5]);
     }
     return v;
 }
 
-/* ---------------- 公开接口 ---------------- */
-
-/* 探测系统是否具备蓝牙/ALSA音频栈（Y09/A7/A7P 有 /usr/lib/libasound.so.2；
- * A6P 无蓝牙且无 libasound.so.2，其 libyddal_business.so 为 681KB 精简分支，
- * 优先直连同哈希 libtinyalsa.so.2 可规避 YAudioModule ABI 差异与关闭死机）。 */
-static int has_bt_alsa_stack(void)
+static int vctl_volume(void)
 {
-    return (access("/usr/lib/libasound.so.2", R_OK) == 0 ||
-            access("/lib/libasound.so.2", R_OK) == 0) ? 1 : 0;
+    int v;
+    pthread_mutex_lock(&g_vol_mu);
+    v = vctl_volume_locked(0);
+    pthread_mutex_unlock(&g_vol_mu);
+    return v;
 }
+
+static int effective_volume_percent(void)
+{
+    int sv, eff, clear_m = 0;
+    pthread_mutex_lock(&g_vol_mu);
+    sv = vctl_volume_locked(0);
+    eff = ao_resolve_gain_percent(sv, g_manual_vol_pct, g_sys_vol_at_manual, &clear_m);
+    if (clear_m) {
+        ao_log("[T1.6][vol] 检测到系统音量变化(%d->%d%%)，交回系统音量跟随",
+               g_sys_vol_at_manual, sv);
+        g_manual_vol_pct = -1;
+        g_sys_vol_at_manual = -1;
+    }
+    pthread_mutex_unlock(&g_vol_mu);
+    return eff;
+}
+
+/* ---------------- 公开接口 ---------------- */
 
 int ao_probe(void)
 {
-    int prefer_host = has_bt_alsa_stack();
     g_backend = AO_BACKEND_NONE;
 
     /* 先读一次系统音量（vctl 共享内存），作为"能否联动的证据"落日志 */
     (void)vctl_volume();
 
-    if (prefer_host) {
-        /* 带蓝牙栈机型（Y09/A7/A7P）：优先 B 路 YAudioModule，继承蓝牙耳机路由 */
-        if (host_load() == 0) {
-            g_backend = AO_BACKEND_HOST;
-            ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule::writePcm, bt_alsa=1)");
-            return g_backend;
-        }
+    /* B 路（全机型首选）：宿主 YAudioModule::writePcm ——
+     * 走宿主 HAL，统一继承扬声器 / Type-C 有线耳机（数字+模拟）/ 蓝牙耳机路由与热插拔。 */
+    if (host_load() == 0) {
+        g_backend = AO_BACKEND_HOST;
+        ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule::writePcm)");
+        return g_backend;
     }
 
-    /* A 路：tinyalsa 直出多声卡（无蓝牙纯扬声器机型如 A6P 首选；其余机型回落） */
+    /* A 路（回落）：tinyalsa 直出多声卡，与设备 HAL 同路径 */
     if (ta_load() == 0 && ta_try_open(2, 44100) == 0) {
         g_ta.close(g_ta_pcm);
         g_ta_pcm = NULL;
         g_backend = AO_BACKEND_ALSA;
-        ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa, bt_alsa=%d)", prefer_host);
-        return g_backend;
-    }
-
-    if (!prefer_host && host_load() == 0) {
-        g_backend = AO_BACKEND_HOST;
-        ao_log("[T1.6] ao_probe -> HOST(2, YAudioModule fallback, bt_alsa=0)");
+        ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa)");
         return g_backend;
     }
 
@@ -715,15 +806,13 @@ static int ao_open_locked(int rate, int channels)
             g_channels = channels;
             return 0;
         }
-        ao_log("[T1.6] HOST open 失败，尝试回落到 tinyalsa/alsa-lib");
+        ao_log("[T1.6] HOST open 失败，本次回落到 tinyalsa/alsa-lib（保留 HOST 首选）");
         if (ta_load() == 0 && ta_try_open((unsigned)channels, (unsigned)rate) == 0) {
-            g_backend = AO_BACKEND_ALSA;
             g_rate = rate;
             g_channels = channels;
             return 0;
         }
         if (alsa_try_open(rate, channels) == 0) {
-            g_backend = AO_BACKEND_ALSA;
             g_rate = rate;
             g_channels = channels;
             return 0;
@@ -759,8 +848,7 @@ int ao_open(int rate, int channels)
 static int ao_write_backend(const int16_t *pcm, int frames)
 {
     if (g_backend == AO_BACKEND_HOST && g_host_ready) {
-        int sv = vctl_volume();
-        if (sv < 0 && g_manual_vol_pct >= 0) sv = g_manual_vol_pct;
+        int sv = effective_volume_percent();
         if (sv >= 0 && sv < 100) {
             int off = 0;
             int gn = sv * 256 / 100;
@@ -785,37 +873,50 @@ static int ao_write_backend(const int16_t *pcm, int frames)
     }
 
     if (g_ta_pcm) {
-        int rc;
-        const int16_t *out = pcm;
+        int sv = effective_volume_percent();
+        int gn = g_gain_num, gd = g_gain_den;
 
-        /* 软件增益：优先跟随 vctl 共享内存里的系统音量（volume.go 口径），
-         * 读不到才回落到混音器控件（DAC LINEOUT Volume）。 */
-        {
-            int sv = vctl_volume();
-            if (sv >= 0) {
-                int gn = sv * 256 / 100;
-                if (gn != g_gain_num) {
-                    g_gain_num = gn;
-                    g_gain_den = 256;
+        if (sv >= 0) {
+            gn = sv * 256 / 100;
+            gd = 256;
+            g_gain_num = gn;
+            g_gain_den = gd;
+        } else {
+            vol_bind();
+            vol_refresh();
+            gn = g_gain_num;
+            gd = g_gain_den;
+        }
+
+        if (gn != gd) {
+            int off = 0;
+            while (off < frames) {
+                int chunk = frames - off;
+                if (chunk > 4410) chunk = 4410;
+                int i, n = chunk * g_channels;
+                const int16_t *src = pcm + off * g_channels;
+                for (i = 0; i < n; i++) {
+                    long v = (long)src[i] * gn / gd;
+                    if (v > 32767) v = 32767;
+                    if (v < -32768) v = -32768;
+                    g_gain_buf[i] = (int16_t)v;
                 }
-            } else {
-                vol_bind();
-                vol_refresh();
+                int rc = g_ta.writei(g_ta_pcm, g_gain_buf, (unsigned int)chunk);
+                if (rc < 0) {
+                    g_last_err = rc;
+                    ao_log("[T1.6] pcm_writei 失败 rc=%d", rc);
+                    return -2;
+                }
+                if (g_last_err == 0 && rc > 0) {
+                    ao_log("[T1.6] pcm_writei 首次返回 %d（frames=%d）", rc, chunk);
+                    g_last_err = 1;
+                }
+                off += chunk;
             }
+            return frames;
         }
-        if (g_gain_num != g_gain_den && frames <= 4410) {
-            int i, n = frames * g_channels;
-            for (i = 0; i < n; i++) {
-                long v = (long)pcm[i] * g_gain_num / g_gain_den;
-                if (v > 32767) v = 32767;
-                if (v < -32768) v = -32768;
-                g_gain_buf[i] = (int16_t)v;
-            }
-            out = g_gain_buf;
-        }
-        rc = g_ta.writei(g_ta_pcm, out, (unsigned int)frames);
-        /* 实测：本机 tinyalsa 的 pcm_writei 成功时返回"已写帧数"（4410），
-         * 不是 0；只有负值才是错误。首帧打点一次便于确认。 */
+
+        int rc = g_ta.writei(g_ta_pcm, pcm, (unsigned int)frames);
         if (rc < 0) {
             g_last_err = rc;
             ao_log("[T1.6] pcm_writei 失败 rc=%d", rc);
@@ -823,7 +924,7 @@ static int ao_write_backend(const int16_t *pcm, int frames)
         }
         if (g_last_err == 0 && rc > 0) {
             ao_log("[T1.6] pcm_writei 首次返回 %d（frames=%d）", rc, frames);
-            g_last_err = 1;   /* 仅用于"已打点"标记，不代表错误 */
+            g_last_err = 1;
         }
         return frames;
     }
@@ -848,8 +949,7 @@ int ao_write(const int16_t *pcm, int frames)
         return 0;
     }
     int closed = (g_backend == AO_BACKEND_NONE) ||
-                 (g_backend == AO_BACKEND_HOST && !g_host_ready) ||
-                 (g_backend == AO_BACKEND_ALSA && !g_ta_pcm && !g_alsa_pcm);
+                 (!g_host_ready && !g_ta_pcm && !g_alsa_pcm);
     if (closed) {
         int r = g_rate > 0 ? g_rate : 44100;
         int ch = g_channels > 0 ? g_channels : 2;
@@ -889,15 +989,28 @@ void ao_close(void)
     pthread_mutex_unlock(&g_ao_mu);
 }
 
-/* 直接设置软件增益（percent 0..100）。供 JS 侧读取系统音量后下推（T1.6 / C-32）。 */
+/* 设置目标音量（percent 0..100）：
+ * 1) 优先通过 YVolumeModule::Instance()->setVolume(pct) 同步修改真实系统音量（扬声器/耳机/蓝牙 + vctl）；
+ * 2) 同步记录 g_manual_vol_pct 与修改后快照 g_sys_vol_at_manual，确保手势调节立即可闻且不被旧 vctl 覆盖；
+ * 3) 若之后用户改了系统下拉音量条，effective_volume_percent() 会自动交回系统音量跟随。 */
 void ao_set_volume_percent(int percent)
 {
+    int yrc, sv;
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
+
+    yrc = yvol_set_system(percent);
+
+    pthread_mutex_lock(&g_vol_mu);
+    sv = vctl_volume_locked(1);
     g_manual_vol_pct = percent;
+    g_sys_vol_at_manual = sv;
     g_gain_num = percent * 256 / 100;
     g_gain_den = 256;
-    ao_log("[T1.6][vol] JS 下推音量 %d%% -> gain=%d/256", percent, g_gain_num);
+    pthread_mutex_unlock(&g_vol_mu);
+
+    ao_log("[T1.6][vol] 设置音量 %d%% (yvol=%d vctl=%d%% gain=%d/256)",
+           percent, yrc, sv, percent * 256 / 100);
 }
 
 int ao_backend(void)
@@ -907,7 +1020,7 @@ int ao_backend(void)
 
 int ao_system_volume(void)
 {
-    return vctl_volume();
+    return effective_volume_percent();
 }
 
 int ao_last_error(void)

@@ -184,6 +184,40 @@ void test_layout_metrics(void)
         CHECK_EQ_INT(ao_select_vctl_volume(w_zero, 1), 0);
         CHECK_EQ_INT(ao_select_vctl_volume(w_shifted, 0), 65);
         CHECK_EQ_INT(ao_select_vctl_volume(w_bad, 0), -1);
+
+        /* 多槽位追踪：扬声器(slot=1) -> 切有线耳机/蓝牙修改 slot=2/3 -> 立即切换活跃槽位 */
+        uint32_t prev[6] = { 0 };
+        int has_prev = 0, slot = -1, seen_nz = 0;
+        uint32_t w_spk[6]    = { 110u, 25u, 80u, 80u, 80u, 80u };
+        uint32_t w_hp_chg[6] = { 110u, 25u, 55u, 80u, 80u, 80u };
+        uint32_t w_bt_chg[6] = { 110u, 25u, 55u, 40u, 80u, 80u };
+        uint32_t w_bt_0[6]   = { 110u, 25u, 55u,  0u, 80u, 80u };
+        CHECK_EQ_INT(ao_select_vctl_volume_tracked(w_spk, prev, &has_prev, &slot, &seen_nz), 25);
+        CHECK_EQ_INT(slot, 1);
+        CHECK_EQ_INT(ao_select_vctl_volume_tracked(w_hp_chg, prev, &has_prev, &slot, &seen_nz), 55);
+        CHECK_EQ_INT(slot, 2);
+        CHECK_EQ_INT(ao_select_vctl_volume_tracked(w_bt_chg, prev, &has_prev, &slot, &seen_nz), 40);
+        CHECK_EQ_INT(slot, 3);
+        CHECK_EQ_INT(ao_select_vctl_volume_tracked(w_bt_0, prev, &has_prev, &slot, &seen_nz), 0);
+        CHECK_EQ_INT(slot, 3);
+
+        /* 手势手动音量 vs 系统音量仲裁 */
+        int clr = 0;
+        /* 1) 手势设 60%，vctl 未变(仍为 25%) -> 仍执行 60%，不清除手动状态 */
+        CHECK_EQ_INT(ao_resolve_gain_percent(25, 60, 25, &clr), 60);
+        CHECK_EQ_INT(clr, 0);
+        /* 2) 系统下拉条改成了 80%（与 sys_at_manual=25 不同）-> 立刻交回系统音量 80% 并清手动状态 */
+        CHECK_EQ_INT(ao_resolve_gain_percent(80, 60, 25, &clr), 80);
+        CHECK_EQ_INT(clr, 1);
+        /* 3) 手势设 60% 且 YVolumeModule 同步改了系统为 60% -> 执行 60% */
+        CHECK_EQ_INT(ao_resolve_gain_percent(60, 60, 60, &clr), 60);
+        CHECK_EQ_INT(clr, 0);
+        /* 4) 之后系统下拉改成 30% -> 立刻交回系统 30% */
+        CHECK_EQ_INT(ao_resolve_gain_percent(30, 60, 60, &clr), 30);
+        CHECK_EQ_INT(clr, 1);
+        /* 5) 无手动覆盖时直接跟系统音量 */
+        CHECK_EQ_INT(ao_resolve_gain_percent(45, -1, -1, &clr), 45);
+        CHECK_EQ_INT(clr, 0);
     }
 
     /* 恢复 640x172 以免影响后续测试 */

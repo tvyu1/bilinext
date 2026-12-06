@@ -166,3 +166,19 @@ export function keepScreenPulse() {
   }
   return false
 }
+
+/* 设置系统亮度（0..100）：复用已验证全机型存在的 global.Global().setBrightness(int)。 */
+export function setBrightness(percent) {
+  try {
+    if (!globalModule || typeof globalModule.Global !== 'function') return false
+    const g = ensure()
+    if (g && typeof g.setBrightness === 'function') {
+      const v = Math.max(5, Math.min(100, Math.round(Number(percent) || 50)))
+      g.setBrightness(v)
+      return true
+    }
+  } catch (e) {
+    /* 忽略 */
+  }
+  return false
+}

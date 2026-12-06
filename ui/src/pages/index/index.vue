@@ -417,29 +417,16 @@ export default {
       }
     },
 
-    /* T1.6：系统音量读取探测（M0 专用）。
-     * 宿主有 volumeness JSAPI（JSVolumenessProxy::getVolume），但模块名/构造方式需实测确认；
-     * 这里把可达的形态逐个试一遍并打日志，成功则把音量下推给原生软件增益。 */
+    /* T1.6：系统音量模块探测（仅查 $falcon.jsapi，不引入静态外部 volume 模块以免旧固件缺模块报错）。 */
     _probeVolumeModule() {
-      const VOL_MOD = 'volume'
       try {
-        let mod = null
-        try {
-          if (typeof require === 'function') mod = require(VOL_MOD)
-        } catch (e) {
-          jlog('volume require err: ' + e)
+        if (typeof $falcon !== 'undefined' && $falcon.jsapi && $falcon.jsapi.volume) {
+          return $falcon.jsapi.volume
         }
-        if (!mod) {
-          jlog('volume module: 不可达（require 返回空）')
-          return null
-        }
-        const keys = Object.keys(mod || {})
-        jlog('volume module keys: [' + keys.join(',') + ']')
-        return mod
       } catch (e) {
-        jlog('volume probe err: ' + e)
-        return null
+        /* 忽略 */
       }
+      return null
     },
 
     /* 读取一次系统音量（0..100），成功返回数字，失败返回 null。 */
@@ -561,17 +548,22 @@ export default {
               )
             }
           } else if (act && act.kind === 1 && act.payload) {
+            /* 原生 ao_set_volume_percent() 已直通 YVolumeModule::setVolume() + 软件增益；
+             * 此处仅在宿主额外提供 $falcon.jsapi.volume 时补做同步。 */
             try {
-              const volMod = this._probeVolumeModule()
-              if (volMod && typeof volMod.setVolume === 'function') {
-                volMod.setVolume(Math.max(0, Math.min(100, Number(act.payload.value) || 0)))
+              const vol = typeof $falcon !== 'undefined' && $falcon.jsapi ? $falcon.jsapi.volume : null
+              if (vol && typeof vol.setVolume === 'function') {
+                vol.setVolume(Math.max(0, Math.min(100, Math.round(Number(act.payload.value) || 0))))
               }
             } catch (e) {}
           } else if (act && act.kind === 2 && act.payload) {
             try {
-              const br = typeof $falcon !== 'undefined' && $falcon.jsapi ? $falcon.jsapi.brightness : null
-              if (br && typeof br.setValue === 'function') {
-                br.setValue(Math.max(10, Math.min(255, Math.round(((Number(act.payload.value) || 50) * 255) / 100))))
+              const pct = Math.max(5, Math.min(100, Math.round(Number(act.payload.value) || 50)))
+              if (!kb.setBrightness(pct)) {
+                const br = typeof $falcon !== 'undefined' && $falcon.jsapi ? $falcon.jsapi.brightness : null
+                if (br && typeof br.setValue === 'function') {
+                  br.setValue(Math.max(10, Math.min(255, Math.round((pct * 255) / 100))))
+                }
               }
             } catch (e) {}
           } else if (act && act.kind === 3 && act.payload) {

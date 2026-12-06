@@ -72,6 +72,9 @@ int bs_related_videos_cancel(const char *bvid, char **out_json, const uint32_t *
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out);
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms);
 int bs_play_last_config(PlayConfig *out);
+int bs_play_last_config_for(const char *bvid, int64_t cid, PlayConfig *out);
+void bs_play_set_last_config(const char *bvid, int64_t cid, const PlayConfig *cfg);
+void bs_play_clear_last_config(void);
 int bs_heartbeat(const char *bvid, int64_t cid, int64_t progress_ms);
 
 /* P1 播放辅助接口 */

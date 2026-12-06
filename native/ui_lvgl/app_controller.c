@@ -364,6 +364,7 @@ static int g_open_offline = 0;
 static int g_is_offline_play = 0;
 static int g_triple_state = 0;
 static int g_cache_state = 0; /* 0=未缓存 1=缓存中 2=已缓存 */
+static int cache_is_active_or_queued(const char *bvid, int64_t cid);
 static int g_pl_err_shown = 0;
 static int g_eof_handled = 0;
 static uint32_t g_play_gen = 0;
@@ -1958,7 +1959,8 @@ static void *play_worker_fn(void *arg)
 
     int cst = 0;
     int64_t cbytes = 0;
-    int cached = (cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == CS_ST_DONE) ? 2 : 0;
+    int cached = (cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == CS_ST_DONE)
+                 ? 2 : (cache_is_active_or_queued(bvid, cid) ? 1 : 0);
 
     pthread_mutex_lock(&g_app_mu);
     if (gen == g_play_gen) {
@@ -2225,10 +2227,20 @@ static void open_video_common(const char *bvid, int64_t cid, int64_t aid, int is
         g_dm_th_active = 0;
     }
 
+    /* 切换视频时立刻清空上一视频的播放流缓存，杜绝跨视频缓存/播客串流 */
+    bs_play_clear_last_config();
+
     g_speed_idx = 0;
     int cst = 0;
     int64_t cbytes = 0;
-    int cached = (!is_pgc && bvid && bvid[0] && cid > 0 && cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == CS_ST_DONE) ? 2 : 0;
+    int cached = 0;
+    if (!is_pgc && bvid && bvid[0] && cid > 0) {
+        if (cs_task_get(bvid, cid, &cst, &cbytes) == 0 && cst == CS_ST_DONE) {
+            cached = 2;
+        } else if (cache_is_active_or_queued(bvid, cid)) {
+            cached = 1;
+        }
+    }
 
     pthread_mutex_lock(&g_app_mu);
     if (!preserve_queue) {
@@ -2413,10 +2425,25 @@ int app_ctrl_danmaku_on(void)
 
 void app_ctrl_enter_podcast(void)
 {
+    char bv[32], title[192], up[64];
+    int64_t cid = 0;
+    pthread_mutex_lock(&g_app_mu);
+    snprintf(bv, sizeof bv, "%s", g_open_bvid);
+    cid = g_open_cid;
+    snprintf(title, sizeof title, "%s", g_pl_title);
+    snprintf(up, sizeof up, "%s", g_pl_up);
+    pthread_mutex_unlock(&g_app_mu);
+
     PlayConfig cfg;
     memset(&cfg, 0, sizeof cfg);
-    bs_play_last_config(&cfg);
-    pg_podcast_set_meta(g_pl_title, g_pl_up);
+    if (bs_play_last_config_for(bv, cid, &cfg) != 0) {
+        pthread_mutex_lock(&g_app_mu);
+        snprintf(g_pl_status, sizeof g_pl_status, "请等待视频流就绪后再切播客");
+        g_player_dirty = 1;
+        pthread_mutex_unlock(&g_app_mu);
+        return;
+    }
+    pg_podcast_set_meta(title, up);
     pg_podcast_enter_cfg(&cfg);
 }
 
@@ -3360,6 +3387,34 @@ static int g_cache_quit = 0;
 static char g_cache_cur_bv[32] = { 0 };
 static int64_t g_cache_cur_cid = 0;
 
+static int cache_is_active_or_queued(const char *bvid, int64_t cid)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return 0;
+    int found = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    if (strcmp(g_cache_cur_bv, bvid) == 0 && g_cache_cur_cid == cid) {
+        found = 1;
+    } else {
+        for (int i = 0; i < g_cache_q_cnt; ++i) {
+            if (strcmp(g_cache_q[i].bvid, bvid) == 0 && g_cache_q[i].cid == cid) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_cache_mu);
+    return found;
+}
+
+static int cache_queue_is_busy(void)
+{
+    int busy = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    busy = (g_cache_cur_bv[0] != '\0' || g_cache_q_cnt > 0) ? 1 : 0;
+    pthread_mutex_unlock(&g_cache_mu);
+    return busy;
+}
+
 static void cache_prog_cb(const char *bvid, int64_t cid,
                           int64_t done_bytes, int64_t total_bytes, void *ud)
 {
@@ -3415,6 +3470,8 @@ static void *cache_worker_fn(void *arg)
         if (!job.cfg.video_url[0] && !job.cfg.audio_url[0]) {
             if (bs_playurl_fetch(job.bvid, job.cid, 16, &job.cfg) != 0) {
                 rc = -2;
+            } else if (job.cfg.dur_ms <= 0 && job.dur_ms > 0) {
+                job.cfg.dur_ms = job.dur_ms;
             }
         }
         if (rc != -2) {
@@ -3543,12 +3600,21 @@ void app_ctrl_cache_current(void)
     snprintf(job.up, sizeof job.up, "%s", g_pl_up);
     pthread_mutex_unlock(&g_app_mu);
 
-    if (!job.bvid[0] || job.cid <= 0 || bs_play_last_config(&job.cfg) != 0) {
+    if (!job.bvid[0] || job.cid <= 0) {
         pthread_mutex_lock(&g_app_mu);
-        snprintf(g_pl_status, sizeof g_pl_status, "请等待视频流就绪后再缓存");
+        snprintf(g_pl_status, sizeof g_pl_status, "请等待视频信息就绪后再缓存");
         g_player_dirty = 1;
         pthread_mutex_unlock(&g_app_mu);
         return;
+    }
+
+    /* 仅当缓存队列空闲且全局 PlayConfig 与当前 (bvid, cid) 严格匹配时复用现成流地址；
+     * 其余情况（排队多任务或刚切进视频 B 尚未拉完播放流）一律置空 job.cfg，
+     * 由 cache_worker_fn 轮到该任务时按精确 (bvid, cid) 实时拉取，彻底杜绝跨视频串流和链接过期。 */
+    if (!cache_queue_is_busy()) {
+        if (bs_play_last_config_for(job.bvid, job.cid, &job.cfg) != 0) {
+            memset(&job.cfg, 0, sizeof job.cfg);
+        }
     }
 
     int er = enqueue_cache_job(&job);

@@ -179,6 +179,7 @@ static void video_gesture_cb(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         g_gest_p0 = pt;
         g_gest_t0 = lv_tick_get();
+        g_gest_aq_t = 0;
         g_gest_mode = 0;
         g_gest_suppress_click = 0;
         g_seek_base = g_bar_pos;
@@ -208,27 +209,29 @@ static void video_gesture_cb(lv_event_t *e)
         gs_handle(gx, ly, 1, dx, dy, dur, &res);
 
         if (res.action == GS_BRIGHT && (g_gest_mode == 0 || g_gest_mode == 1)) {
+            int changed = (g_gest_mode == 0 || res.value != g_cur_bright);
             g_gest_mode = 1;
             g_gest_suppress_click = 1;
             g_cur_bright = res.value;
             gs_indicator_show(1, res.value);
-            if (lv_tick_elaps(g_gest_aq_t) >= 150u) {
+            if (changed && (g_gest_aq_t == 0u || lv_tick_elaps(g_gest_aq_t) >= 100u)) {
                 char pay[48];
                 snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
                 aq_push(AQ_SET_BRIGHTNESS, pay);
-                g_gest_aq_t = lv_tick_get();
+                g_gest_aq_t = lv_tick_get() ? lv_tick_get() : 1u;
             }
         } else if (res.action == GS_VOLUME && (g_gest_mode == 0 || g_gest_mode == 2)) {
+            int changed = (g_gest_mode == 0 || res.value != g_cur_vol);
             g_gest_mode = 2;
             g_gest_suppress_click = 1;
             g_cur_vol = res.value;
-            ao_set_volume_percent(res.value);
+            if (changed) ao_set_volume_percent(res.value);
             gs_indicator_show(0, res.value);
-            if (lv_tick_elaps(g_gest_aq_t) >= 150u) {
+            if (changed && (g_gest_aq_t == 0u || lv_tick_elaps(g_gest_aq_t) >= 100u)) {
                 char pay[48];
                 snprintf(pay, sizeof pay, "{\"value\":%d}", res.value);
                 aq_push(AQ_SET_VOLUME, pay);
-                g_gest_aq_t = lv_tick_get();
+                g_gest_aq_t = lv_tick_get() ? lv_tick_get() : 1u;
             }
         } else if (res.action == GS_SEEK && (g_gest_mode == 0 || g_gest_mode == 3)) {
             if (g_gest_mode != 3) {
@@ -257,7 +260,16 @@ static void video_gesture_cb(lv_event_t *e)
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         GsResult res;
         gs_handle(lx, ly, 2, 0, 0, dur, &res);
-        if (g_gest_mode == 3) {
+        if (g_gest_mode == 1) {
+            char pay[48];
+            snprintf(pay, sizeof pay, "{\"value\":%d}", g_cur_bright);
+            aq_push(AQ_SET_BRIGHTNESS, pay);
+        } else if (g_gest_mode == 2) {
+            char pay[48];
+            ao_set_volume_percent(g_cur_vol);
+            snprintf(pay, sizeof pay, "{\"value\":%d}", g_cur_vol);
+            aq_push(AQ_SET_VOLUME, pay);
+        } else if (g_gest_mode == 3) {
             sp_end();
             if (pl_is_running()) pl_seek(g_seek_target);
         } else if (g_gest_mode == 4) {

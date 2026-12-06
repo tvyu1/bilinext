@@ -10,6 +10,7 @@
 #endif
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,8 +227,55 @@ int bs_playurl_to_config(const char *playurl_json, int prefer_qn, PlayConfig *ou
     return rc;
 }
 
+static pthread_mutex_t g_last_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 static PlayConfig g_last_play_cfg;
+static char g_last_play_bvid[32] = { 0 };
+static int64_t g_last_play_cid = 0;
 static int g_has_last_play_cfg = 0;
+
+void bs_play_set_last_config(const char *bvid, int64_t cid, const PlayConfig *cfg)
+{
+    pthread_mutex_lock(&g_last_cfg_mu);
+    if (!bvid || !bvid[0] || cid <= 0 || !cfg) {
+        g_has_last_play_cfg = 0;
+        g_last_play_bvid[0] = '\0';
+        g_last_play_cid = 0;
+        memset(&g_last_play_cfg, 0, sizeof g_last_play_cfg);
+    } else {
+        g_last_play_cfg = *cfg;
+        snprintf(g_last_play_bvid, sizeof g_last_play_bvid, "%s", bvid);
+        g_last_play_cid = cid;
+        g_has_last_play_cfg = 1;
+    }
+    pthread_mutex_unlock(&g_last_cfg_mu);
+}
+
+void bs_play_clear_last_config(void)
+{
+    bs_play_set_last_config(NULL, 0, NULL);
+}
+
+int bs_play_last_config(PlayConfig *out)
+{
+    if (!out) return -1;
+    pthread_mutex_lock(&g_last_cfg_mu);
+    int ok = g_has_last_play_cfg;
+    if (ok) *out = g_last_play_cfg;
+    pthread_mutex_unlock(&g_last_cfg_mu);
+    return ok ? 0 : -1;
+}
+
+int bs_play_last_config_for(const char *bvid, int64_t cid, PlayConfig *out)
+{
+    if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
+    pthread_mutex_lock(&g_last_cfg_mu);
+    int ok = (g_has_last_play_cfg &&
+              g_last_play_cid == cid &&
+              strcmp(g_last_play_bvid, bvid) == 0);
+    if (ok) *out = g_last_play_cfg;
+    pthread_mutex_unlock(&g_last_cfg_mu);
+    return ok ? 0 : -1;
+}
 
 int bs_parse_video_detail_json(const char *json, BsVideoDetail *out)
 {
@@ -616,13 +664,6 @@ int bs_related_videos(const char *bvid, char **out_json)
     return bs_related_videos_cancel(bvid, out_json, NULL, 0);
 }
 
-int bs_play_last_config(PlayConfig *out)
-{
-    if (!out || !g_has_last_play_cfg) return -1;
-    *out = g_last_play_cfg;
-    return 0;
-}
-
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out)
 {
     if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
@@ -673,8 +714,7 @@ int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms
 
     cfg.start_ms = start_ms > 0 ? start_ms : 0;
     if (pl_start(&cfg) != 0) return -3;
-    g_last_play_cfg = cfg;
-    g_has_last_play_cfg = 1;
+    bs_play_set_last_config(bvid, cid, &cfg);
     return 0;
 }
 
@@ -786,7 +826,6 @@ int bs_video_detail_by_aid(int64_t aid, BsVideoDetail *out) { (void)aid; (void)o
 int bs_play_info(const char *bvid, int64_t cid, int64_t dur_ms, BsPlayInfo *out)
 { (void)bvid; (void)cid; (void)dur_ms; (void)out; return -1; }
 int bs_related_videos(const char *bvid, char **out_json) { (void)bvid; (void)out_json; return -1; }
-int bs_play_last_config(PlayConfig *out) { (void)out; return -1; }
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out)
 { (void)bvid; (void)cid; (void)prefer_qn; (void)out; return -1; }
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms)
