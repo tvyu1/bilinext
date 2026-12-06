@@ -13,6 +13,7 @@ int  sp_load_index(const char *videoshot_json);
 int  sp_begin(void);
 int  sp_update(int64_t seek_ms, int64_t duration_ms);
 int  sp_end(void);
+int  sp_is_active(void);
 int  sp_cell_of(int64_t seek_ms, int64_t duration_ms, int *col, int *row);
 
 int  sp_decode_jpeg_bgra(const uint8_t *jpg, size_t len, uint8_t **out_bgra, int *out_w, int *out_h);

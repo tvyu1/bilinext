@@ -101,6 +101,29 @@ void test_danmaku(void)
     CHECK_EQ_INT(got.font_delta, -2);
     unlink(cpath);
 
+    /* v1.0.5 性能改造回归：
+     * 1) dm_div255 全区间 [0..65025] 严格等价于 x / 255u；
+     * 2) font_atlas gid.index ((slot+1)<<21)|(cp&0x1FFFFF) 覆盖完整 21 位 Unicode 且非零 */
+    int div_mismatch = 0;
+    for (uint32_t x = 0; x <= 65025u; ++x) {
+        if (dm_div255(x) != (uint8_t)(x / 255u)) {
+            div_mismatch++;
+            break;
+        }
+    }
+    CHECK_EQ_INT(div_mismatch, 0);
+
+    const uint32_t test_cps[] = { 0x20u, 0x41u, 0x4E2Du, 0x9FA5u, 0x1F600u, 0x10FFFFu };
+    const int test_slots[] = { 0, 1, 511, 1023 };
+    for (size_t si = 0; si < sizeof test_slots / sizeof test_slots[0]; ++si) {
+        for (size_t ci = 0; ci < sizeof test_cps / sizeof test_cps[0]; ++ci) {
+            uint32_t gid = ((uint32_t)(test_slots[si] + 1) << 21) | (test_cps[ci] & 0x1FFFFFu);
+            CHECK(gid != 0u);
+            CHECK_EQ_INT((int)((gid >> 21) - 1u), test_slots[si]);
+            CHECK_EQ_INT((int)(gid & 0x1FFFFFu), (int)test_cps[ci]);
+        }
+    }
+
     /* 恢复默认以免影响后续测试 */
     dm_set_config(&reset);
     dm_clear();

@@ -62,6 +62,16 @@ void ui_video_overlay_insets(int *skip_top, int *skip_bot)
     if (skip_bot) *skip_bot = bot;
 }
 
+int ui_video_has_overlay(void)
+{
+#ifndef HOST_TEST
+    if (g_cur == PAGE_CINEMA) {
+        return page_cinema_has_overlay();
+    }
+#endif
+    return 1;
+}
+
 #ifndef HOST_TEST
 
 #define TOUCH_Q_CAP 32
@@ -79,6 +89,7 @@ static lv_display_t *g_disp = NULL;
 static lv_indev_t *g_indev = NULL;
 static uint8_t *g_lv_buf = NULL;
 static uint8_t *g_ui_snapshot = NULL;
+static int g_ui_snapshot_valid = 0;
 static int g_ui_w = 0;
 static int g_ui_h = 0;
 
@@ -99,7 +110,7 @@ static uint32_t lv_mono_tick(void)
 
 int ui_copy_snapshot(uint8_t *dst, int w, int h)
 {
-    if (!dst || w <= 0 || h <= 0 || !g_ui_snapshot || g_ui_w != w || g_ui_h != h) {
+    if (!dst || w <= 0 || h <= 0 || !g_ui_snapshot || !g_ui_snapshot_valid || g_ui_w != w || g_ui_h != h) {
         return -1;
     }
     memcpy(dst, g_ui_snapshot, (size_t)w * (size_t)h * 4u);
@@ -112,14 +123,17 @@ static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_m
     /* LV_DISPLAY_RENDER_MODE_DIRECT 会按脏矩形多次调用 flush_cb，仅尾块统一上屏，杜绝半帧撕裂与重复 440KB 拷贝 */
     if (lv_display_flush_is_last(disp) && g_ui_fp && px_map && g_ui_w > 0 && g_ui_h > 0) {
         size_t bytes = (size_t)g_ui_w * (size_t)g_ui_h * 4u;
+        int vid_page = ui_is_video_page();
         ui_composite_lock();
-        if (g_ui_snapshot) {
+        /* 仅视频页需要 g_ui_snapshot 供解码线程合成底图，非视频页跳过 440KB 冗余拷贝 */
+        if (vid_page && g_ui_snapshot) {
             memcpy(g_ui_snapshot, px_map, bytes);
+            g_ui_snapshot_valid = 1;
         }
         uint8_t *back = fp_begin_write(g_ui_fp);
         if (back) {
             memcpy(back, px_map, bytes);
-            if (ui_is_video_page() && pl_is_running()) {
+            if (vid_page && pl_is_running()) {
                 vdec_blit_last_frame(back, g_ui_w, g_ui_h);
             }
             fp_commit(g_ui_fp);
@@ -209,6 +223,11 @@ int ui_init(FramePool *fp, int w, int h)
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_ARGB8888);
     lv_display_set_buffers(g_disp, g_lv_buf, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(g_disp, ui_flush_cb);
+    {
+        lv_timer_t *rt = lv_display_get_refr_timer(g_disp);
+        if (rt) lv_timer_set_period(rt, 16);
+    }
+    g_ui_snapshot_valid = 0;
 
     g_indev = lv_indev_create();
     if (g_indev) {
@@ -244,6 +263,7 @@ void ui_deinit(void)
 
     ui_composite_lock();
     g_ui_fp = NULL;
+    g_ui_snapshot_valid = 0;
     free(g_lv_buf); g_lv_buf = NULL;
     free(g_ui_snapshot); g_ui_snapshot = NULL;
     g_ui_w = g_ui_h = 0;
@@ -342,12 +362,22 @@ void ui_show(int id)
     default:           lv_obj_delete(scr); return;
     }
 
+    int prev_id = g_cur;
     lv_screen_load(g_page[id]);
-    if (old) {
-        g_page[g_cur] = NULL;
+    if (old && prev_id >= 0 && prev_id < PAGE_COUNT) {
+        g_page[prev_id] = NULL;
         lv_obj_delete(old);
     }
+    ui_composite_lock();
     g_cur = id;
+    if (id == PAGE_PLAYER || id == PAGE_CINEMA) {
+        /* 切入视频页时失效旧快照并强制重绘整页，防浏览器页残影渗入 */
+        g_ui_snapshot_valid = 0;
+    }
+    ui_composite_unlock();
+    if (id == PAGE_PLAYER || id == PAGE_CINEMA) {
+        lv_obj_invalidate(g_page[id]);
+    }
     ui_log("UI_SHOW id=%d", id);
 }
 

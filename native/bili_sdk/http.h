@@ -16,6 +16,7 @@ int  bs_http_post_json_body(const char *url, const char *referer, const char *js
 int  bs_http_get_bytes(const char *url, const char *referer, uint8_t **out, size_t *out_len);
 int  bs_http_get_bytes_cancel(const char *url, const char *referer, uint8_t **out, size_t *out_len,
                               const uint32_t *gen_ptr, uint32_t expected_gen);
+void bs_http_pool_drain(void);
 void bs_http_free(char *p);
 
 #endif /* BILI_SDK_HTTP_H */

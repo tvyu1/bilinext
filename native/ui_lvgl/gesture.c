@@ -146,10 +146,12 @@ int gs_handle(int x, int y, int phase, int dx, int dy, int64_t total_ms, GsResul
 static lv_obj_t *g_ind = NULL;
 static lv_obj_t *g_ind_fill = NULL;
 static lv_timer_t *g_ind_timer = NULL;
+static int g_ind_visible = 0;
 
 static void ind_hide_cb(lv_timer_t *t)
 {
     if (g_ind) lv_obj_add_flag(g_ind, LV_OBJ_FLAG_HIDDEN);
+    __atomic_store_n(&g_ind_visible, 0, __ATOMIC_RELEASE);
     lv_timer_pause(t);
 }
 
@@ -197,6 +199,7 @@ void gs_indicator_show(int is_bright, int val)
     lv_obj_align(g_ind_fill, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(g_ind_fill, th_color(is_bright ? TH_INFO : TH_ACCENT), 0);
     lv_obj_remove_flag(g_ind, LV_OBJ_FLAG_HIDDEN);
+    __atomic_store_n(&g_ind_visible, 1, __ATOMIC_RELEASE);
 
     if (g_ind_timer) {
         lv_timer_reset(g_ind_timer);
@@ -209,7 +212,13 @@ void gs_indicator_detach(void)
     if (g_ind_timer) {
         lv_timer_pause(g_ind_timer);
     }
+    __atomic_store_n(&g_ind_visible, 0, __ATOMIC_RELEASE);
     g_ind = NULL;
     g_ind_fill = NULL;
+}
+
+int gs_indicator_visible(void)
+{
+    return __atomic_load_n(&g_ind_visible, __ATOMIC_ACQUIRE);
 }
 #endif

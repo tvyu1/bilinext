@@ -54,6 +54,7 @@ void ui_composite_unlock(void);
 int  ui_copy_snapshot(uint8_t *dst, int w, int h);
 int  ui_is_video_page(void);
 void ui_video_overlay_insets(int *skip_top, int *skip_bot);
+int  ui_video_has_overlay(void);
 
 #ifndef HOST_TEST
 int       ui_init(FramePool *fp, int w, int h);
@@ -82,6 +83,7 @@ void      page_cinema_reset_crop(void);
 void      page_cinema_touch(void);
 void      page_cinema_dblclick(void);
 void      page_cinema_visible_bars(int *top_h, int *bot_h);
+int       page_cinema_has_overlay(void);
 void      page_cinema_set_meta(const char *title);
 void      page_cinema_set_progress(int64_t pos_ms, int64_t dur_ms);
 void      page_cinema_set_speed(float speed);

@@ -18,6 +18,8 @@
 #define DM_DURATION_MS    5000
 #define DM_LRU_BUDGET     (2 * 1024 * 1024)
 #define DM_LRU_SLOTS      256
+#define DM_HASH_SIZE      512
+#define DM_HASH_MASK      (DM_HASH_SIZE - 1)
 
 typedef struct {
     DmElem elem;
@@ -48,6 +50,8 @@ static DmConfig g_dm_cfg = { 85, 0, 100, 0 }; /* max_tracks=0 跟随 lm->trackCo
 static int g_sub_avoid = 0;
 
 static GlyphSlot g_lru[DM_LRU_SLOTS];
+static int16_t g_dm_hash[DM_HASH_SIZE]; /* 0=空, -1=墓碑, >0=slot+1 */
+static int g_dm_tombstones = 0;
 static int g_lru_bytes = 0;
 static uint32_t g_lru_tick = 0;
 
@@ -55,6 +59,7 @@ static uint32_t g_lru_tick = 0;
 static FT_Library g_ft_lib = NULL;
 static FT_Face g_ft_face = NULL;
 static int g_ft_tried = 0;
+static int g_ft_cur_px = 0;
 #endif
 
 /* ---------------------------------------------------------------- 最小堆 */
@@ -131,6 +136,87 @@ static uint32_t utf8_next(const char **p)
     return cp;
 }
 
+static inline uint32_t dm_hash_key(uint32_t cp, int px)
+{
+    return ((cp * 2654435761u) ^ ((uint32_t)px * 40503u)) & DM_HASH_MASK;
+}
+
+static void dm_hash_rebuild(void)
+{
+    memset(g_dm_hash, 0, sizeof g_dm_hash);
+    g_dm_tombstones = 0;
+    for (int i = 0; i < DM_LRU_SLOTS; i++) {
+        if (!g_lru[i].used) continue;
+        uint32_t idx = dm_hash_key(g_lru[i].cp, g_lru[i].px);
+        for (int p = 0; p < DM_HASH_SIZE; p++) {
+            if (g_dm_hash[idx] == 0) {
+                g_dm_hash[idx] = (int16_t)(i + 1);
+                break;
+            }
+            idx = (idx + 1u) & DM_HASH_MASK;
+        }
+    }
+}
+
+static int dm_hash_find(uint32_t cp, int px)
+{
+    uint32_t idx = dm_hash_key(cp, px);
+    for (int p = 0; p < DM_HASH_SIZE; p++) {
+        int16_t v = g_dm_hash[idx];
+        if (v == 0) return -1;
+        if (v > 0) {
+            int s = v - 1;
+            if (g_lru[s].used && g_lru[s].cp == cp && g_lru[s].px == px) return s;
+        }
+        idx = (idx + 1u) & DM_HASH_MASK;
+    }
+    return -1;
+}
+
+static void dm_hash_remove(uint32_t cp, int px)
+{
+    uint32_t idx = dm_hash_key(cp, px);
+    for (int p = 0; p < DM_HASH_SIZE; p++) {
+        int16_t v = g_dm_hash[idx];
+        if (v == 0) break;
+        if (v > 0) {
+            int s = v - 1;
+            if (g_lru[s].cp == cp && g_lru[s].px == px) {
+                g_dm_hash[idx] = -1;
+                g_dm_tombstones++;
+                if (g_dm_tombstones >= DM_HASH_SIZE / 4) dm_hash_rebuild();
+                break;
+            }
+        }
+        idx = (idx + 1u) & DM_HASH_MASK;
+    }
+}
+
+static void dm_hash_insert(uint32_t cp, int px, int slot)
+{
+    if (g_dm_tombstones >= DM_HASH_SIZE / 4) dm_hash_rebuild();
+    uint32_t idx = dm_hash_key(cp, px);
+    int first_tomb = -1;
+    for (int p = 0; p < DM_HASH_SIZE; p++) {
+        int16_t v = g_dm_hash[idx];
+        if (v == 0) {
+            if (first_tomb >= 0) {
+                g_dm_hash[first_tomb] = (int16_t)(slot + 1);
+                g_dm_tombstones--;
+            } else {
+                g_dm_hash[idx] = (int16_t)(slot + 1);
+            }
+            return;
+        }
+        if (v == -1 && first_tomb < 0) first_tomb = (int)idx;
+        idx = (idx + 1u) & DM_HASH_MASK;
+    }
+    if (first_tomb >= 0) {
+        g_dm_hash[first_tomb] = (int16_t)(slot + 1);
+        g_dm_tombstones--;
+    }
+}
+
 static void lru_evict_one(void)
 {
     int best = -1;
@@ -142,6 +228,7 @@ static void lru_evict_one(void)
         }
     }
     if (best >= 0) {
+        dm_hash_remove(g_lru[best].cp, g_lru[best].px);
         g_lru_bytes -= g_lru[best].w * g_lru[best].h;
         if (g_lru_bytes < 0) g_lru_bytes = 0;
         free(g_lru[best].alpha);
@@ -151,11 +238,10 @@ static void lru_evict_one(void)
 
 static const GlyphSlot *get_glyph(uint32_t cp, int px)
 {
-    for (int i = 0; i < DM_LRU_SLOTS; i++) {
-        if (g_lru[i].used && g_lru[i].cp == cp && g_lru[i].px == px) {
-            g_lru[i].stamp = ++g_lru_tick;
-            return &g_lru[i];
-        }
+    int hit = dm_hash_find(cp, px);
+    if (hit >= 0) {
+        g_lru[hit].stamp = ++g_lru_tick;
+        return &g_lru[hit];
     }
 
 #ifndef HOST_TEST
@@ -175,7 +261,10 @@ static const GlyphSlot *get_glyph(uint32_t cp, int px)
     }
 
     if (g_ft_face) {
-        FT_Set_Pixel_Sizes(g_ft_face, 0, (FT_UInt)px);
+        if (g_ft_cur_px != px) {
+            FT_Set_Pixel_Sizes(g_ft_face, 0, (FT_UInt)px);
+            g_ft_cur_px = px;
+        }
         FT_UInt gi = FT_Get_Char_Index(g_ft_face, cp);
         if (gi == 0) {
             g_missing_glyphs++;
@@ -216,6 +305,7 @@ static const GlyphSlot *get_glyph(uint32_t cp, int px)
                     g_lru[slot].stamp = ++g_lru_tick;
                     g_lru[slot].used = 1;
                     g_lru_bytes += bytes;
+                    dm_hash_insert(cp, px, slot);
                     return &g_lru[slot];
                 }
             }
@@ -238,7 +328,7 @@ static int measure_text_px(const char *s, int px)
     return w > 0 ? w : px;
 }
 
-static void blend_px(uint8_t *dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a)
+static inline void blend_px(uint8_t *dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a)
 {
     if (a == 0) return;
     if (a == 255) {
@@ -246,9 +336,9 @@ static void blend_px(uint8_t *dst, uint8_t b, uint8_t g, uint8_t r, uint8_t a)
         return;
     }
     uint32_t ia = 255u - a;
-    dst[0] = (uint8_t)((dst[0] * ia + b * a) / 255u);
-    dst[1] = (uint8_t)((dst[1] * ia + g * a) / 255u);
-    dst[2] = (uint8_t)((dst[2] * ia + r * a) / 255u);
+    dst[0] = dm_div255(dst[0] * ia + b * a);
+    dst[1] = dm_div255(dst[1] * ia + g * a);
+    dst[2] = dm_div255(dst[2] * ia + r * a);
     dst[3] = 255;
 }
 
@@ -391,6 +481,7 @@ static void draw_text_locked(uint8_t *bgra, int w, int h, int stride,
     uint8_t r = (uint8_t)((color >> 16) & 0xFF);
     uint8_t g = (uint8_t)((color >> 8) & 0xFF);
     uint8_t b = (uint8_t)(color & 0xFF);
+    uint32_t opa_q8 = (uint32_t)((opa_pct * 256 + 50) / 100);
     int cx = x;
     const char *p = text;
     while (p && *p) {
@@ -400,20 +491,26 @@ static void draw_text_locked(uint8_t *bgra, int w, int h, int stride,
         if (gl && gl->alpha) {
             int gx = cx + gl->left;
             int gy = y + px - gl->top;
-            for (int row = 0; row < gl->h; row++) {
+            int r0 = gy < 0 ? -gy : 0;
+            int r1 = gy + gl->h > h ? h - gy : gl->h;
+            int c0 = gx < 0 ? -gx : 0;
+            int c1 = gx + gl->w > w ? w - gx : gl->w;
+            for (int row = r0; row < r1; row++) {
                 int py = gy + row;
-                if (py < 0 || py >= h) continue;
-                for (int col = 0; col < gl->w; col++) {
-                    int pxx = gx + col;
-                    if (pxx < 0 || pxx >= w) continue;
-                    uint8_t al = gl->alpha[row * gl->w + col];
+                uint8_t *dst_row = bgra + py * stride;
+                uint8_t *shd_row = (py + 1 < h) ? (bgra + (py + 1) * stride) : NULL;
+                const uint8_t *arow = gl->alpha + row * gl->w;
+                for (int col = c0; col < c1; col++) {
+                    uint8_t al = arow[col];
                     if (al > 16) {
-                        uint8_t sa = (uint8_t)(((int)al * opa_pct) / 100);
-                        if (sa > 8) {
-                            if (pxx + 1 < w && py + 1 < h) {
-                                blend_px(bgra + (py + 1) * stride + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(sa / 2));
+                        uint32_t sa = ((uint32_t)al * opa_q8) >> 8;
+                        if (sa > 255u) sa = 255u;
+                        if (sa > 8u) {
+                            int pxx = gx + col;
+                            if (shd_row && pxx + 1 < w) {
+                                blend_px(shd_row + (pxx + 1) * 4, 0, 0, 0, (uint8_t)(sa >> 1));
                             }
-                            blend_px(bgra + py * stride + pxx * 4, b, g, r, sa);
+                            blend_px(dst_row + pxx * 4, b, g, r, (uint8_t)sa);
                         }
                     }
                 }

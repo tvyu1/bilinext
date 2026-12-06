@@ -378,11 +378,10 @@ static void add_cards_range(const HomeItem *items, int n, uint32_t accent)
         lv_obj_add_event_cb(c, card_click_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)idx);
 
         lv_obj_t *cov = lv_obj_create(c);
-        th_style_panel_flat(cov, TH_BORDER, 4, 0);
+        th_style_panel_flat(cov, TH_BORDER, 0, 0);
         lv_obj_set_pos(cov, 0, 0);
         lv_obj_set_size(cov, inner_w, cover_box_h);
         lv_obj_set_style_bg_color(cov, lv_color_hex(accent ? accent : th_rgb(TH_BORDER)), 0);
-        lv_obj_set_style_clip_corner(cov, true, 0);
         lv_obj_remove_flag(cov, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(cov, LV_OBJ_FLAG_EVENT_BUBBLE);
         g_card_cov[idx] = cov;
@@ -543,7 +542,7 @@ void page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t 
 
     memset(&g_card_dsc[idx], 0, sizeof g_card_dsc[idx]);
     g_card_dsc[idx].header.magic = LV_IMAGE_HEADER_MAGIC;
-    g_card_dsc[idx].header.cf = LV_COLOR_FORMAT_ARGB8888;
+    g_card_dsc[idx].header.cf = LV_COLOR_FORMAT_XRGB8888;
     g_card_dsc[idx].header.w = (uint32_t)w;
     g_card_dsc[idx].header.h = (uint32_t)h;
     g_card_dsc[idx].header.stride = (uint32_t)w * 4u;

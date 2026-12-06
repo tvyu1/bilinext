@@ -32,4 +32,10 @@ int  dm_measure_text_px(const char *s, int px);
 void dm_draw_text_bgra(uint8_t *bgra, int w, int h, int stride,
                        int x, int y, int px, uint32_t color, int opa_pct, const char *text);
 
+/* 无除法精确 /255（对 0..65025 全区间与 x/255u 等价） */
+static inline uint8_t dm_div255(uint32_t x)
+{
+    return (uint8_t)((x + 1u + (x >> 8)) >> 8);
+}
+
 #endif /* PLAYER_DANMAKU_H */

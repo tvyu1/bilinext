@@ -774,7 +774,7 @@ int sp_attach(lv_obj_t *page_root)
 
 int sp_begin(void)
 {
-    g_sp.dragging = 1;
+    __atomic_store_n(&g_sp.dragging, 1, __ATOMIC_RELEASE);
     g_sp.shown_cell = -1;
     return 0;
 }
@@ -862,7 +862,7 @@ int sp_update(int64_t seek_ms, int64_t duration_ms)
 
 int sp_end(void)
 {
-    g_sp.dragging = 0;
+    __atomic_store_n(&g_sp.dragging, 0, __ATOMIC_RELEASE);
     /* 拖拽结束后释放整张解码大图（保留压缩 JPEG，避免 5.76 MB BGRA 长期驻留） */
     for (int i = 0; i < SP_MAX_SHEETS; ++i) {
         free(g_sp.sheet_dec[i].bgra);
@@ -897,3 +897,8 @@ void sp_detach(void)
     g_sp.img = NULL;
 }
 #endif
+
+int sp_is_active(void)
+{
+    return __atomic_load_n(&g_sp.dragging, __ATOMIC_ACQUIRE) ? 1 : 0;
+}

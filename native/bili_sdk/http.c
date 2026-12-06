@@ -10,6 +10,8 @@
 #define BS_HTTP_TIMEOUT_S  10L
 #define BS_HTTP_CONNECT_MS 3000L
 #define BS_HTTP_MAX_BODY   (4 * 1024 * 1024)
+#define BS_HTTP_POOL_MAX   4
+#define BS_HTTP_MAXCONNS   2L
 
 typedef struct {
     char *buf;
@@ -19,10 +21,66 @@ typedef struct {
 } MemBuf;
 
 static pthread_once_t g_http_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static CURL *g_pool[BS_HTTP_POOL_MAX];
+static int g_pool_cnt = 0;
 
 static void init_curl(void)
 {
     curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static CURL *pool_borrow(int *reused_out)
+{
+    if (reused_out) *reused_out = 0;
+    pthread_mutex_lock(&g_pool_mu);
+    if (g_pool_cnt > 0) {
+        CURL *h = g_pool[--g_pool_cnt];
+        g_pool[g_pool_cnt] = NULL;
+        pthread_mutex_unlock(&g_pool_mu);
+        if (reused_out) *reused_out = 1;
+        return h;
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    return curl_easy_init();
+}
+
+static void pool_return(CURL *h)
+{
+    if (!h) return;
+    curl_easy_reset(h);
+    pthread_mutex_lock(&g_pool_mu);
+    if (g_pool_cnt < BS_HTTP_POOL_MAX) {
+        g_pool[g_pool_cnt++] = h;
+        pthread_mutex_unlock(&g_pool_mu);
+        return;
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    curl_easy_cleanup(h);
+}
+
+void bs_http_pool_drain(void)
+{
+    CURL *local[BS_HTTP_POOL_MAX];
+    int n = 0;
+    pthread_mutex_lock(&g_pool_mu);
+    while (g_pool_cnt > 0) {
+        local[n++] = g_pool[--g_pool_cnt];
+        g_pool[g_pool_cnt] = NULL;
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    for (int i = 0; i < n; ++i) {
+        curl_easy_cleanup(local[i]);
+    }
+}
+
+static int is_half_open_err(CURLcode rc)
+{
+    return rc == CURLE_RECV_ERROR ||
+           rc == CURLE_SEND_ERROR ||
+           rc == CURLE_GOT_NOTHING ||
+           rc == CURLE_PARTIAL_FILE ||
+           rc == CURLE_COULDNT_CONNECT;
 }
 
 static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
@@ -118,6 +176,33 @@ static int http_xfer_cancel_cb(void *clientp, curl_off_t dltotal, curl_off_t dln
     return 0;
 }
 
+static void apply_common_opts(CURL *curl, const char *url, struct curl_slist *hdr,
+                              long timeout_s, MemBuf *mem,
+                              const uint32_t *gen_ptr, HttpCancelCtx *cctx)
+{
+    curl_easy_reset(curl);
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_s);
+    curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, BS_HTTP_MAXCONNS);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 0L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, mem);
+    if (gen_ptr) {
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cancel_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cctx);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    }
+}
+
 static int perform_req_ex(const char *url, const char *referer, const char *post_body, int is_json_req,
                           char **out, char *cookie_hdrs, size_t cookie_cap,
                           const uint32_t *gen_ptr, uint32_t expected_gen)
@@ -128,7 +213,8 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
     if (gen_ptr && __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) != expected_gen) return -2;
     pthread_once(&g_http_once, init_curl);
 
-    CURL *curl = curl_easy_init();
+    int reused = 0;
+    CURL *curl = pool_borrow(&reused);
     if (!curl) return -5;
 
     MemBuf mem = { NULL, 0, 0, 0 };
@@ -143,44 +229,57 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
         hdr = curl_slist_append(hdr, "Content-Type: application/json");
     }
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, BS_HTTP_TIMEOUT_S);
-    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
-    if (cookie_hdrs && cookie_cap > 1) {
-        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cookie_hdr_cb);
-        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hbuf);
-    }
-    if (gen_ptr) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cancel_cb);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cctx);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    }
-
     char ck[1536];
-    if (bs_auth_copy_cookie(ck, sizeof ck) == 0) {
-        curl_easy_setopt(curl, CURLOPT_COOKIE, ck);
-    }
-    if (post_body) {
-        curl_easy_setopt(curl, CURLOPT_POST, 1L);
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_body);
-    }
+    int has_ck = (bs_auth_copy_cookie(ck, sizeof ck) == 0);
 
-    CURLcode rc = curl_easy_perform(curl);
+    CURLcode rc = CURLE_OK;
     long code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        mem.len = 0;
+        mem.oom = 0;
+        if (mem.buf) mem.buf[0] = '\0';
+        hbuf.len = 0;
+        if (cookie_hdrs && cookie_cap > 0) cookie_hdrs[0] = '\0';
+
+        apply_common_opts(curl, url, hdr, BS_HTTP_TIMEOUT_S, &mem, gen_ptr, &cctx);
+        curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+        if (cookie_hdrs && cookie_cap > 1) {
+            curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cookie_hdr_cb);
+            curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hbuf);
+        }
+        if (has_ck) {
+            curl_easy_setopt(curl, CURLOPT_COOKIE, ck);
+        }
+        if (post_body) {
+            curl_easy_setopt(curl, CURLOPT_POST, 1L);
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_body);
+        }
+
+        rc = curl_easy_perform(curl);
+        if (rc == CURLE_OK) {
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+            pool_return(curl);
+            curl = NULL;
+            break;
+        }
+        /* 异常句柄绝不回池，防止半开/损坏连接污染后续请求 */
+        curl_easy_cleanup(curl);
+        curl = NULL;
+        if (attempt == 0 && reused && !post_body && !mem.oom && is_half_open_err(rc) &&
+            (!gen_ptr || __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) == expected_gen)) {
+            curl = curl_easy_init();
+            reused = 0;
+            if (!curl) {
+                rc = CURLE_OUT_OF_MEMORY;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
 
     curl_slist_free_all(hdr);
-    curl_easy_cleanup(curl);
+    if (curl) curl_easy_cleanup(curl);
 
     if (mem.oom) {
         free(mem.buf);
@@ -241,7 +340,8 @@ int bs_http_get_bytes_cancel(const char *url, const char *referer, uint8_t **out
     if (gen_ptr && __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) != expected_gen) return -2;
     pthread_once(&g_http_once, init_curl);
 
-    CURL *curl = curl_easy_init();
+    int reused = 0;
+    CURL *curl = pool_borrow(&reused);
     if (!curl) return -5;
 
     MemBuf mem = { NULL, 0, 0, 0 };
@@ -252,29 +352,38 @@ int bs_http_get_bytes_cancel(const char *url, const char *referer, uint8_t **out
     hdr = curl_slist_append(hdr, ref_hdr);
     hdr = curl_slist_append(hdr, "User-Agent: " BS_USER_AGENT);
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, BS_HTTP_CONNECT_MS);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mem);
-    if (gen_ptr) {
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cancel_cb);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cctx);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    CURLcode rc = CURLE_OK;
+    long code = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        mem.len = 0;
+        mem.oom = 0;
+        if (mem.buf) mem.buf[0] = '\0';
+
+        apply_common_opts(curl, url, hdr, 6L, &mem, gen_ptr, &cctx);
+        rc = curl_easy_perform(curl);
+        if (rc == CURLE_OK) {
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+            pool_return(curl);
+            curl = NULL;
+            break;
+        }
+        curl_easy_cleanup(curl);
+        curl = NULL;
+        if (attempt == 0 && reused && !mem.oom && is_half_open_err(rc) &&
+            (!gen_ptr || __atomic_load_n(gen_ptr, __ATOMIC_ACQUIRE) == expected_gen)) {
+            curl = curl_easy_init();
+            reused = 0;
+            if (!curl) {
+                rc = CURLE_OUT_OF_MEMORY;
+                break;
+            }
+            continue;
+        }
+        break;
     }
 
-    CURLcode rc = curl_easy_perform(curl);
-    long code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_slist_free_all(hdr);
-    curl_easy_cleanup(curl);
+    if (curl) curl_easy_cleanup(curl);
 
     if (mem.oom || rc != CURLE_OK || code >= 400 || !mem.buf || mem.len == 0) {
         free(mem.buf);

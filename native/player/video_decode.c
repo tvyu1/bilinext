@@ -40,11 +40,10 @@ static uint32_t g_decoded_count = 0;
 static int g_clear_cnt = 2;
 static VpRect g_last_vp = { -1, -1, -1, -1 };
 
-/* 复用缩放与 BGRA 中间缓冲，禁止每帧重建 */
+/* 复用缩放中间缓冲（I420ToARGB 直接落入 g_last_bgra，免除额外 BGRA 整帧拷贝） */
 static uint8_t *g_ty = NULL;
 static uint8_t *g_tu = NULL;
 static uint8_t *g_tv = NULL;
-static uint8_t *g_bgra = NULL;
 static int g_buf_w = 0;
 static int g_buf_h = 0;
 
@@ -88,7 +87,6 @@ static void free_scratch(void)
     free(g_ty); g_ty = NULL;
     free(g_tu); g_tu = NULL;
     free(g_tv); g_tv = NULL;
-    free(g_bgra); g_bgra = NULL;
     g_buf_w = 0;
     g_buf_h = 0;
 }
@@ -96,7 +94,7 @@ static void free_scratch(void)
 static int ensure_scratch(int tw, int th)
 {
     if (tw <= 0 || th <= 0) return -1;
-    if (g_buf_w == tw && g_buf_h == th && g_ty && g_tu && g_tv && g_bgra) return 0;
+    if (g_buf_w == tw && g_buf_h == th && g_ty && g_tu && g_tv) return 0;
 
     free_scratch();
     int cw = (tw + 1) / 2;
@@ -104,8 +102,7 @@ static int ensure_scratch(int tw, int th)
     g_ty = (uint8_t *)malloc((size_t)tw * (size_t)th);
     g_tu = (uint8_t *)malloc((size_t)cw * (size_t)ch);
     g_tv = (uint8_t *)malloc((size_t)cw * (size_t)ch);
-    g_bgra = (uint8_t *)malloc((size_t)tw * (size_t)th * 4u);
-    if (!g_ty || !g_tu || !g_tv || !g_bgra) {
+    if (!g_ty || !g_tu || !g_tv) {
         free_scratch();
         return -1;
     }
@@ -292,11 +289,6 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     int dh = dst.h;
     int dx = dst.x - vx;
     int dy = dst.y - vy;
-    if (ensure_scratch(dw, dh) != 0) {
-        pthread_mutex_unlock(&g_vd_mu);
-        return;
-    }
-
     int sw = src.w;
     int sh = src.h;
     int ssy = fr->linesize[0];
@@ -306,17 +298,17 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
     const uint8_t *su = fr->data[1] + (src.y / 2) * ssu + (src.x / 2);
     const uint8_t *sv = fr->data[2] + (src.y / 2) * ssv + (src.x / 2);
 
-    if (sw == dw && sh == dh) {
-        I420ToARGB(sy, ssy, su, ssu, sv, ssv, g_bgra, dw * 4, dw, dh);
-    } else {
-        int cw = (dw + 1) / 2;
+    int need_scale = (sw != dw || sh != dh) ? 1 : 0;
+    int cw = (dw + 1) / 2;
+    if (need_scale) {
+        if (ensure_scratch(dw, dh) != 0) {
+            pthread_mutex_unlock(&g_vd_mu);
+            return;
+        }
         I420Scale(sy, ssy, su, ssu, sv, ssv, sw, sh,
                   g_ty, dw, g_tu, cw, g_tv, cw, dw, dh, kFilterLinear);
-        I420ToARGB(g_ty, dw, g_tu, cw, g_tv, cw, g_bgra, dw * 4, dw, dh);
     }
-    perf_record(PERF_SCALE, mono_ms() - t_scale0);
 
-    int64_t t_commit0 = mono_ms();
     int fsz = tw * th * 4;
     pthread_mutex_lock(&g_last_mu);
     int geom_changed = 0;
@@ -339,15 +331,14 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
                 p32[i] = 0xFF000000u;
             }
         }
-        if (dx == 0 && dy == 0 && dw == tw && dh == th) {
-            memcpy(g_last_bgra, g_bgra, (size_t)fsz);
+        /* I420ToARGB 在 g_last_mu 保护下直接写入目标子框，避免二次 memcpy 且防与 vdec_blit_last_frame 撕裂；
+         * 弹幕与字幕严格只画在 back 帧池，绝不污染 g_last_bgra 黑边区域。 */
+        uint8_t *dst_ptr = g_last_bgra + (size_t)dy * (size_t)tw * 4u + (size_t)dx * 4u;
+        int dst_stride = tw * 4;
+        if (!need_scale) {
+            I420ToARGB(sy, ssy, su, ssu, sv, ssv, dst_ptr, dst_stride, dw, dh);
         } else {
-            size_t row_bytes = (size_t)dw * 4u;
-            size_t dst_stride = (size_t)tw * 4u;
-            for (int r = 0; r < dh; ++r) {
-                memcpy(g_last_bgra + (size_t)(dy + r) * dst_stride + (size_t)dx * 4u,
-                       g_bgra + (size_t)r * row_bytes, row_bytes);
-            }
+            I420ToARGB(g_ty, dw, g_tu, cw, g_tv, cw, dst_ptr, dst_stride, dw, dh);
         }
         g_last_vx = vx;
         g_last_vy = vy;
@@ -357,36 +348,50 @@ static void render_frame(AVFrame *fr, int64_t pts_ms)
         g_last_dh = dh;
     }
     pthread_mutex_unlock(&g_last_mu);
+    perf_record(PERF_SCALE, mono_ms() - t_scale0);
     pthread_mutex_unlock(&g_vd_mu);
 
+    int64_t t_commit0 = mono_ms();
     ui_composite_lock();
     uint8_t *back = fp_begin_write(fp);
     if (back) {
         int fp_stride = fp_w * 4;
-        if (ui_copy_snapshot(back, fp_w, fp_h) != 0) {
-            if (vx != g_last_vp.x || vy != g_last_vp.y || tw != g_last_vp.w || th != g_last_vp.h) {
-                g_last_vp = (VpRect){ vx, vy, tw, th };
-                g_clear_cnt = 2;
-            }
-            if (g_clear_cnt > 0 && (vx > 0 || vy > 0 || tw < fp_w || th < fp_h)) {
-                size_t total_px = (size_t)fp_w * (size_t)fp_h;
-                uint32_t *p32 = (uint32_t *)back;
-                for (size_t i = 0; i < total_px; i++) {
-                    p32[i] = 0xFF0D0E12u;
-                }
-                g_clear_cnt--;
-            }
-        }
         int skip_top = 0, skip_bot = 0;
         ui_video_overlay_insets(&skip_top, &skip_bot);
+        int has_ov = ui_video_has_overlay();
         int y_min = skip_top > vy ? skip_top : vy;
         int y_max = (fp_h - skip_bot) < (vy + th) ? (fp_h - skip_bot) : (vy + th);
+        int full_opaque_video = (!has_ov && skip_top == 0 && skip_bot == 0 &&
+                                 vx == 0 && vy == 0 && tw == fp_w && th == fp_h) ? 1 : 0;
+        if (!full_opaque_video) {
+            if (ui_copy_snapshot(back, fp_w, fp_h) != 0) {
+                if (vx != g_last_vp.x || vy != g_last_vp.y || tw != g_last_vp.w || th != g_last_vp.h) {
+                    g_last_vp = (VpRect){ vx, vy, tw, th };
+                    g_clear_cnt = 2;
+                }
+                if (g_clear_cnt > 0 && (vx > 0 || vy > 0 || tw < fp_w || th < fp_h)) {
+                    size_t total_px = (size_t)fp_w * (size_t)fp_h;
+                    uint32_t *p32 = (uint32_t *)back;
+                    for (size_t i = 0; i < total_px; i++) {
+                        p32[i] = 0xFF0D0E12u;
+                    }
+                    g_clear_cnt--;
+                }
+            }
+        }
         pthread_mutex_lock(&g_last_mu);
-        if (g_last_bgra && g_last_w == tw && g_last_h == th) {
-            for (int row = 0; row < th; row++) {
-                int dy = vy + row;
-                if (dy < y_min || dy >= y_max) continue;
-                memcpy(back + dy * fp_stride + vx * 4, g_last_bgra + row * tw * 4, (size_t)tw * 4);
+        if (g_last_bgra && g_last_w == tw && g_last_h == th && y_max > y_min) {
+            if (vx == 0 && tw == fp_w) {
+                memcpy(back + (size_t)y_min * (size_t)fp_stride,
+                       g_last_bgra + (size_t)(y_min - vy) * (size_t)fp_stride,
+                       (size_t)(y_max - y_min) * (size_t)fp_stride);
+            } else {
+                for (int row = y_min - vy; row < y_max - vy; row++) {
+                    int dy_row = vy + row;
+                    memcpy(back + (size_t)dy_row * (size_t)fp_stride + (size_t)vx * 4u,
+                           g_last_bgra + (size_t)row * (size_t)tw * 4u,
+                           (size_t)tw * 4u);
+                }
             }
         }
         pthread_mutex_unlock(&g_last_mu);

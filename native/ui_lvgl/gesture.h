@@ -15,6 +15,7 @@ int  gs_handle(int x, int y, int phase, int dx, int dy, int64_t total_ms, GsResu
 int  gs_indicator_draw(lv_obj_t *parent);
 void gs_indicator_show(int is_bright, int val);
 void gs_indicator_detach(void);
+int  gs_indicator_visible(void);
 #endif
 
 #endif /* UI_LVGL_GESTURE_H */

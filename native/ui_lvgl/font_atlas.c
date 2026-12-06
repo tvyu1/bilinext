@@ -11,6 +11,8 @@
 
 #define FA_DEFAULT_BUDGET (2 * 1024 * 1024)
 #define FA_SLOTS          1024
+#define FA_HASH_SIZE      2048
+#define FA_HASH_MASK      (FA_HASH_SIZE - 1)
 #define FA_MAX_FONTS      8
 
 static pthread_mutex_t g_fa_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -53,14 +55,88 @@ typedef struct {
 } FaFontInst;
 
 static FaGlyph g_slots[FA_SLOTS];
+static int16_t g_ht[FA_HASH_SIZE]; /* -1=空 -2=墓碑 0..FA_SLOTS-1=槽位索引 */
+static int g_ht_init = 0;
+static int g_tombstones = 0;
 static uint32_t g_stamp = 0;
 static FT_Library g_ft = NULL;
 static FT_Face g_face = NULL;
 static int g_ft_init = 0;
+static int g_ft_cur_px = 0;
 static FaFontInst g_fonts[FA_MAX_FONTS];
 static int g_font_cnt = 0;
 
-static void evict_one_locked(void)
+static inline uint32_t fa_hash_key(uint32_t cp, int px)
+{
+    uint32_t h = cp * 2654435761u ^ ((uint32_t)px * 40503u);
+    return (h ^ (h >> 11)) & FA_HASH_MASK;
+}
+
+static void fa_ht_rebuild_locked(void)
+{
+    for (int i = 0; i < FA_HASH_SIZE; ++i) g_ht[i] = -1;
+    g_tombstones = 0;
+    g_ht_init = 1;
+    for (int s = 0; s < FA_SLOTS; ++s) {
+        if (!g_slots[s].used) continue;
+        uint32_t idx = fa_hash_key(g_slots[s].cp, g_slots[s].px);
+        while (g_ht[idx] >= 0) {
+            idx = (idx + 1u) & FA_HASH_MASK;
+        }
+        g_ht[idx] = (int16_t)s;
+    }
+}
+
+static int fa_ht_find_locked(uint32_t cp, int px)
+{
+    if (!g_ht_init) fa_ht_rebuild_locked();
+    uint32_t idx = fa_hash_key(cp, px);
+    for (int probe = 0; probe < FA_HASH_SIZE; ++probe) {
+        int16_t v = g_ht[idx];
+        if (v == -1) return -1;
+        if (v >= 0 && g_slots[v].used && g_slots[v].cp == cp && g_slots[v].px == px) {
+            return (int)v;
+        }
+        idx = (idx + 1u) & FA_HASH_MASK;
+    }
+    return -1;
+}
+
+static void fa_ht_insert_locked(uint32_t cp, int px, int slot)
+{
+    if (!g_ht_init) fa_ht_rebuild_locked();
+    uint32_t idx = fa_hash_key(cp, px);
+    for (int probe = 0; probe < FA_HASH_SIZE; ++probe) {
+        int16_t v = g_ht[idx];
+        if (v < 0) {
+            if (v == -2 && g_tombstones > 0) g_tombstones--;
+            g_ht[idx] = (int16_t)slot;
+            return;
+        }
+        idx = (idx + 1u) & FA_HASH_MASK;
+    }
+}
+
+static void fa_ht_remove_locked(uint32_t cp, int px, int slot)
+{
+    if (!g_ht_init) return;
+    uint32_t idx = fa_hash_key(cp, px);
+    for (int probe = 0; probe < FA_HASH_SIZE; ++probe) {
+        int16_t v = g_ht[idx];
+        if (v == -1) break;
+        if (v == (int16_t)slot) {
+            g_ht[idx] = -2;
+            g_tombstones++;
+            if (g_tombstones >= FA_HASH_SIZE / 4) {
+                fa_ht_rebuild_locked();
+            }
+            return;
+        }
+        idx = (idx + 1u) & FA_HASH_MASK;
+    }
+}
+
+static int evict_one_locked(void)
 {
     int best = -1;
     uint32_t min_s = 0xFFFFFFFFu;
@@ -71,20 +147,22 @@ static void evict_one_locked(void)
         }
     }
     if (best >= 0) {
+        fa_ht_remove_locked(g_slots[best].cp, g_slots[best].px, best);
         g_bytes -= (int)g_slots[best].w * (int)g_slots[best].h;
         if (g_bytes < 0) g_bytes = 0;
         free(g_slots[best].alpha);
         memset(&g_slots[best], 0, sizeof g_slots[best]);
     }
+    return best;
 }
 
-static FaGlyph *lookup_or_render_locked(uint32_t cp, int px)
+static FaGlyph *lookup_or_render_locked(uint32_t cp, int px, int *out_slot)
 {
-    for (int i = 0; i < FA_SLOTS; ++i) {
-        if (g_slots[i].used && g_slots[i].cp == cp && g_slots[i].px == px) {
-            g_slots[i].stamp = ++g_stamp;
-            return &g_slots[i];
-        }
+    int hit = fa_ht_find_locked(cp, px);
+    if (hit >= 0) {
+        g_slots[hit].stamp = ++g_stamp;
+        if (out_slot) *out_slot = hit;
+        return &g_slots[hit];
     }
 
     if (!g_ft_init) {
@@ -103,7 +181,10 @@ static FaGlyph *lookup_or_render_locked(uint32_t cp, int px)
     }
     if (!g_face) return NULL;
 
-    FT_Set_Pixel_Sizes(g_face, 0, (FT_UInt)px);
+    if (g_ft_cur_px != px) {
+        FT_Set_Pixel_Sizes(g_face, 0, (FT_UInt)px);
+        g_ft_cur_px = px;
+    }
     FT_UInt gi = FT_Get_Char_Index(g_face, cp);
     if (gi == 0) return NULL;
     if (FT_Load_Glyph(g_face, gi, FT_LOAD_RENDER) != 0) return NULL;
@@ -114,7 +195,7 @@ static FaGlyph *lookup_or_render_locked(uint32_t cp, int px)
     int bytes = gw * gh;
 
     while (g_bytes + bytes > g_budget && g_bytes > 0) {
-        evict_one_locked();
+        if (evict_one_locked() < 0) break;
     }
 
     int slot = -1;
@@ -122,10 +203,7 @@ static FaGlyph *lookup_or_render_locked(uint32_t cp, int px)
         if (!g_slots[i].used) { slot = i; break; }
     }
     if (slot < 0) {
-        evict_one_locked();
-        for (int i = 0; i < FA_SLOTS; ++i) {
-            if (!g_slots[i].used) { slot = i; break; }
-        }
+        slot = evict_one_locked();
     }
     if (slot < 0) return NULL;
 
@@ -146,6 +224,8 @@ static FaGlyph *lookup_or_render_locked(uint32_t cp, int px)
     g_slots[slot].stamp = ++g_stamp;
     g_slots[slot].used = 1;
     g_bytes += bytes;
+    fa_ht_insert_locked(cp, px, slot);
+    if (out_slot) *out_slot = slot;
     return &g_slots[slot];
 }
 
@@ -154,8 +234,9 @@ static bool fa_get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc_out
 {
     (void)letter_next;
     int px = (int)(intptr_t)font->dsc;
+    int slot = -1;
     pthread_mutex_lock(&g_fa_mu);
-    FaGlyph *g = lookup_or_render_locked(letter, px);
+    FaGlyph *g = lookup_or_render_locked(letter, px, &slot);
     if (!g) {
         pthread_mutex_unlock(&g_fa_mu);
         return false;
@@ -168,7 +249,8 @@ static bool fa_get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc_out
     dsc_out->ofs_y = g->ofs_y;
     dsc_out->format = LV_FONT_GLYPH_FORMAT_A8;
     dsc_out->is_placeholder = 0;
-    dsc_out->gid.index = letter;
+    /* 高 11 位编码 slot+1（保证非零），低 21 位保留完整 Unicode 码位，供 bitmap O(1) 直取并校验 */
+    dsc_out->gid.index = ((uint32_t)(slot + 1) << 21) | (letter & 0x1FFFFFu);
     pthread_mutex_unlock(&g_fa_mu);
     return true;
 }
@@ -177,10 +259,19 @@ static const void *fa_get_glyph_bitmap(lv_font_glyph_dsc_t *g_dsc, lv_draw_buf_t
 {
     if (!g_dsc || !g_dsc->resolved_font || !draw_buf || !draw_buf->data) return NULL;
     int px = (int)(intptr_t)g_dsc->resolved_font->dsc;
-    uint32_t cp = g_dsc->gid.index;
+    uint32_t raw = g_dsc->gid.index;
+    uint32_t cp = raw & 0x1FFFFFu;
+    int hint = (int)(raw >> 21) - 1;
 
     pthread_mutex_lock(&g_fa_mu);
-    FaGlyph *g = lookup_or_render_locked(cp, px);
+    FaGlyph *g = NULL;
+    if (hint >= 0 && hint < FA_SLOTS && g_slots[hint].used &&
+        g_slots[hint].cp == cp && g_slots[hint].px == px) {
+        g = &g_slots[hint];
+        g->stamp = ++g_stamp;
+    } else {
+        g = lookup_or_render_locked(cp, px, NULL);
+    }
     if (!g || !g->alpha || g->w == 0 || g->h == 0) {
         pthread_mutex_unlock(&g_fa_mu);
         return NULL;

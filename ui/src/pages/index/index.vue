@@ -222,6 +222,8 @@ export default {
         }
         if (this.topGuard) return
 
+        this._lastTouchMs = Date.now()
+        this._idleTicks = 0
         if (bili && typeof bili.feedTouch === 'function') {
           bili.feedTouch(Math.round(x), Math.round(y), phase)
         }
@@ -777,21 +779,13 @@ export default {
       return null
     },
 
-    /* 帧上屏驱动（T1.3）。C-12：首行先重挂下一次 setTimeout，全链路 try/catch，
-       单帧异常不断链。原生侧已做 seq 去重（C-31）：seq 未变时 pull 不 memcpy，
-       这里也直接返回，不做 putImageData。 */
+    /* 帧上屏驱动（T1.3）。C-12：finally 中保底重挂下一次 setTimeout，全链路 try/catch，
+       单帧异常不断链；活跃/视频/触控态 16ms 高刷，静止连续 15 帧后降频至 33ms 省电省 CPU。 */
     _tick() {
       if (!this.ticking) return
 
-      try {
-        setTimeout(() => {
-          this._tick()
-        }, 16)
-      } catch (e) {
-        /* 重挂失败也不抛 */
-      }
-
       this._tickCount = (this._tickCount || 0) + 1
+      let active = false
       try {
         if (!bili || typeof bili.pull !== 'function') {
           if (this._tickCount <= 3) jlog('tick: pull 不存在')
@@ -814,6 +808,7 @@ export default {
         }
         if (seq === this.lastSeq) return // 帧未变：跳过 putImageData（省 CPU）
         this.lastSeq = seq
+        active = true
 
         if (!this.ctx || typeof this.ctx.putImageData !== 'function') {
           if (this._tickCount <= 3) jlog('tick: putImageData 不可用')
@@ -833,6 +828,23 @@ export default {
         if (this.lastSeq <= 3) jlog('tick: 上屏 seq=' + seq)
       } catch (e) {
         if ((this._tickCount || 0) <= 5) jlog('tick 异常: ' + e)
+      } finally {
+        if (this.ticking) {
+          const now = Date.now()
+          if (active || now - (this._lastTouchMs || 0) < 500) {
+            this._idleTicks = 0
+          } else {
+            this._idleTicks = (this._idleTicks || 0) + 1
+          }
+          const delay = this._idleTicks >= 15 ? 33 : 16
+          try {
+            setTimeout(() => {
+              this._tick()
+            }, delay)
+          } catch (e) {
+            /* 重挂失败也不抛 */
+          }
+        }
       }
     }
   }

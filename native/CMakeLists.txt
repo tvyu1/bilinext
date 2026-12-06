@@ -174,6 +174,16 @@ add_library(jsapi_bili SHARED
     common/json_lite.c
     common/log_util.c)
 
+# 仅对 6 个像素/字形计算热点文件局部开启 -O2（保持全局 -Os 控制包体）
+set_source_files_properties(
+    player/video_decode.c
+    player/danmaku.c
+    player/subtitle.c
+    ui_lvgl/dither.c
+    ui_lvgl/font_atlas.c
+    bridge/frame_pool.c
+    PROPERTIES COMPILE_OPTIONS "-O2")
+
 # native/ 作为 include 根，使 #include "bridge/probe.h" / "common/json_lite.h" 解析一致。
 target_include_directories(jsapi_bili PRIVATE "${CMAKE_SOURCE_DIR}")
 

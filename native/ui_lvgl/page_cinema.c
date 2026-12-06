@@ -35,6 +35,7 @@ static lv_obj_t *g_crop_thumb = NULL;
 static lv_timer_t *g_crop_fade = NULL;
 static lv_timer_t *g_fade = NULL;
 static int g_bars_visible = 1;
+static int g_crop_bar_visible = 0;
 static int g_top_h = 0;
 static int g_bot_h = 0;
 static int g_paused = 0;
@@ -65,7 +66,7 @@ static void cn_log(const char *fmt, ...)
 
 static void fade_cb(lv_timer_t *t)
 {
-    g_bars_visible = 0;
+    __atomic_store_n(&g_bars_visible, 0, __ATOMIC_RELEASE);
     if (g_top) lv_obj_add_flag(g_top, LV_OBJ_FLAG_HIDDEN);
     if (g_bot) lv_obj_add_flag(g_bot, LV_OBJ_FLAG_HIDDEN);
     cn_log("[T3.4] CINEMA_FADE opa=0");
@@ -75,6 +76,7 @@ static void fade_cb(lv_timer_t *t)
 static void crop_fade_cb(lv_timer_t *t)
 {
     if (g_crop_bar) lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     lv_timer_pause(t);
 }
 
@@ -89,6 +91,7 @@ static void show_crop_indicator(int offset_permille)
     int ty = (travel * off + 500) / 1000;
     lv_obj_set_y(g_crop_thumb, ty);
     lv_obj_remove_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    __atomic_store_n(&g_crop_bar_visible, 1, __ATOMIC_RELEASE);
     if (g_crop_fade) {
         lv_timer_reset(g_crop_fade);
         lv_timer_resume(g_crop_fade);
@@ -304,8 +307,18 @@ int page_cinema_mode(void)
 
 void page_cinema_visible_bars(int *top_h, int *bot_h)
 {
-    if (top_h) *top_h = g_bars_visible ? g_top_h : 0;
-    if (bot_h) *bot_h = g_bars_visible ? g_bot_h : 0;
+    int vis = __atomic_load_n(&g_bars_visible, __ATOMIC_ACQUIRE);
+    if (top_h) *top_h = vis ? g_top_h : 0;
+    if (bot_h) *bot_h = vis ? g_bot_h : 0;
+}
+
+int page_cinema_has_overlay(void)
+{
+    if (__atomic_load_n(&g_bars_visible, __ATOMIC_ACQUIRE)) return 1;
+    if (__atomic_load_n(&g_crop_bar_visible, __ATOMIC_ACQUIRE)) return 1;
+    if (gs_indicator_visible()) return 1;
+    if (sp_is_active()) return 1;
+    return 0;
 }
 
 void page_cinema_set_meta(const char *title)
@@ -381,6 +394,7 @@ int page_cinema_set_mode(int mode)
         show_crop_indicator(g_crop_off);
     } else if (g_crop_bar) {
         lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+        __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     }
     if (mode == 0 && (w < m->W || h < m->H)) {
         cn_log("[T3.4] CINEMA_GLOW vp=%dx%d", w, h);
@@ -392,7 +406,7 @@ int page_cinema_set_mode(int mode)
 
 void page_cinema_touch(void)
 {
-    g_bars_visible = 1;
+    __atomic_store_n(&g_bars_visible, 1, __ATOMIC_RELEASE);
     if (g_top) lv_obj_remove_flag(g_top, LV_OBJ_FLAG_HIDDEN);
     if (g_bot) lv_obj_remove_flag(g_bot, LV_OBJ_FLAG_HIDDEN);
     if (g_fade) {
@@ -417,7 +431,8 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
     const lv_font_t *fb = fa_get(m->fontBody);
     lv_obj_t *root = parent ? parent : lv_obj_create(NULL);
     g_cinema_root = root;
-    g_bars_visible = 1;
+    __atomic_store_n(&g_bars_visible, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     g_paused = (ls_current() == LS_PAUSED) ? 1 : 0;
     g_cn_mode = 0;
     g_cn_suppress_click = 0;
@@ -572,7 +587,8 @@ void page_cinema_destroy(void)
         lv_timer_delete(g_fade);
         g_fade = NULL;
     }
-    g_bars_visible = 0;
+    __atomic_store_n(&g_bars_visible, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     g_top_h = 0;
     g_bot_h = 0;
     g_cn_mode = 0;
