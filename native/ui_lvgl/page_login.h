@@ -9,7 +9,8 @@ enum {
     LOGIN_VIEW_FAV_VID = 4,
     LOGIN_VIEW_CACHE = 5,
     LOGIN_VIEW_PGC = 6,
-    LOGIN_VIEW_FOLLOW = 7
+    LOGIN_VIEW_FOLLOW = 7,
+    LOGIN_VIEW_ABOUT = 8
 };
 
 void page_login_open_view(int view, int direct_from_home);

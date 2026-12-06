@@ -8,6 +8,14 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Os -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat
 set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -fno-exceptions -fno-rtti")
 add_compile_definitions(NDEBUG=1)
 
+# 自动同步 manifest.template.json 中的版本号至原生界面（关于页等）
+file(READ "${CMAKE_SOURCE_DIR}/../manifest.template.json" _MANIFEST_JSON)
+string(JSON APP_VERSION_STR ERROR_VARIABLE _VER_ERR GET "${_MANIFEST_JSON}" version)
+if(_VER_ERR OR NOT APP_VERSION_STR)
+    set(APP_VERSION_STR "1.0.5")
+endif()
+add_compile_definitions(APP_VERSION_STR="${APP_VERSION_STR}")
+
 # QuickJS 头（由 tools/build_so.sh 以 -DQJS_INC=<path> 传入；C-03 / C-11）
 if(DEFINED QJS_INC AND EXISTS "${QJS_INC}/quickjs.h")
     include_directories("${QJS_INC}")
