@@ -146,8 +146,10 @@ adb shell "tail -n 80 /userdisk/bilipen/debug.log"
 - **uClibc 符号约束**：禁止使用 `strdup` / `strndup`；新增系统库符号须核对设备固件支持并登记进 `tools/sym_whitelist.txt`；`libjsapi_bili_1001.so` 仅导出 `custom_init_jsapis`。
 - **分辨率与跨机型约束**：UI 与图标代码禁止硬编码分辨率常量；无 `libasound.so.2` 的 A6 Pro 严禁加载宿主 C++ `YAudioModule` / `YVolumeModule` / `YBluetoothModule`。
 - **图标规范**：`app_icon.png` 为纯脚本生成的 128×128 RGB PNG（无第三方素材版权风险），必须存在于 `.amr` 包内且不计入 `cert`。
-- **技术文档**：
-  - [`docs/HANDOFF_M0_TO_M1.md`](docs/HANDOFF_M0_TO_M1.md) — QuickJS C 模块契约与宿主底层逆向定案
-  - [`docs/m0-probe-report.md`](docs/m0-probe-report.md) — 屏幕坐标、音频后端与真机门禁实测记录
+- **技术文档**（详见 [`docs/README.md`](docs/README.md)）：
+  - [`docs/HANDOVER.md`](docs/HANDOVER.md) — 项目交接与维护手册（`v1.0.6` 全貌、版本演进与架构红线）
+  - [`docs/PLAYBACK_PIPELINE.md`](docs/PLAYBACK_PIPELINE.md) — 端到端播放与渲染管线详解（AVIO、音画同步、蓝牙/Type-C 路由与防外放熔断）
+  - [`docs/HANDOFF_M0_TO_M1.md`](docs/HANDOFF_M0_TO_M1.md) — QuickJS C 模块契约与跨机型固件逆向定案
+  - [`docs/m0-probe-report.md`](docs/m0-probe-report.md) — Y09 实机硬件探针证据与多机型基线对照
   - [`tools/toolchain.lock.md`](tools/toolchain.lock.md) — 交叉工具链与宿主环境锁定清单
   - [`native/third_party/VERSIONS.md`](native/third_party/VERSIONS.md) — 三方依赖版本与校验值清单

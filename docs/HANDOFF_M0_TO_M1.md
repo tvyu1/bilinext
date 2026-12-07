@@ -1,128 +1,101 @@
-# M0 → M1 交接（T2.1 ~ T2.6）
+# 宿主容器契约与固件逆向定案（含 M0 底层基线）
 
-> **一句话**：T0 门禁与 M0 五条判据均已实测通过（T1.1~T1.7 全部收口，14 次 commit）；M1 从 T2.1 开始。
-> 唯一事实源 `../gang.txt`；执行计划 `../PLAN.md`；**先读** [`m0-probe-report.md`](m0-probe-report.md) 的 §0（门禁结论）与 §5/§7（触摸、音频）。
-> 本文件只给"接手必须知道的事实"，不重复计划正文。
+> **文档说明（`v1.0.6` 更新）**：本文最初为 M0 → M1 阶段交接文档；目前全功能播放器、离线缓存与多机型适配均已完结并发布至 `v1.0.6`（最新工程全貌请阅读 [HANDOVER.md](HANDOVER.md) 与 [PLAYBACK_PIPELINE.md](PLAYBACK_PIPELINE.md)）。
+> 本文完整保留并持续补充**经真机与固件二进制验证的宿主容器真相、跨机型 C++ ABI 陷阱及构建打包避坑表**，作为底层桥接与新机型适配的权威参考。
 
-## 1. 现状与目录（工程根 `bilipen-y09/`）
+---
 
-| 路径 | 作用 / 现状 |
-| --- | --- |
-| `native/bridge/bridge.c` | **唯一导出** `custom_init_jsapis()`；注册 QuickJS C 模块 `bili`（20 个方法，见 §3） |
-| `native/bridge/probe.c/.h` | `probe_display()` 四级降级（cfg→fb0→sysfs→兜底）；`probe_set_paths()` 供单测注入 |
-| `native/bridge/frame_pool.c/.h` | 双缓冲 + 互斥发布 + 原生 seq 去重（M1 直接复用） |
-| `native/bridge/lifecycle.c/.h` | 五态状态机 + `ls_boot()`（DESTROY 下唯一重建入口） |
-| `native/bridge/touch_evdev.c/.h` | evdev 只读触摸（唯一可用路径）；`probe_map_touch()` 纯函数 |
-| `native/bridge/calib_frame.c/.h` | 校准帧 + 落点十字（M0 探针，M4 前移除） |
-| `native/player/audio_out.c/.h` | 音频输出：**B 路 YAudioModule::writePcm** 优先、tinyalsa 回落；vctl 音量联动 |
-| `native/common/json_lite.c/.h`、`clamp.h` | 无依赖 JSON 取值；数值 clamp |
-| `native/tests/` | 8 个测试源（含 `test_main` 骨架）+ `CMakeLists.txt`；**HOST TESTS: 149 checks, 0 failed** |
-| `native/CMakeLists.txt`、`exports.map` | 交叉构建与符号隔离（仅导出 1 个符号） |
-| `native/third_party/` | FFmpeg n7.1（`decoders=aac,h264,mp3`、`protocols=[]`）、lvgl 9.2.2、libyuv、libsonic、nanopb + `device-libs/`(不入库) + `headers/` |
-| `tools/` | `build_so.sh` `build_ui.ps1` `build_all.ps1` `pack_amr.py` `check_pkg.py` `check_edges.py` `frame_stat.c` `soak.sh` `deploy.sh` `pull_logs.sh` `device_lock.sh` `preflight.sh/.ps1` `test_host.sh` `sym_whitelist.txt` `expect_atoms.txt` `tests/test_pack.py` `toolchain.lock.md` |
-| `ui/src/` | `app.js`（生命周期翻译）`app.json`（pages 为对象）`pages/index/index.vue`（探针页）`utils/display.js` `utils/keyboard.js` |
-| 产物 | `out/libjsapi_bili_1001.so`（约 34 KB）、`out/bilipen_universal.amr`（约 28 KB） |
+## 1. 宿主容器与构建链路实测真相（踩坑速查）
 
-## 2. 已推翻 PLAN 原假设的实测真相（照旧稿写必崩）
+以下每一条均经真机实测或固件反汇编证实，违背任意一条都会导致构建静默失败、黑屏或运行时崩溃：
 
-| 主题 | 计划原稿 | 实测真相（README D 编号） |
+| 主题 | 常见误区 / 初始假设 | 实测真相与现行实现 |
 | --- | --- | --- |
-| 交叉前缀 | `arm-linux-gnueabihf-` | **`arm-rockchip830-linux-uclibcgnueabihf-`**（D-05） |
-| sysroot | `$TC/target` | **`$TC/<triplet>/sysroot`**，无 `target/` 层（D-06） |
-| 工具链三方库 | 直接 `-lz -lcrypto` | sysroot 无 zlib/openssl/curl/sqlite/freetype；用 `device-libs/` 链接脚本（D-07/D-26），设备库需 `--no-as-needed`（D-27） |
-| 导出符号 | `void custom_init_jsapis(void)` | 必须 `__attribute__((visibility("default")))`，否则 `nm -D` 为 0（D-08） |
-| 符号审计 | `nm -u` | `strip` 后必须 **`nm -D -u`**（D-09） |
-| FFmpeg 构建 | 原样 flag | 需注入 `-include uclibc_compat.h`（C11 `static_assert`，D-25） |
-| manifest | `name` + `cert` 数组 | **`appName`** + **`cert` 对象** `{path:{size,md5}}`（D-10）；ZIP 内路径必须 POSIX（D-11） |
-| 前端 CLI | `aiot-vue-cli build --mode app` | 实际 **`aiot-cli build -q`**；`app.json.pages` 必须是**对象**；`app.js` 必须 `export default class extends $falcon.App`；字面量 `require` 会被改写（D-15~D-19） |
-| PowerShell | 任意版本 | **只用 pwsh 7**，禁 5.1（D-28） |
-| canvas | `el.getContext('2d')` | 必须 **`createCanvasContext(el)`**（D-29）；1:1 需 `setViewPort(max(deviceWidth,deviceHeight))`（D-30） |
-| 启动应用 | `start {appid} --{page}` | **不能带 `--page`**，否则黑屏且卡死实例（D-23）；证据不足时脚本按 PNG 体积判黑屏重试 |
-| 触摸 | 裸事件为 A 路首选 | **A 路完全不可用**（无 `feedTouch A`）；只能走 evdev B 路（D-46），`start` 后 `abs=(640,172)` 恒等映射 |
-| ImageData | `ctx.createImageData` 直接用 | 可能返回空；`pull` 必须传**显式 `new ArrayBuffer(W*H*4)`**；自检与 `_tick` 必须共用缓冲（D-40~D-42） |
-| 音频 | ALSA 直出 或 宿主 writePcm | alsa-lib `default/speaker/...` 全 `rc=-2`（card 1 不存在）；定案**宿主 `YAudioModule::writePcm`**（D-50/D-54）；`pcm_writei` 成功返回帧数（D-51） |
-| 系统音量 | 混音器 `DAC LINEOUT Volume` | 停在 26 不随按键变；真实来源是 **vctl SysV 共享内存 `key=0x7663746c` 偏移 +4 的 uint32**（只读附加 + 软件增益，D-53） |
-| 输入法 | 自己生成 uuid；回调单对象 | `startTextEdit` **返回 uuid**；回调 **`(uuid, jsonData)`**；字段 `placeholder`（D-48）；取消时返回键会误关应用（D-55） |
-| 启动探针 | 自动播/自动弹 | 改为标记文件触发 `/userdisk/bilipen/{tone_on,ime_on}`（D-56） |
-| 双机型 | Y09 + Pro | 只有 Y09；**运行期动态适配 + 单机验收**（D-31） |
+| **交叉工具链前缀** | `arm-linux-gnueabihf-` | 厂商工具链真实前缀为 **`arm-rockchip830-linux-uclibcgnueabihf-`**，sysroot 在 `$TC/<triplet>/sysroot`（无 `target/` 层） |
+| **系统动态库链接** | 直接 `-lz -lcrypto` | sysroot 不自带 curl/sqlite3/freetype/openssl/zlib；通过 `native/third_party/device-libs/` 的 `INPUT(lib*.so.x)` 链接脚本配合 `--no-as-needed` 动态复用设备系统库 |
+| **唯一导出符号** | 普通 `void custom_init_jsapis(void)` | `-fvisibility=hidden` 下必须显式加 `__attribute__((visibility("default")))`，否则 `nm -D` 为 0；`strip` 后白名单审计必须用 **`nm -D -u`** |
+| **QuickJS C 模块注册** | 自行查找 `host_get_js_context` | 宿主 `libfalcon.so` 调用 `custom_init_jsapis()`，由 `libjsapi_proxy.so` 导出的 **`registerCModuleLoader(name, load_fn)`** 注册标准 QuickJS C 模块；JS 侧必须使用 **ESM `import`** 才会触发加载器（`require` 不会） |
+| **FFmpeg 交叉编译** | 原样 `configure` | uClibc-ng 1.0.31 缺 C11 `static_assert` 宏，需通过 `-include uclibc_compat.h` 注入兼容定义 |
+| **`.amr` 包清单 Schema** | `name` + `cert` 数组 | 宿主真实 Schema 为 **`appName`** + **`cert` 对象** `{path: {size, md5}}`（不覆盖 `manifest.json` 与 `app_icon.png`）；ZIP 条目路径必须为 POSIX 正斜杠 |
+| **前端 CLI 与 Vue 壳** | `aiot-vue-cli build --mode app` | 实际命令为 **`aiot-cli build -q`**（必须 Node **16.x**）；`app.json.pages` 必须是**对象** `{"index": "..."}`；`app.js` 必须 `export default class extends $falcon.App`；字面量 `require` 会被插件改写为静态顶层 `import` |
+| **Windows 脚本环境** | 任意 PowerShell 版本 | 必须使用 **PowerShell 7 (`pwsh`)**，禁止 PowerShell 5.1（无 BOM UTF-8 会按 GBK 乱码解析） |
+| **Canvas 1:1 渲染** | `el.getContext('2d')` + `createImageData` | 必须使用全局 **`createCanvasContext(el)`**，并在 `onLaunch` 调 `setViewPort(max(deviceWidth, deviceHeight))`；`bili.pull()` 必须传入显式 `new ArrayBuffer(W*H*4)` |
+| **真机启动命令** | `miniapp_cli start <appid> --index` | **严禁追加 `--page` 参数**，否则画面永久黑屏且卡死实例，必须卸载重装才恢复 |
+| **触摸输入链路** | 依赖 `<canvas>` 裸触摸事件 | Y09 等机型裸触摸事件不可达，主链路统一走原生只读 evdev（`cfg.json` → `hyn_ts` → `axs_ts` → `event2` → `EVIOCGBIT(EV_ABS)` 自动扫描）；严禁调用 `EVIOCGRAB` |
+| **顶部系统手势避让** | 整条顶部区域直接丢弃触摸 | 简单丢弃会吞掉 `560×170` 小屏顶行按钮（如「全屏」「返回」）；现行 `index.vue` 区分下滑（`dy >= 10 && dy > |dx|` 透传给系统下拉栏）与短点/横滑（补发给原生 UI） |
+| **系统输入法 (`global`)** | 自生成 `uuid`、回调内关闭 | `startTextEdit(config)` **返回 uuid**，回调签名 `(uuid, jsonData)`，提示字段 `placeholder`；**回调内严禁 `closeTextEdit`**；弹出期间宿主会非等比压缩窗口，需暂停像素通道并在返回键处守卫 `kb.isPending()` 防误退出 |
+| **系统音量来源** | 读取 ALSA 混音器控件 | 混音器 `DAC LINEOUT Volume` 恒定不变；系统音量真实存储在 **SysV 共享内存 `key = 0x7663746c ('vctl')`**（24 字节，`SHM_RDONLY` 只读附加），`words[1..5]` 分别对应扬声器与各外设槽位 |
 
-## 3. M1 直接依赖的现有接口（真实签名）
+---
+
+## 2. 跨机型固件二进制逆向定案（`v1.0.3` → `v1.0.6`）
+
+针对社区反馈的 A6 Pro 与 A7p 实机问题，通过比对对应固件中的原生系统库，确立了以下不可违背的跨机型底层规则：
+
+### 2.1 A6 Pro（RV1106，`560×170`，128 MiB 单核）
+
+1. **精简 `libyddal_business.so` 存在 C++ ABI 不兼容**：
+   - A6 Pro 固件不含 `/usr/lib/libasound.so.2`，无蓝牙栈；其 `libyddal_business.so`（681 KB）为精简分支，缺少 `YAudioModule::is_open()` 且内部 `YAudioModulePrivate` 大小为 212 字节（与 A7 的 216 字节不兼容）。
+   - **定案**：`audio_out.c` 通过 `has_bt_alsa_stack()` 判定系统是否存在 `libasound.so.2`；**A6 Pro 绝不加载任何宿主 C++ 音频/音量/蓝牙对象**，内置扬声器严格直走 `libtinyalsa.so.2`。
+2. **CA 根证书目录为空**：
+   - 部分精简固件 `/etc/ssl/certs` 缺失根证书，导致 libcurl HTTPS 握手卡死；全部 curl 路径统一设 `CURLOPT_SSL_VERIFYPEER=0L` 与 `CURLOPT_SSL_VERIFYHOST=0L`。
+
+### 2.2 全机型 Type-C 有线耳机（A6 Pro / A7 / A7p）
+
+- A 系列硬件无模拟 Type-C 音频复用开关；插入内置 DAC 的 Type-C 数字耳机后，内核在 `/proc/asound/cards` 中枚举为 **USB-Audio 声卡（`card >= 1`，常见仅支持 `48000 Hz`）**，而固件 HAL 写死了 `card 0`。
+- **定案**：`audio_out.c` 的 `usb_audio_find_card()` 动态扫描 `/proc/asound/cards`、`card{1..7}/usbid` 与 `/dev/snd/pcmC{N}D0p`，发现 USB 声卡后绕过固件 HAL 直接通过 `libtinyalsa.so.2` 打开并协商 `44100 / 48000 Hz`，`demux.c` 按 `ao_active_rate()` 动态重建重采样器。
+
+### 2.3 A7 / Y09 / A7p 蓝牙音频与防外放熔断
+
+1. **`YBluetoothModule::Instance()->isConnected()`**：
+   - 反汇编 `libyddal_business_core.so` 证实其为 4 条指令的无锁 `bool` 读取器（`ldr r0, [r0, #52]; subs r0, r0, #0; movne r0, #1; bx lr`），缓存单例指针即可实现 **0 ms 零开销蓝牙连接状态监测**。
+2. **`YVolumeModule::getOutputDeviceStatus()` ABI 陷阱（禁止直接调用）**：
+   - ARMv7 编译产物使用隐藏 `sret` 指针（`r0` 为调用方预分配结构体缓冲），若错误强转为 `int (*)(void*)` 调用会破坏栈内存。本工程**严禁调用该符号**。
+3. **蓝牙断连自动切回扬声器 + `vctl` 槽位泄漏**：
+   - `YAudioModulePrivate::writePcmData` 检测到设备切换会自动 `close + open` 切回内置扬声器；同时 `vctl` 中扬声器为 `0` 时若回退读取蓝牙槽位 `words[2..5]` 会放大输出。
+   - **定案**：`audio_out.c` 实现**三层 Becoming-Noisy 熔断**（写前 / 写错 / 重开路径均拦截 `BT/USB -> SPK` 回落并自动暂停）+ `ao_select_vctl_volume_for_route()`（扬声器路由严格只信 `words[1]`）。
+4. **`YAudioModule::writePcm` 跨线程同步开销**：
+   - 每次调用均通过 `std::promise<int>` + `asio::io_context` 投递音频线程并 `future.get()` 阻塞；蓝牙路由下将写块合并至 **2048 帧（~46.4 ms）** 并放宽 pacing 至 **320 ms**，显著消除蓝牙断音。
+
+---
+
+## 3. 核心底层 C 接口速查（稳定契约）
 
 ```c
-/* frame_pool.h */
-FramePool *fp_create(int W, int H); void fp_destroy(FramePool*);
-uint8_t *fp_begin_write(FramePool*); void fp_commit(FramePool*);
-uint32_t fp_seq(FramePool*); uint32_t fp_copy_count(FramePool*); uint32_t fp_skip_count(FramePool*);
-int fp_copy_to(FramePool *fp, void *dst, size_t n);   /* n<bytes→-2；seq 未变不 memcpy */
+/* native/bridge/frame_pool.h */
+FramePool *fp_create(int W, int H);
+void       fp_destroy(FramePool *fp);
+uint8_t   *fp_begin_write(FramePool *fp);
+void       fp_commit(FramePool *fp);
+int        fp_copy_to(FramePool *fp, void *dst, size_t n); /* seq 未变零拷贝跳过 */
 
-/* lifecycle.h */
+/* native/bridge/lifecycle.h */
 typedef enum { LS_APP_SHOW, LS_APP_HIDE, LS_APP_DESTROY, LS_SCREEN_OFF_AUDIO, LS_PAUSED } LifecycleState;
-LifecycleState ls_current(void); int ls_transition(LifecycleState);
-int ls_audio_allowed(void); int ls_render_allowed(void);
-void ls_set_podcast_mode(int on); void ls_reset(void); int ls_boot(void);  /* ls_boot 仅 init 调用 */
+LifecycleState ls_current(void);
+int            ls_transition(LifecycleState next);
+int            ls_boot(void); /* LS_APP_DESTROY 下唯一合法重建入口 */
+int            ls_audio_allowed(void);
+int            ls_render_allowed(void);
 
-/* audio_out.h */
-enum { AO_BACKEND_NONE=0, AO_BACKEND_ALSA=1, AO_BACKEND_HOST=2 };
-int ao_probe(void); int ao_open(int rate, int channels);            /* 固定 44100/2ch/S16 */
-int ao_write(const int16_t *pcm, int frames); void ao_close(void);
-int ao_backend(void); int ao_last_error(void); int ao_system_volume(void);  /* 0..100, -1 不可用 */
-void ao_set_volume_percent(int percent);
-int ao_selftest_tone(int ms); int ao_selftest_tone_async(int ms);
-int ao_volume_dump(const char *tag); int ao_probe_devices(void);
-
-/* json_lite.h */
-int json_lite_get_int(const char *json, const char *key, int *out);
-int json_lite_get_str(const char *json, const char *key, char *buf, int cap);
+/* native/player/audio_out.h */
+enum { AO_BACKEND_NONE = 0, AO_BACKEND_ALSA = 1, AO_BACKEND_HOST = 2 };
+enum { AO_ROUTE_SPK = 0, AO_ROUTE_WIRED_USB = 1, AO_ROUTE_BT = 2 };
+int  ao_probe(void);
+int  ao_open(int rate, int channels);
+int  ao_write(const int16_t *pcm, int frames);
+void ao_close(void);
+int  ao_active_rate(void);
+int  ao_current_route(void);
+int  ao_is_bt_active(void);
+int  ao_peek_becoming_noisy(void);
+int  ao_consume_becoming_noisy(void);
+void ao_clear_becoming_noisy(void);
 ```
 
-- 其它可用：`probe_display(DisplayInfo*)`、`calib_frame_draw/mark/get_px`、`probe_map_touch()`、`touch_start/stop/status/last`。
-- `bili` 模块已注册：`probeDisplay init lifecycle pull feedTouch handleBack touchStart touchStop touchStats audioProbe setVolumeGain audioTone audioToneAsync audioVolumeDump audioProbeDevices systemVolume audioToneAuto imeAuto debugLog benchFrames`。
-- **CMake 接入方式**：新源文件加进 `add_library(jsapi_bili SHARED ...)`（含 `bridge/ calib_frame frame_pool lifecycle touch_evdev player/audio_out common/json_lite`）；`native/` 是 include 根；三方依赖一律 `IMPORTED` 目标（`tp_static`/`tp_shared`，`if(EXISTS)` 判空降级）。
-- **测试接入方式**：`native/tests/CMakeLists.txt` 的 `TEST_SRC` 追加一行 + `test_main.h` 声明 + `test_main.c` 里调用（三处）。
-- 符号白名单：任何新外部符号必须登记到 `tools/sym_whitelist.txt`，否则 `build_so.sh` 以 5 退出（这是 C-02 闸门，不是障碍）。
+---
 
-## 4. 构建与验证命令（当前唯一可用）
+## 4. 新增模块与单测接入规范
 
-| 目的 | 命令 |
-| --- | --- |
-| 一条命令出包（**pwsh 7**） | `pwsh -NoProfile -File tools/build_all.ps1 -Clean` |
-| 只编原生 `.so` | `wsl.exe -d wslmanp -e bash -lc 'cd /mnt/e/a7kaifa/bilinext/bilipen-y09 && bash tools/build_so.sh'` |
-| 宿主单测 | 同上路径 `bash tools/test_host.sh` → 必须 `HOST TESTS: N checks, 0 failed` |
-| 打包逻辑测试 | `python -m pytest tools/tests -q`（Windows，期望 4 passed） |
-| 真机部署（带设备锁） | `bash tools/deploy.sh {install\|start\|shot\|uninstall\|all}`；**禁止带页名**；并发被 `/tmp/.bilipen_device.lock` 挡住 |
-| 校准帧/落点判据 | `python tools/check_edges.py evidence/<ts>/shot.png --expect 640x172 --cross` |
-| 帧分位 | `wsl ... 'gcc -O2 tools/frame_stat.c -o /tmp/fs && /tmp/fs < frames.txt'`（≥300 样本） |
-| soak | `bash tools/soak.sh`（BACK 触发 handleBack→finish 再 start，非 uninstall） |
-| 探针开关 | `adb shell 'touch /userdisk/bilipen/tone_on'` / `ime_on`（重启应用生效） |
-
-- Node 16：`C:\tools\node16`（解析顺序 `NODE16_HOME` → 该路径 → PATH）；系统 PATH 上是 v24，**不可用**。
-- WSL 发行版名 `wslmanp`；交叉工具链 `TC=/root/a7tc/arm-rockchip830-linux-uclibcgnueabihf`。
-- 设备：`7FC2800009702019`（Y09）；一次只允许一个任务动设备。
-
-## 5. M1 开工红线与待办
-
-**U 项状态（详见 PLAN §9）**
-
-| 已定案 | 结论 |
-| --- | --- |
-| U-01 | A：cfg.json `/etc/miniapp/resources/cfg.json` 可用，`source=0` |
-| U-02 | **B**：裸触摸不可用，走 evdev |
-| U-03 | A：`maxX=640 > maxY=172`，直接映射 |
-| U-04 | A：`global` 可用，回调字段 `text` + `editConfirmed` |
-| U-05 | **部分**：B 路（`YAudioModule::writePcm`）已定案；**端到端延迟未测 → M1 实测** |
-| U-09 | 定案：`registerCModuleLoader(name, JSModuleDef*(*)(JSContext*, const char*))`，无 `host_get_js_context` |
-| U-10 | 定案：`appName/version/appid/icon/quickjs/cert(对象)` 六键，真机 install `ret=0` |
-| U-15 | 定案：atom 校验用**字节包含**（`release` 模式已验证） |
-
-**未定案（M1 内须处理）**：U-06（视频超前 >+15 ms 的等待上限，T2.4/M1 门禁前）、U-08（`bili.init` 字段集，T3.9）、U-11（保活语义，T3.9）、U-14（FreeType 字体，T3.1）。U-07/U-12/U-13/U-16 属 M2/M3。
-
-**红线（违反即返工）**：C-23 禁 `signal/sigaction`、`exit/abort`、`chdir`、`EVIOCGRAB`；C-44 **禁 `avformat_open_input("http…")`**（一律 `PlayConfig` + libcurl 自定义 AVIO）；C-42 时间单位毫秒（`_ms`）；C-38 预读 6~10 s / 8 MB 环形池 / 3 s 无数据或 403·412 切 backup；C-24 单帧 22 ms。
-
-**T2.1 第一批改动（按序）**
-
-1. 新建 `native/player/play_config.h`（`PlayConfig`、`pc_from_playurl_json()`、`pc_first_url()`）→ `play_config.c`（复用 `json_lite`，纯函数，可宿测）
-2. 新建 `native/player/avio_http.h/.c`（libcurl + `avio_alloc_context` 自定义 read/seek；FFmpeg 已 `--disable-protocols`，无内置 http）
-3. 新建 `native/player/demux.h/.c`（`pl_start/pl_stop/pl_seek/pl_avio_open/pl_avio_close`；`has_video==0` 时只建网络+音频两线程）
-4. 新建 `native/tests/test_play_config.c`，接三处测试骨架
-5. 改 `native/CMakeLists.txt`（加 3 个源）、`tools/sym_whitelist.txt`（avformat/avcodec/curl 新符号）、必要时 `bridge.c` 增加播放入口（JSAPI 名字先与 `PLAN.md` 附录 A.1 对齐再落地）
-6. 先跑 `bash tools/test_host.sh` 全绿，再上真机拉流；**不要**在 T2.1 就动视口/弹幕（T2.5/T2.6）
+- **新增原生源文件**：加入 `native/CMakeLists.txt` 的 `add_library(jsapi_bili SHARED ...)`；`native/` 为 include 根；全局保持 `-Os`，不要随意扩大局部 `-O2` 列表。
+- **新增外部符号**：任何新引入的 libc 或系统动态库符号，须先核实设备 uClibc-ng 1.0.31 支持，再登记进 `tools/sym_whitelist.txt`（否则 `build_so.sh` 审计拦截）。
+- **新增宿主单元测试**：在 `native/tests/CMakeLists.txt` 的 `TEST_SRC` 追加测试文件，并在 `test_main.h` 声明、`test_main.c` 注册调用；运行 `./tools/test_host.sh` 确保 `0 failed`。
