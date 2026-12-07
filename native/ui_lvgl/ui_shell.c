@@ -425,7 +425,14 @@ int ui_current(void)
 
 int ui_handle_back(void)
 {
-    if (g_cur == PAGE_PODCAST || g_cur == PAGE_CINEMA) {
+    if (g_cur == PAGE_PODCAST) {
+        pg_podcast_exit();
+#ifdef HOST_TEST
+        if (g_cur == PAGE_PODCAST) ui_show(PAGE_PLAYER);
+#endif
+        return 1;
+    }
+    if (g_cur == PAGE_CINEMA) {
         ui_show(PAGE_PLAYER);
         return 1;
     }

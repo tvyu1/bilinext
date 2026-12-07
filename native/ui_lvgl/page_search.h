@@ -24,7 +24,9 @@ void pg_search_set_pills(const char *header, const char * const *labels,
                          const char * const *kws, int n, int is_suggest);
 void pg_search_set_typed_results(int kind, const BsSearchResultItem *items, int n,
                                  int append, int has_more, int sort_idx, const char *err);
-void pg_search_apply_cover(int idx, const uint8_t *bgra, int w, int h);
+int  pg_search_apply_cover(int idx, const uint8_t *bgra, int w, int h);
+void pg_search_visible_range(int *first_out, int *last_out);
+int  pg_search_has_cover(int idx);
 void pg_search_show_discovery(int clear_kw);
 void pg_search_reset_scroll(void);
 void pg_search_restore_scroll(void);

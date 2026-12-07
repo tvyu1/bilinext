@@ -33,12 +33,30 @@ static void ao_log(const char *fmt, ...)
  * 与请求值一致才认定布局正确；否则换"前置字段"变体重试一次（ABI 差异实测兜底）。
  * ============================================================ */
 typedef struct ta_pcm ta_pcm;
+typedef struct ta_pcm_params ta_pcm_params;
 
 typedef ta_pcm *(*ta_open_fn)(unsigned int card, unsigned int device, unsigned int flags, void *config);
 typedef int (*ta_writei_fn)(ta_pcm *pcm, const void *data, unsigned int frames);
 typedef int (*ta_close_fn)(ta_pcm *pcm);
 typedef unsigned int (*ta_get_u_fn)(const ta_pcm *pcm);
 typedef int (*ta_is_ready_fn)(const ta_pcm *pcm);
+typedef const char *(*ta_get_err_fn)(const ta_pcm *pcm);
+typedef ta_pcm_params *(*ta_params_get_fn)(unsigned int card, unsigned int device, unsigned int flags);
+typedef void (*ta_params_free_fn)(ta_pcm_params *params);
+typedef unsigned int (*ta_params_mm_fn)(const ta_pcm_params *params, int param);
+typedef int (*ta_params_fmt_fn)(const ta_pcm_params *params, int format);
+
+enum {
+    TA_PARAM_CHANNELS    = 5,
+    TA_PARAM_RATE        = 6,
+    TA_PARAM_PERIOD_SIZE = 8,
+    TA_PARAM_PERIODS     = 10
+};
+
+enum {
+    TA_FMT_S16_LE = 0,
+    TA_FMT_S32_LE = 1
+};
 
 typedef struct {
     void *lib;
@@ -48,6 +66,12 @@ typedef struct {
     ta_get_u_fn get_rate;
     ta_get_u_fn get_channels;
     ta_is_ready_fn is_ready;
+    ta_get_err_fn get_error;
+    ta_params_get_fn params_get;
+    ta_params_free_fn params_free;
+    ta_params_mm_fn params_min;
+    ta_params_mm_fn params_max;
+    ta_params_fmt_fn params_fmt_test;
 } ta_bind;
 
 /* 全局状态 */
@@ -67,6 +91,9 @@ static int g_channels = 2;
 static int g_active_route = AO_ROUTE_SPK;
 static int g_armed_route = AO_ROUTE_SPK;
 static int g_active_usb_card = -1;
+static int g_active_usb_dev = 0;
+static int g_failed_usb_card = -1;
+static int g_analog_hint_logged = 0;
 static int g_becoming_noisy = 0;
 
 static long long mono_ms_now(void)
@@ -93,7 +120,9 @@ static int has_bt_alsa_stack(void)
 static ta_bind g_ta;
 static ta_pcm *g_ta_pcm;
 static int g_ta_layout = 0;      /* 0=经典布局 1=前置 0x18 变体 */
-static unsigned g_ta_flags = 0;  /* 0=PCM_OUT */
+static unsigned g_ta_flags = 0;  /* 恒为 0=PCM_OUT（严禁使用 0x10000000 PCM_IN） */
+static int g_ta_hw_channels = 2;
+static int g_ta_hw_fmt = TA_FMT_S16_LE;
 
 /* 68 字节留白：兼容比经典 36 字节更长的结构体（多出的字段保持 0）。 */
 typedef struct {
@@ -105,23 +134,24 @@ static void cfg_set_u32(ta_cfg_bytes *c, int off, unsigned int v)
     memcpy(&c->raw[off], &v, 4);
 }
 
-static void cfg_fill(ta_cfg_bytes *c, int layout, unsigned ch, unsigned rate, unsigned period, unsigned periods)
+static void cfg_fill(ta_cfg_bytes *c, int layout, unsigned ch, unsigned rate,
+                     unsigned period, unsigned periods, unsigned fmt)
 {
     memset(c, 0, sizeof *c);
     if (layout == 0) {
-        /* 经典 tinyalsa：channels, rate, period_size, period_count, format(=0 S16_LE) */
+        /* 经典 tinyalsa：channels, rate, period_size, period_count, format */
         cfg_set_u32(c, 0, ch);
         cfg_set_u32(c, 4, rate);
         cfg_set_u32(c, 8, period);
         cfg_set_u32(c, 12, periods);
-        cfg_set_u32(c, 16, 0); /* PCM_FORMAT_S16_LE */
+        cfg_set_u32(c, 16, fmt);
     } else {
-        /* 变体：前 0x14 字节属于其它字段，channels 在 0x14、rate 在 0x18（逆向报告"rate 在配置结构 +0x18"） */
+        /* 变体：前 0x14 字节属于其它字段，channels 在 0x14、rate 在 0x18 */
         cfg_set_u32(c, 0x14, ch);
         cfg_set_u32(c, 0x18, rate);
         cfg_set_u32(c, 0x1c, period);
         cfg_set_u32(c, 0x20, periods);
-        cfg_set_u32(c, 0x24, 0);
+        cfg_set_u32(c, 0x24, fmt);
     }
 }
 
@@ -140,6 +170,12 @@ static int ta_load(void)
     g_ta.get_rate = (ta_get_u_fn)dlsym(g_ta.lib, "pcm_get_rate");
     g_ta.get_channels = (ta_get_u_fn)dlsym(g_ta.lib, "pcm_get_channels");
     g_ta.is_ready = (ta_is_ready_fn)dlsym(g_ta.lib, "pcm_is_ready");
+    g_ta.get_error = (ta_get_err_fn)dlsym(g_ta.lib, "pcm_get_error");
+    g_ta.params_get = (ta_params_get_fn)dlsym(g_ta.lib, "pcm_params_get");
+    g_ta.params_free = (ta_params_free_fn)dlsym(g_ta.lib, "pcm_params_free");
+    g_ta.params_min = (ta_params_mm_fn)dlsym(g_ta.lib, "pcm_params_get_min");
+    g_ta.params_max = (ta_params_mm_fn)dlsym(g_ta.lib, "pcm_params_get_max");
+    g_ta.params_fmt_test = (ta_params_fmt_fn)dlsym(g_ta.lib, "pcm_params_format_test");
     if (!g_ta.open || !g_ta.writei || !g_ta.close) {
         ao_log("[T1.6] tinyalsa 符号不全");
         dlclose(g_ta.lib);
@@ -149,67 +185,167 @@ static int ta_load(void)
     return 0;
 }
 
-/* 尝试打开一块指定 (card, dev) 的 tinyalsa 设备并校验布局 */
-static int ta_try_open_card(unsigned card, unsigned dev, unsigned ch, unsigned rate)
+static unsigned clamp_u32(unsigned v, unsigned lo, unsigned hi)
+{
+    if (lo > 0u && v < lo) return lo;
+    if (hi > 0u && hi >= lo && v > hi) return hi;
+    return v;
+}
+
+/* 尝试打开一块指定 (card, dev) 的 tinyalsa 播放设备（严禁使用 PCM_IN=0x10000000），
+ * 结合 pcm_params_get 自动协商 period_size / period_count / channels / format。 */
+static int ta_try_open_card(unsigned card, unsigned dev, unsigned req_ch, unsigned rate, int *hw_ch_out)
 {
     char devnode[48];
     ta_cfg_bytes cfg;
-    unsigned flags_set[2];
-    int li, fi;
+    unsigned min_ps = 0u, max_ps = 0u, min_pc = 0u, max_pc = 0u;
+    unsigned min_ch = 0u, max_ch = 0u, min_rt = 0u, max_rt = 0u;
+    int fmt_s16 = 1, fmt_s32 = 0;
 
     snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%uD%up", card, dev);
     if (access(devnode, R_OK | W_OK) != 0) return -1;
 
-    flags_set[0] = 0x00000000u;      /* 经典 PCM_OUT */
-    flags_set[1] = 0x10000000u;      /* 逆向报告里 HAL 用的方向位 */
-
-    for (li = 0; li < 2; li++) {
-        for (fi = 0; fi < 2; fi++) {
-            static const unsigned k_periods[2] = { 1024u, 512u };
-            int pi;
-            for (pi = 0; pi < 2; pi++) {
-                ta_pcm *p;
-                cfg_fill(&cfg, li, ch, rate, k_periods[pi], 4u);
-                p = g_ta.open(card, dev, flags_set[fi], &cfg);
-                if (!p) continue;
-                if (g_ta.is_ready && !g_ta.is_ready(p)) {
-                    g_ta.close(p);
-                    continue;
-                }
-                /* 布局自证：读回的 rate/channels 必须与请求一致 */
-                if (g_ta.get_rate && g_ta.get_channels) {
-                    unsigned r = g_ta.get_rate(p);
-                    unsigned c = g_ta.get_channels(p);
-                    if (r != rate || c != ch) {
-                        ao_log("[T1.6] card%u dev%u layout%d flag0x%x 打开成功但读回 rate=%u ch=%u（不符），跳过",
-                               card, dev, li, flags_set[fi], r, c);
-                        g_ta.close(p);
-                        continue;
-                    }
-                }
-                g_ta_pcm = p;
-                g_ta_layout = li;
-                g_ta_flags = flags_set[fi];
-                ao_log("[T1.6] tinyalsa 打开成功 card=%u dev=%u layout=%d flags=0x%x period=%u %uHz/%uch",
-                       card, dev, li, flags_set[fi], k_periods[pi], rate, ch);
-                return 0;
+    if (g_ta.params_get && g_ta.params_free && g_ta.params_min && g_ta.params_max) {
+        ta_pcm_params *pm = g_ta.params_get(card, dev, 0u /* PCM_OUT */);
+        if (pm) {
+            min_rt = g_ta.params_min(pm, TA_PARAM_RATE);
+            max_rt = g_ta.params_max(pm, TA_PARAM_RATE);
+            min_ch = g_ta.params_min(pm, TA_PARAM_CHANNELS);
+            max_ch = g_ta.params_max(pm, TA_PARAM_CHANNELS);
+            min_ps = g_ta.params_min(pm, TA_PARAM_PERIOD_SIZE);
+            max_ps = g_ta.params_max(pm, TA_PARAM_PERIOD_SIZE);
+            min_pc = g_ta.params_min(pm, TA_PARAM_PERIODS);
+            max_pc = g_ta.params_max(pm, TA_PARAM_PERIODS);
+            if (g_ta.params_fmt_test) {
+                fmt_s16 = g_ta.params_fmt_test(pm, TA_FMT_S16_LE) ? 1 : 0;
+                fmt_s32 = g_ta.params_fmt_test(pm, TA_FMT_S32_LE) ? 1 : 0;
+            }
+            g_ta.params_free(pm);
+            if (min_rt > 0u && max_rt >= min_rt && (rate < min_rt || rate > max_rt)) {
+                return -1;
             }
         }
+    }
+
+    unsigned ch_list[2];
+    int nch = 0;
+    unsigned pref_ch = (req_ch == 1u) ? 1u : 2u;
+    if (min_ch == 0u || max_ch == 0u || (pref_ch >= min_ch && pref_ch <= max_ch)) {
+        ch_list[nch++] = pref_ch;
+    }
+    unsigned alt_ch = (pref_ch == 2u) ? 1u : 2u;
+    if (min_ch == 0u || max_ch == 0u || (alt_ch >= min_ch && alt_ch <= max_ch)) {
+        if (card >= 1u || nch == 0) ch_list[nch++] = alt_ch;
+    }
+    if (nch == 0) ch_list[nch++] = pref_ch;
+
+    unsigned fmt_list[2];
+    int nfmt = 0;
+    if (fmt_s16) fmt_list[nfmt++] = TA_FMT_S16_LE;
+    if (fmt_s32 && (!fmt_s16 || card >= 1u)) fmt_list[nfmt++] = TA_FMT_S32_LE;
+    if (nfmt == 0) fmt_list[nfmt++] = TA_FMT_S16_LE;
+
+    static const unsigned k_base_ps[5] = { 1024u, 512u, 480u, 960u, 256u };
+    static const unsigned k_base_pc[3] = { 4u, 2u, 8u };
+
+    unsigned ps_list[6];
+    int nps = 0;
+    for (int i = 0; i < 5; i++) {
+        unsigned v = clamp_u32(k_base_ps[i], min_ps, max_ps);
+        int dup = 0;
+        for (int j = 0; j < nps; j++) if (ps_list[j] == v) { dup = 1; break; }
+        if (!dup && v > 0u) ps_list[nps++] = v;
+    }
+    if (nps == 0) ps_list[nps++] = 1024u;
+
+    unsigned pc_list[4];
+    int npc = 0;
+    for (int i = 0; i < 3; i++) {
+        unsigned v = clamp_u32(k_base_pc[i], min_pc, max_pc);
+        int dup = 0;
+        for (int j = 0; j < npc; j++) if (pc_list[j] == v) { dup = 1; break; }
+        if (!dup && v > 0u) pc_list[npc++] = v;
+    }
+    if (npc == 0) pc_list[npc++] = 4u;
+
+    const char *last_err = NULL;
+    for (int fi = 0; fi < nfmt; fi++) {
+        for (int ci = 0; ci < nch; ci++) {
+            for (int pci = 0; pci < npc; pci++) {
+                for (int psi = 0; psi < nps; psi++) {
+                    for (int li = 0; li < 2; li++) {
+                        ta_pcm *p;
+                        cfg_fill(&cfg, li, ch_list[ci], rate, ps_list[psi], pc_list[pci], fmt_list[fi]);
+                        p = g_ta.open(card, dev, 0u /* PCM_OUT */, &cfg);
+                        if (!p) continue;
+                        if (g_ta.is_ready && !g_ta.is_ready(p)) {
+                            if (g_ta.get_error) last_err = g_ta.get_error(p);
+                            g_ta.close(p);
+                            continue;
+                        }
+                        if (g_ta.get_rate && g_ta.get_channels) {
+                            unsigned r = g_ta.get_rate(p);
+                            unsigned c = g_ta.get_channels(p);
+                            if (r != rate || c != ch_list[ci]) {
+                                ao_log("[T1.6] card%u dev%u layout%d 打开但读回 rate=%u ch=%u(期望 %u/%u)，跳过",
+                                       card, dev, li, r, c, rate, ch_list[ci]);
+                                g_ta.close(p);
+                                continue;
+                            }
+                        }
+                        g_ta_pcm = p;
+                        g_ta_layout = li;
+                        g_ta_flags = 0u;
+                        g_ta_hw_channels = (int)ch_list[ci];
+                        g_ta_hw_fmt = (int)fmt_list[fi];
+                        if (hw_ch_out) *hw_ch_out = g_ta_hw_channels;
+                        ao_log("[T1.6] tinyalsa 打开成功 card=%u dev=%u layout=%d fmt=%u ps=%u pc=%u %uHz/%uch",
+                               card, dev, li, fmt_list[fi], ps_list[psi], pc_list[pci], rate, ch_list[ci]);
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    if (last_err && last_err[0]) {
+        ao_log("[T1.6] tinyalsa card=%u dev=%u %uHz 打开失败: %s", card, dev, rate, last_err);
     }
     return -1;
 }
 
-/* 尝试在指定 (card, dev) 上按请求采样率及 48000/44100 协商打开 tinyalsa（兼容仅支持 48kHz 的 Type-C USB DAC） */
+/* 尝试在指定 (card, dev) 上协商采样率打开 tinyalsa（USB 声卡优先 48000 Hz，兼容仅 48kHz 的 Type-C DAC） */
 static int ta_try_open_card_negotiate(unsigned card, unsigned dev, unsigned ch, unsigned pref_rate, int *actual_rate_out)
 {
-    unsigned rates[3];
+    unsigned rates[4];
     int nr = 0, i;
-    rates[nr++] = pref_rate > 0 ? pref_rate : 44100u;
-    if (rates[0] != 48000u) rates[nr++] = 48000u;
-    if (rates[0] != 44100u) rates[nr++] = 44100u;
+    if (card >= 1u) {
+        rates[nr++] = 48000u;
+        if (pref_rate > 0u && pref_rate != 48000u) rates[nr++] = pref_rate;
+        if (pref_rate != 44100u) rates[nr++] = 44100u;
+    } else {
+        rates[nr++] = pref_rate > 0u ? pref_rate : 44100u;
+        if (rates[0] != 48000u) rates[nr++] = 48000u;
+        if (rates[0] != 44100u) rates[nr++] = 44100u;
+    }
+
+    /* 若硬件仅支持非常规采样率（如 32k/96k），通过 pcm_params_get 补充候选 */
+    if (g_ta.params_get && g_ta.params_free && g_ta.params_min && g_ta.params_max) {
+        ta_pcm_params *pm = g_ta.params_get(card, dev, 0u);
+        if (pm) {
+            unsigned lo = g_ta.params_min(pm, TA_PARAM_RATE);
+            unsigned hi = g_ta.params_max(pm, TA_PARAM_RATE);
+            g_ta.params_free(pm);
+            if (lo > 0u && hi >= lo && nr < 4) {
+                unsigned clamped = clamp_u32(48000u, lo, hi);
+                int dup = 0;
+                for (i = 0; i < nr; i++) if (rates[i] == clamped) { dup = 1; break; }
+                if (!dup) rates[nr++] = clamped;
+            }
+        }
+    }
 
     for (i = 0; i < nr; i++) {
-        if (ta_try_open_card(card, dev, ch, rates[i]) == 0) {
+        if (ta_try_open_card(card, dev, ch, rates[i], NULL) == 0) {
             if (actual_rate_out) *actual_rate_out = (int)rates[i];
             return 0;
         }
@@ -228,50 +364,96 @@ static int ta_try_open_speaker(unsigned ch, unsigned rate, int *actual_rate_out)
     return -1;
 }
 
-/* 动态探测已插入的 Type-C 数字耳机（USB Audio 声卡，支持卡号漂移与热插拔）。 */
-static int usb_audio_find_card(int force)
+/* 在指定声卡上查找首个可写播放节点 pcmC<c>D<0..3>p */
+static int usb_find_playback_dev_on_card(int card)
+{
+    for (int d = 0; d <= 3; d++) {
+        char devnode[48];
+        snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%dD%dp", card, d);
+        if (access(devnode, R_OK | W_OK) == 0) return d;
+    }
+    return -1;
+}
+
+/* 动态探测已插入的 Type-C 数字耳机（USB Audio 声卡，支持多卡与 D0p..D3p 节点；
+ * 热路径优化：
+ * 1) 当前已走 USB 耳机时，仅对活跃节点做单次 access() 实时监测拔出，零 fopen 抖动；
+ * 2) 非 USB 态按 1000ms 节流探测，避免每 200ms 在音频热路径持锁扫描 /proc/asound/cards。 */
+static int usb_audio_find_card_dev(int force, int *dev_out)
 {
     static long long s_last_ms = 0;
     static int s_cached_card = -1;
+    static int s_cached_dev = 0;
     long long now = mono_ms_now();
-    if (!force && s_last_ms && now - s_last_ms < 200) {
+    int active_route = __atomic_load_n(&g_active_route, __ATOMIC_ACQUIRE);
+
+    if (!force && active_route == AO_ROUTE_WIRED_USB && g_active_usb_card >= 1) {
+        if (s_last_ms && now - s_last_ms < 200) {
+            if (dev_out) *dev_out = g_active_usb_dev;
+            return g_active_usb_card;
+        }
+        s_last_ms = now;
+        char devnode[48];
+        snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%dD%dp", g_active_usb_card, g_active_usb_dev);
+        if (access(devnode, F_OK) == 0) {
+            s_cached_card = g_active_usb_card;
+            s_cached_dev = g_active_usb_dev;
+            if (dev_out) *dev_out = g_active_usb_dev;
+            return g_active_usb_card;
+        }
+        /* 活跃 USB 节点消失：立即穿透到全量扫描并触发断连检测 */
+    } else if (!force && s_last_ms && now - s_last_ms < 1000) {
+        if (dev_out) *dev_out = s_cached_dev;
         return s_cached_card;
     }
     s_last_ms = now;
 
     int found = -1;
+    int found_dev = 0;
+    unsigned int proc_mask = 0u;
     FILE *f = fopen("/proc/asound/cards", "rb");
     if (f) {
         char buf[1024];
         size_t n = fread(buf, 1, sizeof buf - 1, f);
         fclose(f);
         buf[n] = '\0';
-        int c = ao_parse_usb_card_from_proc(buf);
-        if (c >= 1) {
-            char devnode[48];
-            snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%dD0p", c);
-            if (access(devnode, R_OK | W_OK) == 0) {
-                found = c;
-            }
-        }
+        proc_mask = ao_parse_usb_cards_mask_from_proc(buf);
     }
-    if (found < 0) {
-        for (int c = 1; c <= 7; c++) {
-            char usbid[48], devnode[48];
+
+    for (int c = 1; c <= 7; c++) {
+        int is_usb = (proc_mask & (1u << (unsigned)c)) ? 1 : 0;
+        if (!is_usb) {
+            char usbid[48];
             snprintf(usbid, sizeof usbid, "/proc/asound/card%d/usbid", c);
-            if (access(usbid, R_OK) != 0) continue;
-            snprintf(devnode, sizeof devnode, "/dev/snd/pcmC%dD0p", c);
-            if (access(devnode, R_OK | W_OK) == 0) {
-                found = c;
-                break;
-            }
+            if (access(usbid, R_OK) == 0) is_usb = 1;
+        }
+        if (!is_usb) continue;
+        int d = usb_find_playback_dev_on_card(c);
+        if (d >= 0) {
+            found = c;
+            found_dev = d;
+            break;
         }
     }
 
-    if (found != s_cached_card) {
-        ao_log("[T1.6][usb] Type-C 数字耳机声卡变更 %d -> %d", s_cached_card, found);
-        s_cached_card = found;
+    if (found < 0) {
+        g_failed_usb_card = -1;
+        if (!g_analog_hint_logged && !has_bt_alsa_stack() &&
+            access("/dev/input/by-path/Typec_Headphone", F_OK) == 0) {
+            g_analog_hint_logged = 1;
+            ao_log("[T1.6][usb] 检测到 Typec_Headphone 但无 USB 声卡：A6 Pro 仅支持内置 DAC 的 Type-C 数字耳机");
+        }
+    } else if (found != g_failed_usb_card) {
+        g_failed_usb_card = -1;
     }
+
+    if (found != s_cached_card || (found >= 1 && found_dev != s_cached_dev)) {
+        ao_log("[T1.6][usb] Type-C 数字耳机声卡变更 %d:%d -> %d:%d",
+               s_cached_card, s_cached_dev, found, found_dev);
+        s_cached_card = found;
+        s_cached_dev = found_dev;
+    }
+    if (dev_out) *dev_out = found_dev;
     return found;
 }
 
@@ -456,14 +638,182 @@ static int ybt_is_connected(int force)
     return res;
 }
 
-static int detect_current_route(int force_bt, int force_usb, int *usb_card_out)
+/* 动态加载 libdbus-1.so.3（不增加 ELF DT_NEEDED）查询 BlueALSA A2DP 实际协商采样率（典型 48000 Hz）。
+ * 仅在具备蓝牙栈的机型（A7/Y09/A7p）调用，A6 Pro 绝不触碰。失败返回 0（由上层回退 48000）。 */
+typedef void (*db_err_init_fn)(void *err);
+typedef void (*db_err_free_fn)(void *err);
+typedef void *(*db_bus_get_fn)(int type, void *err);
+typedef void (*db_conn_unref_fn)(void *conn);
+typedef void *(*db_msg_call_fn)(const char *dest, const char *path, const char *iface, const char *method);
+typedef void *(*db_send_blk_fn)(void *conn, void *msg, int timeout_ms, void *err);
+typedef void (*db_msg_unref_fn)(void *msg);
+typedef int  (*db_iter_init_fn)(void *msg, void *iter);
+typedef int  (*db_iter_type_fn)(void *iter);
+typedef void (*db_iter_rec_fn)(void *iter, void *sub);
+typedef void (*db_iter_basic_fn)(void *iter, void *val);
+typedef int  (*db_iter_next_fn)(void *iter);
+
+static struct {
+    int probed;
+    void *lib;
+    db_err_init_fn err_init;
+    db_err_free_fn err_free;
+    db_bus_get_fn bus_get;
+    db_conn_unref_fn conn_unref;
+    db_msg_call_fn msg_call;
+    db_send_blk_fn send_blk;
+    db_msg_unref_fn msg_unref;
+    db_iter_init_fn iter_init;
+    db_iter_type_fn iter_type;
+    db_iter_rec_fn iter_rec;
+    db_iter_basic_fn iter_basic;
+    db_iter_next_fn iter_next;
+} g_dbus;
+
+static int dbus_load_once(void)
+{
+    if (!has_bt_alsa_stack()) return -1;
+    if (g_dbus.probed) return g_dbus.lib ? 0 : -1;
+    g_dbus.probed = 1;
+    void *h = dlopen("libdbus-1.so.3", RTLD_LAZY);
+    if (!h) h = dlopen("libdbus-1.so", RTLD_LAZY);
+    if (!h) return -1;
+    g_dbus.err_init   = (db_err_init_fn)dlsym(h, "dbus_error_init");
+    g_dbus.err_free   = (db_err_free_fn)dlsym(h, "dbus_error_free");
+    g_dbus.bus_get    = (db_bus_get_fn)dlsym(h, "dbus_bus_get");
+    g_dbus.conn_unref = (db_conn_unref_fn)dlsym(h, "dbus_connection_unref");
+    g_dbus.msg_call   = (db_msg_call_fn)dlsym(h, "dbus_message_new_method_call");
+    g_dbus.send_blk   = (db_send_blk_fn)dlsym(h, "dbus_connection_send_with_reply_and_block");
+    g_dbus.msg_unref  = (db_msg_unref_fn)dlsym(h, "dbus_message_unref");
+    g_dbus.iter_init  = (db_iter_init_fn)dlsym(h, "dbus_message_iter_init");
+    g_dbus.iter_type  = (db_iter_type_fn)dlsym(h, "dbus_message_iter_get_arg_type");
+    g_dbus.iter_rec   = (db_iter_rec_fn)dlsym(h, "dbus_message_iter_recurse");
+    g_dbus.iter_basic = (db_iter_basic_fn)dlsym(h, "dbus_message_iter_get_basic");
+    g_dbus.iter_next  = (db_iter_next_fn)dlsym(h, "dbus_message_iter_next");
+    if (!g_dbus.err_init || !g_dbus.err_free || !g_dbus.bus_get || !g_dbus.conn_unref ||
+        !g_dbus.msg_call || !g_dbus.send_blk || !g_dbus.msg_unref || !g_dbus.iter_init ||
+        !g_dbus.iter_type || !g_dbus.iter_rec || !g_dbus.iter_basic || !g_dbus.iter_next) {
+        dlclose(h);
+        memset(&g_dbus, 0, sizeof g_dbus);
+        g_dbus.probed = 1;
+        return -1;
+    }
+    g_dbus.lib = h;
+    return 0;
+}
+
+static int bluealsa_query_a2dp_rate(void)
+{
+    if (!has_bt_alsa_stack()) return 0;
+    if (dbus_load_once() != 0) return 0;
+
+    unsigned char err[64] __attribute__((aligned(8)));
+    memset(err, 0, sizeof err);
+    g_dbus.err_init(err);
+
+    void *conn = g_dbus.bus_get(1 /* DBUS_BUS_SYSTEM */, err);
+    if (!conn) {
+        g_dbus.err_free(err);
+        return 0;
+    }
+
+    void *msg = g_dbus.msg_call("org.bluealsa", "/org/bluealsa",
+                                "org.bluealsa.Manager1", "GetPCMs");
+    if (!msg) {
+        g_dbus.conn_unref(conn);
+        g_dbus.err_free(err);
+        return 0;
+    }
+
+    void *reply = g_dbus.send_blk(conn, msg, 300, err);
+    g_dbus.msg_unref(msg);
+    if (!reply) {
+        g_dbus.conn_unref(conn);
+        g_dbus.err_free(err);
+        return 0;
+    }
+
+    int best_rate = 0;
+    unsigned char root_it[128] __attribute__((aligned(8)));
+    if (g_dbus.iter_init(reply, root_it) && g_dbus.iter_type(root_it) == 'a') {
+        unsigned char arr_it[128] __attribute__((aligned(8)));
+        g_dbus.iter_rec(root_it, arr_it);
+        while (g_dbus.iter_type(arr_it) == 'e') {
+            unsigned char entry_it[128] __attribute__((aligned(8)));
+            g_dbus.iter_rec(arr_it, entry_it);
+
+            const char *obj_path = NULL;
+            if (g_dbus.iter_type(entry_it) == 'o' || g_dbus.iter_type(entry_it) == 's') {
+                g_dbus.iter_basic(entry_it, &obj_path);
+            }
+            if (g_dbus.iter_next(entry_it) && g_dbus.iter_type(entry_it) == 'a') {
+                unsigned char props_it[128] __attribute__((aligned(8)));
+                int is_a2dp = (obj_path && (strstr(obj_path, "a2dp") || strstr(obj_path, "A2DP"))) ? 1 : 0;
+                int is_sink = (obj_path && strstr(obj_path, "sink")) ? 1 : 0;
+                int is_source_mode = 0;
+                uint32_t sampling = 0u;
+
+                g_dbus.iter_rec(entry_it, props_it);
+                while (g_dbus.iter_type(props_it) == 'e') {
+                    unsigned char kv_it[128] __attribute__((aligned(8)));
+                    const char *key = NULL;
+                    g_dbus.iter_rec(props_it, kv_it);
+                    if (g_dbus.iter_type(kv_it) == 's') {
+                        g_dbus.iter_basic(kv_it, &key);
+                    }
+                    if (key && g_dbus.iter_next(kv_it) && g_dbus.iter_type(kv_it) == 'v') {
+                        unsigned char val_it[128] __attribute__((aligned(8)));
+                        g_dbus.iter_rec(kv_it, val_it);
+                        int vt = g_dbus.iter_type(val_it);
+                        if (strcmp(key, "Sampling") == 0) {
+                            if (vt == 'u') {
+                                g_dbus.iter_basic(val_it, &sampling);
+                            } else if (vt == 'i') {
+                                int32_t sv = 0;
+                                g_dbus.iter_basic(val_it, &sv);
+                                if (sv > 0) sampling = (uint32_t)sv;
+                            }
+                        } else if (strcmp(key, "Transport") == 0 && vt == 's') {
+                            const char *tr = NULL;
+                            g_dbus.iter_basic(val_it, &tr);
+                            if (tr && (strstr(tr, "A2DP") || strstr(tr, "a2dp"))) is_a2dp = 1;
+                        } else if (strcmp(key, "Mode") == 0 && vt == 's') {
+                            const char *md = NULL;
+                            g_dbus.iter_basic(val_it, &md);
+                            if (md && strcmp(md, "sink") == 0) is_sink = 1;
+                            else if (md && strcmp(md, "source") == 0) is_source_mode = 1;
+                        }
+                    }
+                    g_dbus.iter_next(props_it);
+                }
+
+                if (is_a2dp && !is_source_mode && sampling >= 8000u && sampling <= 96000u) {
+                    best_rate = (int)sampling;
+                    if (is_sink) break;
+                }
+            }
+            g_dbus.iter_next(arr_it);
+        }
+    }
+
+    g_dbus.msg_unref(reply);
+    g_dbus.conn_unref(conn);
+    g_dbus.err_free(err);
+    ao_log("[T1.6][bt] BlueALSA D-Bus A2DP Sampling=%d", best_rate);
+    return best_rate;
+}
+
+static int detect_current_route(int force_bt, int force_usb, int *usb_card_out, int *usb_dev_out)
 {
     if (usb_card_out) *usb_card_out = -1;
+    if (usb_dev_out) *usb_dev_out = 0;
     if (ybt_is_connected(force_bt)) return AO_ROUTE_BT;
     {
-        int uc = usb_audio_find_card(force_usb);
-        if (uc >= 1) {
+        int ud = 0;
+        int uc = usb_audio_find_card_dev(force_usb, &ud);
+        if (uc >= 1 && uc != g_failed_usb_card) {
             if (usb_card_out) *usb_card_out = uc;
+            if (usb_dev_out) *usb_dev_out = ud;
             return AO_ROUTE_WIRED_USB;
         }
     }
@@ -635,9 +985,12 @@ static int host_write(const int16_t *pcm, int frames)
     if (!g_host_ready) return -1;
     rc = g_host.write_pcm(g_host_obj, (const unsigned char *)pcm, (unsigned int)(frames * g_channels * (int)sizeof(int16_t)));
     if (rc < 0) {
-        ao_log("[T1.6][host] writePcm 失败 rc=%d", rc);
+        int still_open = (g_host.is_open && g_host.is_open(g_host_obj)) ? 1 : 0;
+        ao_log("[T1.6][host] writePcm 失败 rc=%d is_open=%d", rc, still_open);
         g_host_fail_streak++;
-        if (g_host_fail_streak >= 3) {
+        /* 反汇编证实 YAudioModulePrivate::writePcmData 遇错会立即内部 close(true)，
+         * 此时必须同步关闭上层句柄以便下一帧即时重建，不再白等 3 次失败。 */
+        if (!still_open || g_host_fail_streak >= 3) {
             host_close();
         }
         return -2;
@@ -678,6 +1031,8 @@ typedef unsigned int (*mx_num_fn)(const ta_mixer *mixer);
 typedef ta_mixer_ctl *(*mx_get_ctl_fn)(const ta_mixer *mixer, unsigned int idx);
 typedef const char *(*mx_name_fn)(const ta_mixer_ctl *ctl);
 typedef int (*mx_val_fn)(const ta_mixer_ctl *ctl, unsigned int id);
+typedef int (*mx_set_val_fn)(ta_mixer_ctl *ctl, unsigned int id, int value);
+typedef unsigned int (*mx_num_vals_fn)(const ta_mixer_ctl *ctl);
 typedef int (*mx_min_fn)(const ta_mixer_ctl *ctl, unsigned int id);
 typedef int (*mx_max_fn)(const ta_mixer_ctl *ctl, unsigned int id);
 
@@ -688,6 +1043,8 @@ static struct {
     mx_get_ctl_fn get_ctl;
     mx_name_fn name;
     mx_val_fn value;
+    mx_set_val_fn set_value;
+    mx_num_vals_fn num_values;
     mx_min_fn vmin;
     mx_max_fn vmax;
 } g_mx;
@@ -702,6 +1059,8 @@ static int mx_load(void)
     g_mx.get_ctl = (mx_get_ctl_fn)dlsym(g_ta.lib, "mixer_get_ctl");
     g_mx.name = (mx_name_fn)dlsym(g_ta.lib, "mixer_ctl_get_name");
     g_mx.value = (mx_val_fn)dlsym(g_ta.lib, "mixer_ctl_get_value");
+    g_mx.set_value = (mx_set_val_fn)dlsym(g_ta.lib, "mixer_ctl_set_value");
+    g_mx.num_values = (mx_num_vals_fn)dlsym(g_ta.lib, "mixer_ctl_get_num_values");
     g_mx.vmin = (mx_min_fn)dlsym(g_ta.lib, "mixer_ctl_get_range_min");
     g_mx.vmax = (mx_max_fn)dlsym(g_ta.lib, "mixer_ctl_get_range_max");
     if (!g_mx.open || !g_mx.close || !g_mx.num_ctls || !g_mx.get_ctl || !g_mx.name || !g_mx.value) {
@@ -709,6 +1068,52 @@ static int mx_load(void)
         return -1;
     }
     return 0;
+}
+
+/* 确保 USB 声卡硬件混音器处于解静音且可闻状态（与 A6P libydhal_audio 控件匹配规则一致）。 */
+static void usb_mixer_prepare(unsigned int card, int pct_hint)
+{
+    if (card < 1u || mx_load() != 0 || !g_mx.set_value) return;
+    ta_mixer *mx = g_mx.open(card);
+    if (!mx) return;
+
+    unsigned int n = g_mx.num_ctls(mx);
+    for (unsigned int i = 0; i < n; i++) {
+        ta_mixer_ctl *c = g_mx.get_ctl(mx, i);
+        if (!c) continue;
+        const char *name = g_mx.name(c);
+        if (!name) continue;
+        unsigned int nvals = g_mx.num_values ? g_mx.num_values(c) : 1u;
+        if (nvals == 0u || nvals > 8u) nvals = 1u;
+
+        if (strstr(name, "Playback Switch")) {
+            for (unsigned int k = 0; k < nvals; k++) {
+                if (g_mx.value(c, k) == 0) {
+                    g_mx.set_value(c, k, 1);
+                }
+            }
+        } else if (strstr(name, "Playback Volume") &&
+                   (strstr(name, "PCM") || strstr(name, "Speaker") ||
+                    strstr(name, "Headset") || strstr(name, "Headphone"))) {
+            int lo = g_mx.vmin ? g_mx.vmin(c, 0) : 0;
+            int hi = g_mx.vmax ? g_mx.vmax(c, 0) : 0;
+            if (hi > lo) {
+                int cur = g_mx.value(c, 0);
+                /* 若硬件音量停在最小值（热插拔常见静音初态），将其抬升至可闻水位（软件端仍按 vctl 精调） */
+                if (cur <= lo && pct_hint != 0) {
+                    int p = (pct_hint > 0 && pct_hint <= 100) ? pct_hint : 80;
+                    int target = lo + ((hi - lo) * p) / 100;
+                    if (target <= lo) target = lo + 1;
+                    for (unsigned int k = 0; k < nvals; k++) {
+                        g_mx.set_value(c, k, target);
+                    }
+                    ao_log("[T1.6][usb] card%u mixer %s %d -> %d (range %d..%d)",
+                           card, name, cur, target, lo, hi);
+                }
+            }
+        }
+    }
+    g_mx.close(mx);
 }
 
 static void *tone_thread(void *arg)
@@ -841,8 +1246,9 @@ static void vol_refresh(void)
     ao_log("[T1.6][vol] 音量 v=%d -> gain=%d/256", v, g_gain_num);
 }
 
-/* 软件增益缓冲（ao_write 是 const 入参，需拷贝） */
-static int16_t g_gain_buf[4410 * 2];
+/* 软件增益与格式转换缓冲（最大支持单次 4800 帧立体声 S32） */
+static int16_t g_gain_buf[4800 * 2];
+static int32_t g_s32_buf[4800 * 2];
 
 
 /* ---------------- 系统音量：vctl 共享内存（只读） ----------------
@@ -954,6 +1360,7 @@ static void reset_volume_tracking_on_route_change(void)
     g_sys_vol_at_manual = -1;
     g_vctl_slot = -1;
     g_vctl_has_prev = 0;
+    g_vctl_seen_nonzero = 0;
     g_vctl_last_ms = 0;
     g_vctl_cached = -1;
     pthread_mutex_unlock(&g_vol_mu);
@@ -968,7 +1375,7 @@ int ao_probe(void)
     g_backend = AO_BACKEND_NONE;
 
     /* 先读一次系统音量（vctl 共享内存）与路由 */
-    __atomic_store_n(&g_active_route, detect_current_route(1, 1, NULL), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_active_route, detect_current_route(1, 1, NULL, NULL), __ATOMIC_RELEASE);
     (void)vctl_volume();
 
     /* 带完整蓝牙栈机型（Y09/A7/A7P）：优先 B 路 YAudioModule（蓝牙/外放），插 USB-C 数字耳机时动态走 tinyalsa 直出。 */
@@ -980,15 +1387,17 @@ int ao_probe(void)
 
     /* A 路：tinyalsa 直出（A6P 无蓝牙/精简业务库机型首选，根除死机，且动态支持 USB-C 数字耳机） */
     if (ta_load() == 0) {
-        int usb_card = usb_audio_find_card(1);
-        int ok = (usb_card >= 1 && ta_try_open_card_negotiate((unsigned)usb_card, 0u, 2u, 44100u, &actual_rate) == 0);
+        int usb_dev = 0;
+        int usb_card = usb_audio_find_card_dev(1, &usb_dev);
+        int ok = (usb_card >= 1 &&
+                  ta_try_open_card_negotiate((unsigned)usb_card, (unsigned)usb_dev, 2u, 48000u, &actual_rate) == 0);
         if (!ok) ok = (ta_try_open_speaker(2u, 44100u, &actual_rate) == 0);
         if (ok) {
             g_ta.close(g_ta_pcm);
             g_ta_pcm = NULL;
             g_backend = AO_BACKEND_ALSA;
-            ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa, bt_alsa=%d, usb_card=%d, rate=%d)",
-                   prefer_host, usb_card, actual_rate);
+            ao_log("[T1.6] ao_probe -> DIRECT(1, tinyalsa, bt_alsa=%d, usb_card=%d:%d, rate=%d)",
+                   prefer_host, usb_card, usb_dev, actual_rate);
             return g_backend;
         }
     }
@@ -1019,6 +1428,7 @@ static void trigger_becoming_noisy_locked(int prev_route);
 static int ao_open_locked(int rate, int channels)
 {
     int usb_card = -1;
+    int usb_dev = 0;
     int route;
     int actual_rate;
     int armed;
@@ -1027,7 +1437,7 @@ static int ao_open_locked(int rate, int channels)
     if (channels <= 0) channels = 2;
     if (g_backend == AO_BACKEND_NONE && ao_probe() == AO_BACKEND_NONE) return -1;
 
-    route = detect_current_route(1, 1, &usb_card);
+    route = detect_current_route(1, 1, &usb_card, &usb_dev);
     armed = __atomic_load_n(&g_armed_route, __ATOMIC_ACQUIRE);
     if (ao_should_become_noisy(armed, route)) {
         /* 保护恢复重试路径：先前已在蓝牙/有线耳机态，绝不允许 500ms 重试把输出重开到内置扬声器 */
@@ -1038,30 +1448,56 @@ static int ao_open_locked(int rate, int channels)
 
     /* 任何机型（A6P 与 A7/A7P）插入 Type-C 数字耳机且未连蓝牙时，统一绕开仅写 card0 的 HAL，直出 USB 声卡 */
     if (route == AO_ROUTE_WIRED_USB && usb_card >= 1) {
-        if (g_ta_pcm && g_active_usb_card == usb_card) return 0;
+        if (g_ta_pcm && g_active_usb_card == usb_card && g_active_usb_dev == usb_dev) return 0;
         ao_close_locked();
-        if (ta_load() == 0 &&
-            ta_try_open_card_negotiate((unsigned)usb_card, 0u, (unsigned)channels, (unsigned)rate, &actual_rate) == 0) {
+        int opened = 0;
+        if (ta_load() == 0) {
+            /* 最多重试 3 次（每次 40ms）以吸收 SoundPlayer 释放 card1 瞬间的 EBUSY */
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (ta_try_open_card_negotiate((unsigned)usb_card, (unsigned)usb_dev,
+                                               (unsigned)channels, 48000u, &actual_rate) == 0) {
+                    opened = 1;
+                    break;
+                }
+                if (attempt < 2) {
+                    struct timespec ts = { 0, 40 * 1000000L };
+                    nanosleep(&ts, NULL);
+                }
+            }
+        }
+        if (opened) {
             g_rate = actual_rate;
             g_channels = channels;
             g_active_usb_card = usb_card;
+            g_active_usb_dev = usb_dev;
+            g_failed_usb_card = -1;
             __atomic_store_n(&g_active_route, AO_ROUTE_WIRED_USB, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_WIRED_USB, __ATOMIC_RELEASE);
-            ao_log("[T1.6][usb] 打开 Type-C 数字耳机 card=%d %dHz/%dch", usb_card, actual_rate, channels);
+            reset_volume_tracking_on_route_change();
+            usb_mixer_prepare((unsigned)usb_card, effective_volume_percent(AO_ROUTE_WIRED_USB));
+            ao_log("[T1.6][usb] 打开 Type-C 数字耳机 card=%d:%d %dHz/%dch(hw_ch=%d fmt=%d)",
+                   usb_card, usb_dev, actual_rate, channels, g_ta_hw_channels, g_ta_hw_fmt);
             return 0;
         }
-        ao_log("[T1.6][usb] USB 声卡 card=%d 打开失败，回落默认路径", usb_card);
+        ao_log("[T1.6][usb] USB 声卡 card=%d:%d 打开失败，标记暂避并回落默认路径", usb_card, usb_dev);
+        g_failed_usb_card = usb_card;
         route = AO_ROUTE_SPK;
     }
 
     if (g_backend == AO_BACKEND_HOST) {
+        int host_rate = (route == AO_ROUTE_BT)
+                            ? ao_target_rate_for_route(AO_ROUTE_BT, rate, bluealsa_query_a2dp_rate())
+                            : ao_target_rate_for_route(AO_ROUTE_SPK, rate, 0);
         if (g_ta_pcm || g_alsa_pcm) ao_close_locked();
-        if (host_open(rate, channels) == 0) {
-            g_rate = rate;
+        if (g_host_ready && g_rate != host_rate) host_close();
+        if (host_open(host_rate, channels) == 0) {
+            g_rate = host_rate;
             g_channels = channels;
             g_active_usb_card = -1;
+            g_active_usb_dev = 0;
             __atomic_store_n(&g_active_route, route, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, route, __ATOMIC_RELEASE);
+            ao_log("[T1.6][host] 路由=%d 目标采样率=%dHz", route, host_rate);
             return 0;
         }
         ao_log("[T1.6] HOST open 失败，本次回落到 tinyalsa/alsa-lib（保留 HOST 首选）");
@@ -1069,6 +1505,7 @@ static int ao_open_locked(int rate, int channels)
             g_rate = actual_rate;
             g_channels = channels;
             g_active_usb_card = -1;
+            g_active_usb_dev = 0;
             __atomic_store_n(&g_active_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             return 0;
@@ -1077,6 +1514,7 @@ static int ao_open_locked(int rate, int channels)
             g_rate = rate;
             g_channels = channels;
             g_active_usb_card = -1;
+            g_active_usb_dev = 0;
             __atomic_store_n(&g_active_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             return 0;
@@ -1090,6 +1528,7 @@ static int ao_open_locked(int rate, int channels)
             g_rate = actual_rate;
             g_channels = channels;
             g_active_usb_card = -1;
+            g_active_usb_dev = 0;
             __atomic_store_n(&g_active_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             return 0;
@@ -1098,6 +1537,7 @@ static int ao_open_locked(int rate, int channels)
             g_rate = rate;
             g_channels = channels;
             g_active_usb_card = -1;
+            g_active_usb_dev = 0;
             __atomic_store_n(&g_active_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_SPK, __ATOMIC_RELEASE);
             return 0;
@@ -1129,6 +1569,45 @@ static void scale_pcm_q8(int16_t *dst, const int16_t *src, int samples, int gn)
     }
 }
 
+static int ta_write_adapted(const int16_t *pcm, int frames)
+{
+    /* 若 USB DAC 仅支持单声道或 S32_LE，则按块做立体声下混/位宽扩展 */
+    if (g_ta_hw_channels == g_channels && g_ta_hw_fmt == TA_FMT_S16_LE) {
+        return g_ta.writei(g_ta_pcm, pcm, (unsigned int)frames);
+    }
+    int off = 0;
+    while (off < frames) {
+        int chunk = frames - off;
+        if (chunk > 4800) chunk = 4800;
+        const int16_t *src = pcm + off * g_channels;
+        if (g_ta_hw_fmt == TA_FMT_S32_LE) {
+            if (g_ta_hw_channels == 1 && g_channels == 2) {
+                for (int i = 0; i < chunk; i++) {
+                    int32_t m = ((int32_t)src[i * 2] + (int32_t)src[i * 2 + 1]) >> 1;
+                    g_s32_buf[i] = m << 16;
+                }
+            } else {
+                int n = chunk * g_ta_hw_channels;
+                for (int i = 0; i < n; i++) {
+                    g_s32_buf[i] = ((int32_t)src[i]) << 16;
+                }
+            }
+            int rc = g_ta.writei(g_ta_pcm, g_s32_buf, (unsigned int)chunk);
+            if (rc < 0) return rc;
+        } else {
+            /* S16_LE 单声道下混 */
+            int16_t mono_tmp[4800];
+            for (int i = 0; i < chunk; i++) {
+                mono_tmp[i] = (int16_t)(((int32_t)src[i * 2] + (int32_t)src[i * 2 + 1]) >> 1);
+            }
+            int rc = g_ta.writei(g_ta_pcm, mono_tmp, (unsigned int)chunk);
+            if (rc < 0) return rc;
+        }
+        off += chunk;
+    }
+    return frames;
+}
+
 static int ao_write_backend(const int16_t *pcm, int frames, int route)
 {
     if (g_host_ready) {
@@ -1138,7 +1617,7 @@ static int ao_write_backend(const int16_t *pcm, int frames, int route)
             int gn = (sv * 256) / 100;
             while (off < frames) {
                 int chunk = frames - off;
-                if (chunk > 4410) chunk = 4410;
+                if (chunk > 4800) chunk = 4800;
                 scale_pcm_q8(g_gain_buf, pcm + off * g_channels, chunk * g_channels, gn);
                 int rc = host_write(g_gain_buf, chunk);
                 if (rc < 0) return rc;
@@ -1169,7 +1648,7 @@ static int ao_write_backend(const int16_t *pcm, int frames, int route)
             int off = 0;
             while (off < frames) {
                 int chunk = frames - off;
-                if (chunk > 4410) chunk = 4410;
+                if (chunk > 4800) chunk = 4800;
                 if (gd == 256) {
                     scale_pcm_q8(g_gain_buf, pcm + off * g_channels, chunk * g_channels, gn);
                 } else {
@@ -1182,10 +1661,11 @@ static int ao_write_backend(const int16_t *pcm, int frames, int route)
                         g_gain_buf[i] = (int16_t)v;
                     }
                 }
-                int rc = g_ta.writei(g_ta_pcm, g_gain_buf, (unsigned int)chunk);
+                int rc = ta_write_adapted(g_gain_buf, chunk);
                 if (rc < 0) {
                     g_last_err = rc;
-                    ao_log("[T1.6] pcm_writei 失败 rc=%d", rc);
+                    ao_log("[T1.6] pcm_writei 失败 rc=%d err=%s",
+                           rc, g_ta.get_error ? g_ta.get_error(g_ta_pcm) : "-");
                     return -2;
                 }
                 if (g_last_err == 0 && rc > 0) {
@@ -1197,10 +1677,11 @@ static int ao_write_backend(const int16_t *pcm, int frames, int route)
             return frames;
         }
 
-        int rc = g_ta.writei(g_ta_pcm, pcm, (unsigned int)frames);
+        int rc = ta_write_adapted(pcm, frames);
         if (rc < 0) {
             g_last_err = rc;
-            ao_log("[T1.6] pcm_writei 失败 rc=%d", rc);
+            ao_log("[T1.6] pcm_writei 失败 rc=%d err=%s",
+                   rc, g_ta.get_error ? g_ta.get_error(g_ta_pcm) : "-");
             return -2;
         }
         if (g_last_err == 0 && rc > 0) {
@@ -1245,7 +1726,8 @@ int ao_write(const int16_t *pcm, int frames)
 
     int prev_route = __atomic_load_n(&g_active_route, __ATOMIC_ACQUIRE);
     int usb_card = -1;
-    int cur_route = detect_current_route(0, 0, &usb_card);
+    int usb_dev = 0;
+    int cur_route = detect_current_route(0, 0, &usb_card, &usb_dev);
 
     /* 第一道防线：写入前即刻检测“蓝牙/Type-C有线耳机 -> 扬声器”，零样本泄漏给扬声器 */
     if (ao_should_become_noisy(prev_route, cur_route)) {
@@ -1254,20 +1736,20 @@ int ao_write(const int16_t *pcm, int frames)
         return 0;
     }
 
-    /* 热插拔接入：外放态插入 USB-C 数字耳机或连上蓝牙，无缝切换输出 */
+    /* 热插拔接入：外放态插入 USB-C 数字耳机或连上蓝牙，无缝切换输出并对齐目标采样率 */
     if (prev_route != cur_route) {
         reset_volume_tracking_on_route_change();
         if (cur_route == AO_ROUTE_WIRED_USB) {
             ao_close_locked();
-            if (ao_open_locked(g_rate > 0 ? g_rate : 44100, g_channels > 0 ? g_channels : 2) != 0) {
+            if (ao_open_locked(48000, g_channels > 0 ? g_channels : 2) != 0) {
                 pthread_mutex_unlock(&g_ao_mu);
                 return -1;
             }
         } else if (cur_route == AO_ROUTE_BT) {
-            if (!g_host_ready && g_backend == AO_BACKEND_HOST) {
-                ao_close_locked();
-                (void)ao_open_locked(44100, g_channels > 0 ? g_channels : 2);
-            }
+            /* 切入蓝牙时关闭旧 44.1kHz 句柄并以 BlueALSA 协商采样率（典型 48kHz）重开，
+             * 让 demux.c 即时触发 SWR_RESYNC，避免 44.1k 喂 48k 管道断续。 */
+            ao_close_locked();
+            (void)ao_open_locked(44100, g_channels > 0 ? g_channels : 2);
             __atomic_store_n(&g_active_route, AO_ROUTE_BT, __ATOMIC_RELEASE);
             __atomic_store_n(&g_armed_route, AO_ROUTE_BT, __ATOMIC_RELEASE);
         }
@@ -1289,9 +1771,9 @@ int ao_write(const int16_t *pcm, int frames)
     int rate = g_rate > 0 ? g_rate : 44100;
     int n = ao_write_backend(pcm, frames, active_route);
     if (n < 0 && (active_route == AO_ROUTE_BT || active_route == AO_ROUTE_WIRED_USB)) {
-        /* 第二道防线：外设写入报错时强制实时复检硬件状态，防 50ms 缓存窗口内断连被上层重开到扬声器 */
-        int recheck_usb = -1;
-        int now_route = detect_current_route(1, 1, &recheck_usb);
+        /* 第二道防线：外设写入报错时强制实时复检硬件状态，防缓存窗口内断连被上层重开到扬声器 */
+        int recheck_usb = -1, recheck_dev = 0;
+        int now_route = detect_current_route(1, 1, &recheck_usb, &recheck_dev);
         if (ao_should_become_noisy(active_route, now_route)) {
             trigger_becoming_noisy_locked(active_route);
             pthread_mutex_unlock(&g_ao_mu);
@@ -1317,6 +1799,7 @@ static void ao_close_locked(void)
         ao_log("[T1.6] ao_close 释放 alsa 句柄");
     }
     g_active_usb_card = -1;
+    g_active_usb_dev = 0;
 }
 
 void ao_close(void)
@@ -1339,6 +1822,9 @@ void ao_set_volume_percent(int percent)
     yrc = yvol_set_system(percent);
 
     int route = __atomic_load_n(&g_active_route, __ATOMIC_ACQUIRE);
+    if (!has_bt_alsa_stack() && route == AO_ROUTE_WIRED_USB && g_active_usb_card >= 1 && percent > 0) {
+        usb_mixer_prepare((unsigned)g_active_usb_card, percent);
+    }
     pthread_mutex_lock(&g_vol_mu);
     sv = vctl_volume_locked(1, route);
     g_manual_vol_pct = percent;

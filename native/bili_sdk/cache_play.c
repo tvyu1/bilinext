@@ -1,4 +1,5 @@
 #include "bili_sdk/cache_play.h"
+#include "bili_sdk/api_player.h"
 #include "bili_sdk/cache_store.h"
 #include "bili_sdk/api_endpoints.h"
 #include "common/log_util.h"
@@ -568,7 +569,9 @@ int cp_play_offline(const char *bvid, int64_t cid, int64_t start_ms)
     /* 下载落盘时已执行完整 MD5 校验，起播阶段采用毫秒级清单+文件大小校验，避免低速闪存卡顿数秒 */
     if (cs_verify_fast(bvid, cid) != 0) return -1;
     if (cs_build_play_config(bvid, cid, start_ms, &cfg) != 0) return -1;
-    return pl_start(&cfg);
+    if (pl_start(&cfg) != 0) return -1;
+    bs_play_set_last_config(bvid, cid, &cfg);
+    return 0;
 }
 
 #else

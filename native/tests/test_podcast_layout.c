@@ -1,7 +1,11 @@
 #include "test_main.h"
 #include "ui_lvgl/page_podcast.h"
+#include "ui_lvgl/pages.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "bridge/lifecycle.h"
+#include "bili_sdk/api_player.h"
+
+#include <string.h>
 
 void test_podcast_layout(void)
 {
@@ -43,4 +47,42 @@ void test_podcast_layout(void)
     CHECK_EQ_INT(pg_podcast_is_active(), 0);
     CHECK_EQ_INT(ls_is_podcast_mode(), 0);
     CHECK_EQ_INT(ls_transition(LS_SCREEN_OFF_AUDIO), -1);
+
+    /* 3. v1.0.7: 离线缓存 PlayConfig -> last_config 交接 & 返回键完整退出播客 */
+    {
+        PlayConfig off_cfg, got_cfg;
+        memset(&off_cfg, 0, sizeof off_cfg);
+        memset(&got_cfg, 0, sizeof got_cfg);
+        off_cfg.src_kind = 1;
+        off_cfg.has_video = 1;
+        off_cfg.start_ms = 42000;
+        snprintf(off_cfg.audio_url, sizeof off_cfg.audio_url, "/userdisk/bilipen/cache/BV1off/1001/audio.m4s");
+        snprintf(off_cfg.video_url, sizeof off_cfg.video_url, "/userdisk/bilipen/cache/BV1off/1001/video.m4s");
+
+        bs_play_clear_last_config();
+        CHECK_EQ_INT(bs_play_last_config_for("BV1off", 1001, &got_cfg), -1);
+
+        bs_play_set_last_config("BV1off", 1001, &off_cfg);
+        CHECK_EQ_INT(bs_play_last_config_for("BV1off", 1001, &got_cfg), 0);
+        CHECK_EQ_INT(got_cfg.src_kind, 1);
+        CHECK_EQ_INT((int)got_cfg.start_ms, 42000);
+        CHECK(strcmp(got_cfg.audio_url, off_cfg.audio_url) == 0);
+
+        /* 模拟从离线视频进入播客 -> 物理返回键应调用 pg_podcast_exit() 而非仅切页 */
+        ui_show(PAGE_PLAYER);
+        CHECK_EQ_INT(pg_podcast_enter_cfg(&got_cfg), 0);
+        ui_show(PAGE_PODCAST);
+        CHECK_EQ_INT(pg_podcast_is_active(), 1);
+        CHECK_EQ_INT(ls_is_podcast_mode(), 1);
+
+        CHECK_EQ_INT(ui_handle_back(), 1);
+        CHECK_EQ_INT(ui_current(), PAGE_PLAYER);
+        CHECK_EQ_INT(pg_podcast_is_active(), 0);
+        CHECK_EQ_INT(ls_is_podcast_mode(), 0);
+
+        /* PGC 番剧 ep_<ep_id> 键同样支持 last_config 存取 */
+        bs_play_set_last_config("ep_8888", 9999, &off_cfg);
+        CHECK_EQ_INT(bs_play_last_config_for("ep_8888", 9999, &got_cfg), 0);
+        bs_play_clear_last_config();
+    }
 }

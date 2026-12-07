@@ -12,7 +12,7 @@ add_compile_definitions(NDEBUG=1)
 file(READ "${CMAKE_SOURCE_DIR}/../manifest.template.json" _MANIFEST_JSON)
 string(JSON APP_VERSION_STR ERROR_VARIABLE _VER_ERR GET "${_MANIFEST_JSON}" version)
 if(_VER_ERR OR NOT APP_VERSION_STR)
-    set(APP_VERSION_STR "1.0.6")
+    set(APP_VERSION_STR "1.0.7")
 endif()
 add_compile_definitions(APP_VERSION_STR="${APP_VERSION_STR}")
 

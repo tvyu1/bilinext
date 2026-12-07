@@ -1,4 +1,5 @@
 #include "ui_lvgl/page_search.h"
+#include "ui_lvgl/cover_lru.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/pages.h"
 #include "ui_lvgl/theme.h"
@@ -163,18 +164,13 @@ static void drop_all_res_covers(void)
     g_res_cov_clock = 0;
 }
 
-static void evict_oldest_cover(void)
+static void res_list_scroll_cb(lv_event_t *e)
 {
-    int victim = -1;
-    uint32_t oldest = 0xFFFFFFFFu;
-    for (int i = 0; i < PG_SEARCH_MAX_RES; ++i) {
-        if (g_res_cov_px[i] && g_res_cov_stamp[i] < oldest) {
-            oldest = g_res_cov_stamp[i];
-            victim = i;
-        }
-    }
-    if (victim >= 0) {
-        drop_res_cover(victim);
+    (void)e;
+    int vf = 0, vl = -1;
+    pg_search_visible_range(&vf, &vl);
+    if (vl >= vf) {
+        app_ctrl_search_viewport_changed(vf, vl);
     }
 }
 
@@ -947,21 +943,76 @@ void pg_search_set_typed_results(int kind, const BsSearchResultItem *items, int 
 #endif
 }
 
-void pg_search_apply_cover(int idx, const uint8_t *bgra, int w, int h)
+void pg_search_visible_range(int *first_out, int *last_out)
+{
+    int first = 0, last = -1;
+#ifndef HOST_TEST
+    if (g_res_list && g_in_results && g_res_cnt > 0) {
+        const LayoutMetrics *m = lm_get();
+        int row_h = 0, tw = 0, th = 0;
+        pg_search_row_metrics(g_cur_kind, &row_h, &tw, &th);
+        int step = row_h + m->pad / 2;
+        if (step < 16) step = 16;
+        int32_t sy = lv_obj_get_scroll_y(g_res_list);
+        if (sy < 0) sy = 0;
+        int32_t vh = lv_obj_get_height(g_res_list);
+        if (vh <= 0) vh = m->H;
+        first = (int)(sy / step);
+        if (first < 0) first = 0;
+        last = (int)((sy + vh) / step) + 1;
+        if (last >= g_res_cnt) last = g_res_cnt - 1;
+        if (first > last) first = last;
+    }
+#endif
+    if (first_out) *first_out = first;
+    if (last_out) *last_out = last;
+}
+
+int pg_search_has_cover(int idx)
 {
 #ifndef HOST_TEST
-    if (idx < 0 || idx >= g_res_cnt || idx >= PG_SEARCH_MAX_RES) return;
-    if (!g_res_img[idx] || !bgra || w <= 0 || h <= 0) return;
+    if (idx < 0 || idx >= g_res_cnt || idx >= PG_SEARCH_MAX_RES) return 0;
+    return g_res_cov_px[idx] != NULL ? 1 : 0;
+#else
+    (void)idx;
+    return 0;
+#endif
+}
 
-    drop_res_cover(idx);
-    while (g_res_cov_live >= SEARCH_COV_LRU) {
-        evict_oldest_cover();
+int pg_search_apply_cover(int idx, const uint8_t *bgra, int w, int h)
+{
+#ifndef HOST_TEST
+    if (idx < 0 || idx >= g_res_cnt || idx >= PG_SEARCH_MAX_RES) return -1;
+    if (!g_res_img[idx] || !bgra || w <= 0 || h <= 0) return -1;
+
+    int vis_first = 0, vis_last = 0;
+    pg_search_visible_range(&vis_first, &vis_last);
+
+    uint8_t loaded_flags[PG_SEARCH_MAX_RES];
+    for (int k = 0; k < g_res_cnt; ++k) {
+        loaded_flags[k] = g_res_cov_px[k] ? 1u : 0u;
+    }
+
+    if (!g_res_cov_px[idx] &&
+        cover_lru_should_skip_offscreen(loaded_flags, g_res_cnt, SEARCH_COV_LRU,
+                                        idx, vis_first, vis_last, 4)) {
+        return 0;
     }
 
     size_t bytes = (size_t)w * (size_t)h * 4u;
     uint8_t *px = (uint8_t *)malloc(bytes);
-    if (!px) return;
+    if (!px) return -1;
     memcpy(px, bgra, bytes);
+
+    if (!g_res_cov_px[idx] && g_res_cov_live >= SEARCH_COV_LRU) {
+        int victim = cover_lru_pick_victim(loaded_flags, g_res_cov_stamp, g_res_cnt,
+                                           idx, vis_first, vis_last, 4);
+        if (victim >= 0) {
+            drop_res_cover(victim);
+        }
+    } else if (g_res_cov_px[idx]) {
+        drop_res_cover(idx);
+    }
 
     memset(&g_res_cov_dsc[idx], 0, sizeof g_res_cov_dsc[idx]);
     g_res_cov_dsc[idx].header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -978,8 +1029,10 @@ void pg_search_apply_cover(int idx, const uint8_t *bgra, int w, int h)
 
     lv_image_set_src(g_res_img[idx], &g_res_cov_dsc[idx]);
     lv_obj_remove_flag(g_res_img[idx], LV_OBJ_FLAG_HIDDEN);
+    return 0;
 #else
     (void)idx; (void)bgra; (void)w; (void)h;
+    return 0;
 #endif
 }
 
@@ -1276,6 +1329,8 @@ lv_obj_t *page_search_create(lv_obj_t *parent)
     lv_obj_set_size(g_res_list, m->W, bodyH - type_bar_h);
     lv_obj_set_flex_flow(g_res_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(g_res_list, bpad, 0);
+    lv_obj_add_event_cb(g_res_list, res_list_scroll_cb, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_event_cb(g_res_list, res_list_scroll_cb, LV_EVENT_SCROLL_END, NULL);
 
     static const char *k_default_hot[6] = { "鬼畜", "科技", "音乐", "游戏", "美食", "动画" };
     pg_search_set_hot(k_default_hot, 6);

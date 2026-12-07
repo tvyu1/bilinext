@@ -2,6 +2,8 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "player/viewport.h"
 #include "player/audio_out.h"
+#include "ui_lvgl/cover_lru.h"
+#include <string.h>
 
 void test_layout_metrics(void)
 {
@@ -263,6 +265,98 @@ void test_layout_metrics(void)
         /* 蓝牙断开瞬间回落到扬声器：即便历史 slot=3，SPK 路由也严格返回 words[1]==0 */
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_bt_chg2, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 0);
         CHECK_EQ_INT(r_slot, 1);
+
+        /* v1.0.7: Type-C 数字耳机路由严格直读 words[4](dhs_volume)，扬声器静音(words[1]==0) 绝不连带静音耳机 */
+        uint32_t w_spk0_dhs75[6] = { 110u, 0u, 80u, 80u, 75u, 60u };
+        uint32_t w_spk0_dhs40[6] = { 110u, 0u, 80u, 80u, 40u, 60u };
+        r_has_prev = 0; r_slot = -1; r_seen_nz = 1; /* 模拟切路由前已有非零历史 */
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_WIRED_USB, w_spk0_dhs75, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 75);
+        CHECK_EQ_INT(r_slot, 4);
+        CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_WIRED_USB, w_spk0_dhs40, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 40);
+        CHECK_EQ_INT(r_slot, 4);
+
+        /* v1.0.7: 多 USB 声卡掩码解析（支持 card1 仅麦、card2 播放等场景） */
+        unsigned int umask = ao_parse_usb_cards_mask_from_proc(
+            " 0 [acodec]: rv1106-acodec - rv1106-acodec\n"
+            " 1 [Mic   ]: USB-Audio - USB Mic\n"
+            " 2 [DAC   ]: USB-Audio - TypeC DAC\n");
+        CHECK_EQ_INT((int)umask, (1 << 1) | (1 << 2));
+
+        /* v1.0.7: 路由目标采样率（BT 优先 BlueALSA 协商值，默认 48000；USB 优先 48000；SPK 保持 44100） */
+        CHECK_EQ_INT(ao_target_rate_for_route(AO_ROUTE_BT, 44100, 48000), 48000);
+        CHECK_EQ_INT(ao_target_rate_for_route(AO_ROUTE_BT, 44100, 44100), 44100);
+        CHECK_EQ_INT(ao_target_rate_for_route(AO_ROUTE_BT, 44100, 0), 48000);
+        CHECK_EQ_INT(ao_target_rate_for_route(AO_ROUTE_WIRED_USB, 44100, 0), 48000);
+        CHECK_EQ_INT(ao_target_rate_for_route(AO_ROUTE_SPK, 44100, 0), 44100);
+
+        /* v1.0.7: 阻塞硬件后端禁用多余墙钟限速；占位播与异常飞跑兜底生效 */
+        int streak = 0;
+        CHECK_EQ_INT(ao_compute_soft_pace_sleep_ms(0, 200, 50, 0, &streak), 70);
+        CHECK_EQ_INT(ao_compute_soft_pace_sleep_ms(1, 500, 100, 21, &streak), 0);
+        CHECK_EQ_INT(streak, 0);
+        for (int k = 0; k < 15; k++) {
+            CHECK_EQ_INT(ao_compute_soft_pace_sleep_ms(1, 2000, 100, 0, &streak), 0);
+        }
+        /* 第 16 次连续 <1ms 快写且领先 1900ms > 1200ms 时兜底限速 700ms */
+        CHECK_EQ_INT(ao_compute_soft_pace_sleep_ms(1, 2000, 100, 0, &streak), 700);
+    }
+
+    /* v1.0.7: 视口感知封面 LRU 单测（永不驱逐可见卡片 0..2，且滚动回看可安全淘汰最远项） */
+    {
+        uint8_t loaded[48];
+        uint32_t stamps[48];
+        memset(loaded, 0, sizeof loaded);
+        memset(stamps, 0, sizeof stamps);
+        uint32_t clk = 0;
+
+        /* 模拟 A6 Pro 首屏视口 [0, 2]，依次收到 24 张封面，预算 20 槽 */
+        for (int i = 0; i < 24; ++i) {
+            if (!cover_lru_should_skip_offscreen(loaded, 24, 20, i, 0, 2, 2)) {
+                int live = 0;
+                for (int k = 0; k < 24; ++k) if (loaded[k]) live++;
+                if (live >= 20) {
+                    int v = cover_lru_pick_victim(loaded, stamps, 24, i, 0, 2, 2);
+                    CHECK(v < 0 || v > 4); /* 严禁驱逐保护窗 [0..4] */
+                    if (v >= 0) loaded[v] = 0;
+                }
+                loaded[i] = 1;
+                stamps[i] = ++clk;
+            }
+        }
+        /* 可见卡片 0, 1, 2 必须 100% 仍在槽中，绝不会消失成纯色 */
+        CHECK_EQ_INT(loaded[0], 1);
+        CHECK_EQ_INT(loaded[1], 1);
+        CHECK_EQ_INT(loaded[2], 1);
+        /* 屏外远端卡片 20..23 应被跳过而非挤掉可见卡片 */
+        CHECK_EQ_INT(loaded[20], 0);
+        CHECK_EQ_INT(loaded[23], 0);
+
+        /* 用户右滑到视口 [20, 22]：需要加载 20, 21, 22，驱逐应从最左端 0, 1, 2 开始 */
+        for (int i = 20; i <= 22; ++i) {
+            CHECK_EQ_INT(cover_lru_should_skip_offscreen(loaded, 24, 20, i, 20, 22, 2), 0);
+            int v = cover_lru_pick_victim(loaded, stamps, 24, i, 20, 22, 2);
+            CHECK(v >= 0 && v < 18);
+            loaded[v] = 0;
+            loaded[i] = 1;
+            stamps[i] = ++clk;
+        }
+        CHECK_EQ_INT(loaded[20], 1);
+        CHECK_EQ_INT(loaded[21], 1);
+        CHECK_EQ_INT(loaded[22], 1);
+
+        /* 用户左滑回到 [0, 2]：重贴 0, 1, 2 时驱逐最右端 22, 21, 20，绝不互相驱逐 */
+        for (int i = 0; i <= 2; ++i) {
+            if (!loaded[i]) {
+                int v = cover_lru_pick_victim(loaded, stamps, 24, i, 0, 2, 2);
+                CHECK(v > 4);
+                loaded[v] = 0;
+                loaded[i] = 1;
+                stamps[i] = ++clk;
+            }
+        }
+        CHECK_EQ_INT(loaded[0], 1);
+        CHECK_EQ_INT(loaded[1], 1);
+        CHECK_EQ_INT(loaded[2], 1);
     }
 
     /* 恢复 640x172 以免影响后续测试 */

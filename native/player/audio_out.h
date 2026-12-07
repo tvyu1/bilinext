@@ -58,12 +58,13 @@ static inline int ao_should_become_noisy(int prev_route, int cur_route)
             cur_route == AO_ROUTE_SPK) ? 1 : 0;
 }
 
-/* 纯函数：从 /proc/asound/cards 文本解析已插入的 USB-C 数字耳机声卡号（>=1）；无则返回 -1 */
-static inline int ao_parse_usb_card_from_proc(const char *cards_text)
+/* 纯函数：从 /proc/asound/cards 文本解析所有已插入的 USB-C 数字耳机声卡掩码（bit c 表示 card c，1..15） */
+static inline unsigned int ao_parse_usb_cards_mask_from_proc(const char *cards_text)
 {
     const char *p;
     int cur_card = -1;
-    if (!cards_text || !cards_text[0]) return -1;
+    unsigned int mask = 0u;
+    if (!cards_text || !cards_text[0]) return 0u;
 
     p = cards_text;
     while (*p) {
@@ -95,14 +96,75 @@ static inline int ao_parse_usb_card_from_proc(const char *cards_text)
                 char c1 = (s[1] >= 'A' && s[1] <= 'Z') ? (char)(s[1] + 32) : s[1];
                 char c2 = (s[2] >= 'A' && s[2] <= 'Z') ? (char)(s[2] + 32) : s[2];
                 if (c0 == 'u' && c1 == 's' && c2 == 'b') {
-                    return cur_card;
+                    mask |= (1u << (unsigned)cur_card);
+                    break;
                 }
             }
         }
 
         p = (*eol == '\n') ? (eol + 1) : eol;
     }
+    return mask;
+}
+
+/* 纯函数：从 /proc/asound/cards 文本解析首个已插入的 USB-C 数字耳机声卡号（>=1）；无则返回 -1 */
+static inline int ao_parse_usb_card_from_proc(const char *cards_text)
+{
+    unsigned int mask = ao_parse_usb_cards_mask_from_proc(cards_text);
+    int c;
+    for (c = 1; c <= 15; c++) {
+        if (mask & (1u << (unsigned)c)) return c;
+    }
     return -1;
+}
+
+/* 纯函数：根据当前音频路由与 BlueALSA 协商采样率决定目标输出采样率。
+ * - A7/A7p 蓝牙 A2DP 路径下，libydhal_audio 直写 bluealsa 原始管道且忽略 setRate()，
+ *   优先采用 D-Bus 查询到的 Sampling（典型 48000），不可得时默认 48000（对齐官方 CloudMusic）。
+ * - Type-C 数字耳机优先 48000 Hz（大多数 USB DAC 默认 48 kHz）。
+ * - 内置扬声器保持 req_rate（默认 44100）。 */
+static inline int ao_target_rate_for_route(int route, int req_rate, int bt_negotiated_rate)
+{
+    if (route == AO_ROUTE_BT) {
+        if (bt_negotiated_rate >= 8000 && bt_negotiated_rate <= 96000) {
+            return bt_negotiated_rate;
+        }
+        return 48000;
+    }
+    if (route == AO_ROUTE_WIRED_USB) {
+        return 48000;
+    }
+    return req_rate > 0 ? req_rate : 44100;
+}
+
+/* 纯函数：决定软件墙钟 pacer 需要休眠的毫秒数。
+ * 真实音频设备（bluealsa 阻塞管道 / tinyalsa pcm_writei）本身由硬件/asrsync 阻塞背压：
+ * - ao_ok == 0（无硬件设备占位播）时严格按 80ms headroom 限速；
+ * - ao_ok != 0 时不与硬件时钟/BlueALSA 晶振打架，仅在连续快速返回（非阻塞异常/假写）且
+ *   领先超过 1200ms 时触发兜底休眠，避免飞速快进。 */
+static inline int ao_compute_soft_pace_sleep_ms(int ao_ok, int64_t media_elapsed_ms,
+                                                int64_t wall_elapsed_ms,
+                                                int64_t last_write_dt_ms,
+                                                int *fast_write_streak)
+{
+    int64_t lead;
+    if (!ao_ok) {
+        if (fast_write_streak) *fast_write_streak = 0;
+        lead = media_elapsed_ms - wall_elapsed_ms - 80;
+        return lead > 0 ? (int)lead : 0;
+    }
+    if (fast_write_streak) {
+        if (last_write_dt_ms <= 1) {
+            if (*fast_write_streak < 1000) (*fast_write_streak)++;
+        } else {
+            *fast_write_streak = 0;
+        }
+        if (*fast_write_streak < 16) return 0;
+    } else {
+        return 0;
+    }
+    lead = media_elapsed_ms - wall_elapsed_ms - 1200;
+    return lead > 0 ? (int)lead : 0;
 }
 
 /* 软件增益（0..100%），供 JS 侧把系统音量下推给原生（T1.6）。 */
@@ -183,8 +245,10 @@ static inline int ao_select_vctl_volume_tracked(const uint32_t words[6],
 }
 
 /* 路由感知版 vctl 音量选择：
- * 当当前输出路由明确为内置扬声器(AO_ROUTE_SPK)时，严格只信 words[1]（扬声器槽位），
- * 若 words[1]==0（扬声器已静音）则绝不回退到蓝牙/耳机槽位 words[2..5]，彻底杜绝静音外放泄漏。 */
+ * 1) 内置扬声器(AO_ROUTE_SPK)：严格只信 words[1]（spk_volume），静音 0 绝不回退读取外设槽位；
+ * 2) Type-C 数字耳机(AO_ROUTE_WIRED_USB)：严格直读 words[4]（dhs_volume，经 A6P/A7/A7p HAL 反汇编确认），
+ *    避免扬声器静音(words[1]==0) 时插入有线耳机被错误静音；
+ * 3) 蓝牙(AO_ROUTE_BT)：走多槽位追踪以兼容不同固件版本的 BT 槽位偏移。 */
 static inline int ao_select_vctl_volume_for_route(int route,
                                                   const uint32_t words[6],
                                                   uint32_t prev_words[6],
@@ -200,6 +264,13 @@ static inline int ao_select_vctl_volume_for_route(int route,
         *active_slot = 1;
         if (words[1] > 0u) *seen_nonzero = 1;
         return (int)words[1];
+    }
+    if (route == AO_ROUTE_WIRED_USB && words[4] <= 100u) {
+        for (i = 0; i < 6; i++) prev_words[i] = words[i];
+        *has_prev = 1;
+        *active_slot = 4;
+        if (words[4] > 0u) *seen_nonzero = 1;
+        return (int)words[4];
     }
     return ao_select_vctl_volume_tracked(words, prev_words, has_prev, active_slot, seen_nonzero);
 }

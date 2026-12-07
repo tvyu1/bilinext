@@ -13,6 +13,7 @@
 
 #ifndef HOST_TEST
 #include "player/demux.h"
+#include "ui_lvgl/app_controller.h"
 #endif
 
 static int g_podcast_active = 0;
@@ -40,6 +41,13 @@ static void pc_log(const char *fmt, ...)
 static void pause_btn_cb(lv_event_t *e)
 {
     (void)e;
+    if (!pl_is_running()) {
+        if (app_ctrl_resume_if_stopped() > 0) {
+            g_pc_paused = 0;
+            if (g_pause_lbl) lv_label_set_text(g_pause_lbl, "暂停");
+        }
+        return;
+    }
     if (!g_pc_paused) {
         if (ls_transition(LS_PAUSED) == 0) {
             g_pc_paused = 1;
@@ -221,13 +229,18 @@ int pg_podcast_enter_cfg(const PlayConfig *cfg)
         g_has_saved_cfg = 1;
 #ifndef HOST_TEST
         PlayConfig audio_cfg = *cfg;
+        float sp = app_ctrl_speed();
         audio_cfg.has_video = 0;
         if (pl_is_running()) pl_stop();
-        pl_start(&audio_cfg);
+        if (pl_start(&audio_cfg) == 0 && sp >= 0.5f && sp <= 2.0f && sp != 1.0f) {
+            pl_set_speed(sp);
+        }
 #endif
     }
 #ifndef HOST_TEST
-    pc_log("[T4.4] PODCAST_ENTER side=%d", pg_podcast_cover_side());
+    pc_log("[T4.4] PODCAST_ENTER side=%d src_kind=%d start_ms=%lld",
+           pg_podcast_cover_side(), cfg ? cfg->src_kind : -1,
+           cfg ? (long long)cfg->start_ms : 0LL);
     if (ui_current() >= 0) ui_show(PAGE_PODCAST);
 #endif
     return 0;
@@ -243,9 +256,14 @@ int pg_podcast_exit(void)
 #ifndef HOST_TEST
     if (g_has_saved_cfg && g_saved_cfg.video_url[0]) {
         PlayConfig vcfg = g_saved_cfg;
+        int64_t pos = pl_is_running() ? pl_master_pts_ms() : vcfg.start_ms;
+        float sp = app_ctrl_speed();
         vcfg.has_video = 1;
+        vcfg.start_ms = pos > 0 ? pos : 0;
         if (pl_is_running()) pl_stop();
-        pl_start(&vcfg);
+        if (pl_start(&vcfg) == 0 && sp >= 0.5f && sp <= 2.0f && sp != 1.0f) {
+            pl_set_speed(sp);
+        }
     }
     pc_log("[T4.4] PODCAST_EXIT");
     if (ui_current() == PAGE_PODCAST) ui_show(PAGE_PLAYER);

@@ -1,5 +1,6 @@
 #include "bili_sdk/api_pgc.h"
 #include "bili_sdk/api_player.h"
+#include "bili_sdk/api_player.h"
 #include "bili_sdk/api_endpoints.h"
 #include "bili_sdk/wbi.h"
 #include "common/json_lite.h"
@@ -303,6 +304,12 @@ int bs_pgc_play_begin(int64_t ep_id, int64_t cid, int64_t aid, int prefer_qn,
     if (pl_start(&cfg) != 0) {
         if (err_msg && err_cap > 0 && !err_msg[0]) snprintf(err_msg, (size_t)err_cap, "播放器启动失败");
         return -3;
+    }
+    {
+        char key[32];
+        int64_t id_key = (cid > 0) ? cid : ep_id;
+        snprintf(key, sizeof key, "ep_%lld", (long long)(ep_id > 0 ? ep_id : id_key));
+        bs_play_set_last_config(key, id_key, &cfg);
     }
     return 0;
 }

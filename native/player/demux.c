@@ -18,6 +18,7 @@
 #include <libswresample/swresample.h>
 #include <sonic.h>
 
+#include <dlfcn.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -48,6 +49,27 @@ static void sleep_ms(int ms)
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+}
+
+/* 通过 dlsym 动态调用 setpriority（不引入新的 uClibc 未定义符号）：
+ * 对齐官方 CloudMusic/SoundPlayer，将音频线程提权至 nice=-10，同时对网络/视频线程适度降权，
+ * 根除单核 RV1106（A7p 1020x240 + 46.4ms 硬件缓冲）上 TLS 握手与软解抢占音频线程引起的卡顿。 */
+static void set_thread_nice(int prio)
+{
+    typedef int (*setprio_fn)(int which, unsigned int who, int prio);
+    static setprio_fn s_fn = NULL;
+    static int s_probed = 0;
+    if (!s_probed) {
+        s_probed = 1;
+        void *h = dlopen(NULL, RTLD_LAZY);
+        if (h) {
+            s_fn = (setprio_fn)dlsym(h, "setpriority");
+            dlclose(h);
+        }
+    }
+    if (s_fn) {
+        (void)s_fn(0 /* PRIO_PROCESS */, 0u, prio);
+    }
 }
 
 /* 网络流 2 MB + 6 MB = 8 MB 环形包池上限（C-38）；
@@ -303,6 +325,7 @@ static int sleep_interruptible_ms(int ms)
 static void *net_thread_fn(void *arg)
 {
     (void)arg;
+    set_thread_nice(4);
     PlayConfig cfg;
     pthread_mutex_lock(&g_pl.mu);
     cfg = g_pl.cfg;
@@ -657,11 +680,12 @@ static int wait_while_paused(int *ao_ok, int *out_rate, int64_t *wall_anchor, in
 
 static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out_rate,
                             int64_t *wall_anchor_ms, int64_t *written_frames,
-                            int64_t *last_ao_retry_ms)
+                            int64_t *last_ao_retry_ms, int *fast_write_streak)
 {
     static int wr_samples = 0;
     static int64_t wr_sum_ms = 0;
     int rate = (out_rate && *out_rate > 0) ? *out_rate : 44100;
+    int64_t last_dt = 0;
     if (frames <= 0) return;
 
     /* 外设（蓝牙/有线耳机）刚断开：立即暂停，绝不继续写或重开扬声器 */
@@ -673,6 +697,7 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
 
     if (is_paused()) {
         if (wait_while_paused(ao_ok, out_rate, wall_anchor_ms, written_frames)) return;
+        if (fast_write_streak) *fast_write_streak = 0;
         rate = (out_rate && *out_rate > 0) ? *out_rate : 44100;
     }
 
@@ -686,6 +711,7 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
                 rate = (out_rate && *out_rate > 0) ? *out_rate : 44100;
                 *wall_anchor_ms = mono_ms();
                 *written_frames = 0;
+                if (fast_write_streak) *fast_write_streak = 0;
                 pl_log("[T2.2] AO_RECOVERED backend=%d rate=%d", ao_backend(), rate);
             }
         }
@@ -699,8 +725,8 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
             ls_transition(LS_PAUSED);
             return;
         }
-        /* 仅非蓝牙单次偶发失败不立刻暴力销毁重开，避免蓝牙重建 D-Bus 流产生 500ms 断音 */
-        if (wr < 0 && ls_audio_allowed() && !ao_is_bt_active()) {
+        /* 若写入失败且并非外设断连，允许单次重开恢复（含 YAudioModule 遇错内部自闭后的即时重建） */
+        if (wr < 0 && ls_audio_allowed()) {
             ao_close();
             if (ao_open(44100, 2) == 0) {
                 if (out_rate) *out_rate = ao_active_rate();
@@ -714,6 +740,7 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
             return;
         }
         int64_t dt = mono_ms() - t0;
+        last_dt = dt;
         if (wr == 0 && !ls_audio_allowed()) {
             return;
         }
@@ -727,7 +754,6 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
             int reanchor_ms = ao_is_bt_active() ? 350 : 120;
             *written_frames += wr;
             if (dt > reanchor_ms) {
-                /* 蓝牙/HAL 写入长阻塞后重锚定节流时钟，防止后续连发突发写冲乱同步 */
                 *wall_anchor_ms = mono_ms();
                 *written_frames = 0;
             }
@@ -748,29 +774,32 @@ static void write_pcm_paced(const int16_t *pcm, int frames, int *ao_ok, int *out
     if (*wall_anchor_ms == 0) *wall_anchor_ms = now;
     int64_t media_elapsed = (*written_frames * 1000LL) / (int64_t)rate;
     int64_t wall_elapsed = now - *wall_anchor_ms;
-    /* 蓝牙 A2DP 保持 320ms 前瞻缓冲吸收 2.4GHz Wi-Fi/BT 共存抖动；HOST 扬声器 160ms；tinyalsa 直出 80ms */
-    int headroom_ms = ao_is_bt_active() ? 320 : ((ao_backend() == AO_BACKEND_HOST) ? 160 : 80);
-    if (media_elapsed > wall_elapsed + headroom_ms) {
-        sleep_ms((int)(media_elapsed - wall_elapsed - headroom_ms));
+    /* 硬件后端（bluealsa 阻塞管道 / tinyalsa pcm_writei）自带硬件时钟背压，
+     * 仅在无硬件设备或异常非阻塞飞跑时才触发软件休眠，彻底消除与蓝牙/晶振双重限速打架。 */
+    int sp_ms = ao_compute_soft_pace_sleep_ms(ao_ok ? *ao_ok : 0, media_elapsed, wall_elapsed,
+                                              last_dt, fast_write_streak);
+    if (sp_ms > 0) {
+        sleep_ms(sp_ms);
     }
 }
 
 static void flush_audio_coal(int16_t *coal_buf, int *coal_frames, int *ao_ok, int *out_rate,
                              int64_t *wall_anchor, int64_t *written_frames,
-                             int64_t *last_ao_retry_ms)
+                             int64_t *last_ao_retry_ms, int *fast_write_streak)
 {
     if (*coal_frames <= 0) return;
-    write_pcm_paced(coal_buf, *coal_frames, ao_ok, out_rate, wall_anchor, written_frames, last_ao_retry_ms);
+    write_pcm_paced(coal_buf, *coal_frames, ao_ok, out_rate, wall_anchor, written_frames,
+                    last_ao_retry_ms, fast_write_streak);
     *coal_frames = 0;
 }
 
 static void append_audio_coal(int16_t *coal_buf, int *coal_frames, const int16_t *src, int frames,
                               int *ao_ok, int *out_rate, int64_t *wall_anchor, int64_t *written_frames,
-                              int64_t *last_ao_retry_ms)
+                              int64_t *last_ao_retry_ms, int *fast_write_streak)
 {
     int off = 0;
-    /* 蓝牙态聚合成 2048 帧（~46.4ms）批量写，将 YAudioModule asio 线程同步往返开销减半，显著消除卡顿 */
-    int target_chunk = ao_is_bt_active() ? 2048 : 1024;
+    /* 统一 1024 帧（4096 B，@48kHz=21.3ms），与 libydhal_audio 对 BT/外放的推荐块大小严格一致 */
+    const int target_chunk = 1024;
     while (off < frames) {
         int avail = 4096 - *coal_frames;
         int take = frames - off;
@@ -781,7 +810,8 @@ static void append_audio_coal(int16_t *coal_buf, int *coal_frames, const int16_t
             off += take;
         }
         if (*coal_frames >= target_chunk) {
-            flush_audio_coal(coal_buf, coal_frames, ao_ok, out_rate, wall_anchor, written_frames, last_ao_retry_ms);
+            flush_audio_coal(coal_buf, coal_frames, ao_ok, out_rate, wall_anchor, written_frames,
+                             last_ao_retry_ms, fast_write_streak);
             if (is_paused() || ao_peek_becoming_noisy() != 0) break;
         }
     }
@@ -806,6 +836,7 @@ static SwrContext *recreate_swr(SwrContext *old_swr, AVCodecContext *cc, int out
 static void *audio_thread_fn(void *arg)
 {
     (void)arg;
+    set_thread_nice(-10);
     pthread_mutex_lock(&g_pl.mu);
     while (!g_pl.streams_ready && !g_pl.quit) {
         pthread_cond_wait(&g_pl.streams_cv, &g_pl.mu);
@@ -856,6 +887,7 @@ static void *audio_thread_fn(void *arg)
         return NULL;
     }
     int coal_frames = 0;
+    int fast_write_streak = 0;
     uint32_t last_serial = 0;
     int anchored = 0;
     int64_t wall_anchor = 0;
@@ -864,8 +896,9 @@ static void *audio_thread_fn(void *arg)
 
     while (!is_quit()) {
         if (is_paused()) {
-            flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+            flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
             if (wait_while_paused(&ao_ok, &out_rate, &wall_anchor, &written_frames)) break;
+            fast_write_streak = 0;
             continue;
         }
         AVPacket *pkt = NULL;
@@ -873,7 +906,7 @@ static void *audio_thread_fn(void *arg)
         int prc = pq_pop(&g_pl.audio_q, &pkt, &ser);
         if (prc < 0) break;
         if (prc == 1) {
-            flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+            flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
             /* EOF 刷完尾帧后主动释放音频设备句柄，并置 ao_ok=0 与退出清理隔离，杜绝占位或双重关闭 */
             if (ao_ok) {
                 ao_close();
@@ -893,6 +926,7 @@ static void *audio_thread_fn(void *arg)
             avcodec_flush_buffers(cc);
             if (sonic) sonicFlushStream(sonic);
             coal_frames = 0;
+            fast_write_streak = 0;
             anchored = 0;
             wall_anchor = 0;
             written_frames = 0;
@@ -902,14 +936,16 @@ static void *audio_thread_fn(void *arg)
         if (avcodec_send_packet(cc, pkt) >= 0) {
             while (avcodec_receive_frame(cc, fr) == 0 && !is_quit()) {
                 if (is_paused()) {
-                    flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+                    flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
                     if (wait_while_paused(&ao_ok, &out_rate, &wall_anchor, &written_frames)) break;
+                    fast_write_streak = 0;
                 }
-                /* 若插拔 USB-C 数字耳机导致硬件采样率在 44100/48000 间切换，即时重建重采样与变速器 */
+                /* 若插拔 USB-C 数字耳机或切换蓝牙导致硬件采样率在 44100/48000 间切换，即时重建重采样与变速器 */
                 {
                     int cur_hw_rate = ao_ok ? ao_active_rate() : out_rate;
                     if (cur_hw_rate > 0 && cur_hw_rate != swr_rate) {
                         coal_frames = 0;
+                        fast_write_streak = 0;
                         out_rate = cur_hw_rate;
                         swr_rate = cur_hw_rate;
                         swr = recreate_swr(swr, cc, swr_rate);
@@ -930,6 +966,7 @@ static void *audio_thread_fn(void *arg)
                     ac_anchor(pts_ms);
                     wall_anchor = mono_ms();
                     written_frames = 0;
+                    fast_write_streak = 0;
                     anchored = 1;
                     pl_log("[T2.2] AC_ANCHOR media_ms=%" PRId64 " master=%" PRId64, pts_ms, ac_master_ms());
                 }
@@ -938,11 +975,12 @@ static void *audio_thread_fn(void *arg)
                 float sp = g_pl.target_speed;
                 pthread_mutex_unlock(&g_pl.mu);
                 if (sp != cur_speed) {
-                    flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+                    flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
                     cur_speed = sp;
                     if (sonic) sonicSetSpeed(sonic, cur_speed);
                     wall_anchor = mono_ms();
                     written_frames = 0;
+                    fast_write_streak = 0;
                 }
 
                 int out_frames = 0;
@@ -960,15 +998,16 @@ static void *audio_thread_fn(void *arg)
                         int rd;
                         while ((rd = sonicReadShortFromStream(sonic, sonic_out, 8192)) > 0) {
                             if (is_paused()) {
-                                flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+                                flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
                                 if (wait_while_paused(&ao_ok, &out_rate, &wall_anchor, &written_frames)) break;
+                                fast_write_streak = 0;
                             }
                             append_audio_coal(coal_buf, &coal_frames, sonic_out, rd, &ao_ok, &out_rate,
-                                              &wall_anchor, &written_frames, &last_ao_retry_ms);
+                                              &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
                         }
                     } else {
                         append_audio_coal(coal_buf, &coal_frames, pcm_buf, out_frames, &ao_ok, &out_rate,
-                                          &wall_anchor, &written_frames, &last_ao_retry_ms);
+                                          &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
                     }
                 }
             }
@@ -977,7 +1016,7 @@ static void *audio_thread_fn(void *arg)
     }
 
     if (!is_quit() && coal_frames > 0) {
-        flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms);
+        flush_audio_coal(coal_buf, &coal_frames, &ao_ok, &out_rate, &wall_anchor, &written_frames, &last_ao_retry_ms, &fast_write_streak);
     }
     if (ao_ok) {
         ao_close();
@@ -996,6 +1035,7 @@ static void *audio_thread_fn(void *arg)
 static void *video_thread_fn(void *arg)
 {
     (void)arg;
+    set_thread_nice(2);
     pthread_mutex_lock(&g_pl.mu);
     while (!g_pl.streams_ready && !g_pl.quit) {
         pthread_cond_wait(&g_pl.streams_cv, &g_pl.mu);

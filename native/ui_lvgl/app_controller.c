@@ -10,6 +10,7 @@ void app_ctrl_refresh_tab(void) {}
 void app_ctrl_load_more_home(void) {}
 void app_ctrl_set_hot_sub(int sub) { (void)sub; }
 void app_ctrl_set_dyn_up(int64_t mid) { (void)mid; }
+void app_ctrl_home_viewport_changed(int vis_first, int vis_last) { (void)vis_first; (void)vis_last; }
 void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s)
 {
     (void)bvid; (void)cid; (void)title; (void)up; (void)dur_s;
@@ -42,6 +43,7 @@ void app_ctrl_search_reset_hot(void) {}
 void app_ctrl_search_tag(const char *tag) { (void)tag; }
 void app_ctrl_search_history_remove(int idx) { (void)idx; }
 void app_ctrl_search_history_clear(void) {}
+void app_ctrl_search_viewport_changed(int vis_first, int vis_last) { (void)vis_first; (void)vis_last; }
 void app_ctrl_cycle_speed(void) {}
 void app_ctrl_set_temp_speed(float sp) { (void)sp; }
 float app_ctrl_speed(void) { return 1.0f; }
@@ -189,7 +191,8 @@ static int g_dyn_up_dirty = 0;
 static CoverSlot g_cov_slots[APP_MAX_ITEMS];
 static pthread_t g_cov_th;
 static int g_cov_th_active = 0;
-static uint32_t g_cov_gen = 0;
+static uint32_t g_cov_gen = 0;        /* worker 取消令牌（中断下载） */
+static uint32_t g_cov_feed_gen = 1;   /* 列表会话代际（仅全量刷新/清槽递增，append 不作废已有封面） */
 static int g_cov_quit = 0;
 static int g_cov_pending = 0;
 
@@ -226,9 +229,9 @@ static int g_search_init_th_active = 0;
 static CoverSlot g_search_cov_slots[PG_SEARCH_MAX_RES];
 static pthread_t g_search_cov_th;
 static int g_search_cov_th_active = 0;
-static uint32_t g_search_cov_gen = 0;
+static uint32_t g_search_cov_gen = 0;       /* worker 取消令牌 */
+static uint32_t g_search_cov_feed_gen = 1;  /* 搜索结果代际（仅新搜索/清槽递增，翻页追加不作废前页） */
 static int g_search_cov_quit = 0;
-static int g_search_cov_start = 0;
 static int g_search_cov_pending = 0;
 
 static int g_player_dirty = 0;
@@ -673,15 +676,14 @@ static void load_local_progress(void)
     free(buf);
 }
 
-static void save_local_progress_now(const char *bvid, int64_t cid, int64_t pos_ms, int64_t dur_ms)
+static int update_local_progress_mem_locked(const char *bvid, int64_t cid, int64_t pos_ms, int64_t dur_ms,
+                                            ProgEntry *snap_out)
 {
-    if (!bvid || !bvid[0] || cid <= 0) return;
     int64_t keep_ms = pos_ms;
     if (keep_ms < 3000 || (dur_ms > 5000 && keep_ms >= dur_ms - 5000)) {
         keep_ms = 0;
     }
 
-    pthread_mutex_lock(&g_app_mu);
     int found = -1;
     for (int i = 0; i < g_prog_cnt; ++i) {
         if (strcmp(g_prog_cache[i].bvid, bvid) == 0 && g_prog_cache[i].cid == cid) {
@@ -706,20 +708,72 @@ static void save_local_progress_now(const char *bvid, int64_t cid, int64_t pos_m
         g_prog_cache[0].cid = cid;
         g_prog_cache[0].pos_ms = keep_ms;
     }
+    int cnt = g_prog_cnt;
+    if (snap_out && cnt > 0) {
+        memcpy(snap_out, g_prog_cache, (size_t)cnt * sizeof(ProgEntry));
+    }
+    return cnt;
+}
 
+static void flush_prog_snapshot_to_disk(const ProgEntry *snap, int cnt)
+{
     mkdir("/userdisk/bilipen", 0755);
     FILE *f = fopen(APP_PROG_PATH, "wb");
     if (f) {
         fputc('[', f);
-        for (int i = 0; i < g_prog_cnt; ++i) {
+        for (int i = 0; i < cnt; ++i) {
             fprintf(f, "%s{\"b\":\"%s\",\"c\":%lld,\"p\":%lld}",
-                    i ? "," : "", g_prog_cache[i].bvid,
-                    (long long)g_prog_cache[i].cid, (long long)g_prog_cache[i].pos_ms);
+                    i ? "," : "", snap[i].bvid,
+                    (long long)snap[i].cid, (long long)snap[i].pos_ms);
         }
         fputs("]\n", f);
         fclose(f);
     }
+}
+
+typedef struct {
+    ProgEntry items[APP_MAX_PROG];
+    int cnt;
+} ProgFlushJob;
+
+static void *prog_flush_worker_fn(void *arg)
+{
+    ProgFlushJob *j = (ProgFlushJob *)arg;
+    if (j) {
+        flush_prog_snapshot_to_disk(j->items, j->cnt);
+        free(j);
+    }
+    return NULL;
+}
+
+static void save_local_progress_now(const char *bvid, int64_t cid, int64_t pos_ms, int64_t dur_ms)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return;
+    ProgEntry snap[APP_MAX_PROG];
+    pthread_mutex_lock(&g_app_mu);
+    int cnt = update_local_progress_mem_locked(bvid, cid, pos_ms, dur_ms, snap);
     pthread_mutex_unlock(&g_app_mu);
+    flush_prog_snapshot_to_disk(snap, cnt);
+}
+
+/* 播放期 15s 周期保存使用异步分离线程落盘，避免主线程持锁同步写 Flash 触发单核音频卡顿 */
+static void save_local_progress_async(const char *bvid, int64_t cid, int64_t pos_ms, int64_t dur_ms)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return;
+    ProgFlushJob *j = (ProgFlushJob *)calloc(1, sizeof *j);
+    if (!j) return;
+    pthread_mutex_lock(&g_app_mu);
+    j->cnt = update_local_progress_mem_locked(bvid, cid, pos_ms, dur_ms, j->items);
+    pthread_mutex_unlock(&g_app_mu);
+
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, prog_flush_worker_fn, j) != 0) {
+        free(j);
+    }
+    pthread_attr_destroy(&attr);
 }
 
 static int64_t lookup_local_progress(const char *bvid, int64_t cid, int64_t dur_ms)
@@ -744,6 +798,7 @@ static void clear_cover_slots_locked(void)
         free(g_cov_slots[i].bgra);
         memset(&g_cov_slots[i], 0, sizeof g_cov_slots[i]);
     }
+    __atomic_add_fetch(&g_cov_feed_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_cov_pending, 0, __ATOMIC_RELEASE);
 }
 
@@ -808,28 +863,36 @@ static uint8_t *resize_bgra_nn(const uint8_t *src, int sw, int sh, int dw, int d
     return dst;
 }
 
-static int g_cov_start_idx = 0;
-
 static void *cover_worker_fn(void *arg)
 {
     uint32_t my_gen = (uint32_t)(uintptr_t)arg;
+    uint32_t my_feed_gen = __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE);
     char (*urls)[256] = (char (*)[256])calloc(APP_MAX_ITEMS, 256u);
+    uint8_t already_ready[APP_MAX_ITEMS];
     if (!urls) return NULL;
-    int cnt = 0, start = 0;
+    memset(already_ready, 0, sizeof already_ready);
+    int cnt = 0, feed_tab = 0;
 
     pthread_mutex_lock(&g_app_mu);
     cnt = g_feed_cnt;
-    start = g_cov_start_idx;
-    for (int i = start; i < cnt && i < APP_MAX_ITEMS; ++i) {
-        snprintf(urls[i], sizeof urls[i], "%s", g_feed_items[i].cover);
+    feed_tab = g_feed_tab;
+    for (int i = 0; i < cnt && i < APP_MAX_ITEMS; ++i) {
+        if (g_cov_slots[i].ready && g_cov_slots[i].bgra && g_cov_slots[i].gen == my_feed_gen) {
+            already_ready[i] = 1;
+        } else {
+            snprintf(urls[i], sizeof urls[i], "%s", g_feed_items[i].cover);
+        }
     }
     pthread_mutex_unlock(&g_app_mu);
 
     const LayoutMetrics *m = lm_get();
+    int sub_h = (feed_tab == 1 || feed_tab == 2) ? (m->barH + 2) : 0;
+    int eff_card_h = (sub_h > 0) ? (m->H - sub_h - m->pad * 2) : m->cardH;
+    int eff_cover_h = (sub_h > 0 && m->cardH > 0) ? ((m->coverH * eff_card_h) / m->cardH) : m->coverH;
     int cpad = m->pad / 2;
     int cw = m->cardW - cpad * 2;
-    int ch = m->coverH - m->pad;
-    if (ch < m->barH * 2) ch = m->coverH * 4 / 5;
+    int ch = eff_cover_h - m->pad;
+    if (ch < m->barH * 2) ch = eff_cover_h * 4 / 5;
     if (cw <= 0 || ch <= 0) {
         free(urls);
         return NULL;
@@ -837,16 +900,17 @@ static void *cover_worker_fn(void *arg)
 
     uint32_t card_rgb = th_rgb(TH_CARD);
 
-    for (int i = start; i < cnt && i < APP_MAX_ITEMS; ++i) {
+    for (int i = 0; i < cnt && i < APP_MAX_ITEMS; ++i) {
         if (__atomic_load_n(&g_cov_quit, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE) != my_gen) {
+            __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE) != my_gen ||
+            __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE) != my_feed_gen) {
             break;
         }
-        if (!urls[i][0]) continue;
+        if (already_ready[i] || !urls[i][0]) continue;
 
         char base[280];
         if (urls[i][0] == '/' && urls[i][1] == '/') {
-            snprintf(base, sizeof base, "http:%s", urls[i]);
+            snprintf(base, sizeof base, "https:%s", urls[i]);
         } else {
             snprintf(base, sizeof base, "%s", urls[i]);
         }
@@ -856,7 +920,23 @@ static void *cover_worker_fn(void *arg)
 
         uint8_t *jpg = NULL;
         size_t jpg_len = 0;
-        if (bs_http_get_bytes_cancel(req_url, NULL, &jpg, &jpg_len, &g_cov_gen, my_gen) != 0 || !jpg) continue;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (bs_http_get_bytes_cancel(req_url, NULL, &jpg, &jpg_len, &g_cov_gen, my_gen) == 0 && jpg) {
+                break;
+            }
+            free(jpg);
+            jpg = NULL;
+            jpg_len = 0;
+            if (attempt == 0 &&
+                !__atomic_load_n(&g_cov_quit, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE) == my_gen) {
+                struct timespec ts = { 0, 150 * 1000000L };
+                nanosleep(&ts, NULL);
+            } else {
+                break;
+            }
+        }
+        if (!jpg) continue;
 
         uint8_t *dec = NULL;
         int dw = 0, dh = 0;
@@ -882,7 +962,8 @@ static void *cover_worker_fn(void *arg)
         pre_round_cover_bgra(final_px, dw, dh, card_rgb);
 
         pthread_mutex_lock(&g_app_mu);
-        if (__atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE) == my_gen &&
+        if (__atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE) == my_feed_gen &&
+            __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE) == my_gen &&
             !__atomic_load_n(&g_cov_quit, __ATOMIC_ACQUIRE)) {
             int was_pending = (g_cov_slots[i].ready && !g_cov_slots[i].delivered);
             free(g_cov_slots[i].bgra);
@@ -890,7 +971,7 @@ static void *cover_worker_fn(void *arg)
             g_cov_slots[i].w = dw;
             g_cov_slots[i].h = dh;
             g_cov_slots[i].accent = accent;
-            g_cov_slots[i].gen = my_gen;
+            g_cov_slots[i].gen = my_feed_gen;
             g_cov_slots[i].ready = 1;
             g_cov_slots[i].delivered = 0;
             if (!was_pending) {
@@ -903,6 +984,12 @@ static void *cover_worker_fn(void *arg)
     }
     free(urls);
     return NULL;
+}
+
+static void cancel_cover_worker_async(void)
+{
+    __atomic_store_n(&g_cov_quit, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_cov_gen, 1u, __ATOMIC_ACQ_REL);
 }
 
 static void stop_cover_worker_ex(int clear_slots)
@@ -925,17 +1012,60 @@ static void stop_cover_worker(void)
     stop_cover_worker_ex(1);
 }
 
-static void start_cover_worker_from(int start_idx)
+static void start_cover_worker_ex(int clear_slots)
 {
-    stop_cover_worker_ex(start_idx == 0 ? 1 : 0);
+    stop_cover_worker_ex(clear_slots);
     __atomic_store_n(&g_cov_quit, 0, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&g_app_mu);
-    g_cov_start_idx = start_idx;
-    pthread_mutex_unlock(&g_app_mu);
     uint32_t gen = __atomic_add_fetch(&g_cov_gen, 1u, __ATOMIC_ACQ_REL);
     if (pthread_create(&g_cov_th, NULL, cover_worker_fn, (void *)(uintptr_t)gen) == 0) {
         g_cov_th_active = 1;
     }
+}
+
+static void start_cover_worker_from(int start_idx)
+{
+    start_cover_worker_ex(start_idx == 0 ? 1 : 0);
+}
+
+static void start_cover_worker_missing(void)
+{
+    uint32_t fgen = __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE);
+    int need = 0;
+    pthread_mutex_lock(&g_app_mu);
+    for (int i = 0; i < g_feed_cnt && i < APP_MAX_ITEMS; ++i) {
+        if (g_feed_items[i].cover[0] &&
+            !(g_cov_slots[i].ready && g_cov_slots[i].bgra && g_cov_slots[i].gen == fgen)) {
+            need = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_app_mu);
+    if (need) start_cover_worker_ex(0);
+}
+
+void app_ctrl_home_viewport_changed(int vis_first, int vis_last)
+{
+    int lo = vis_first - 2;
+    int hi = vis_last + 2;
+    if (lo < 0) lo = 0;
+    if (hi >= APP_MAX_ITEMS) hi = APP_MAX_ITEMS - 1;
+    uint32_t fgen = __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE);
+    int rearmed = 0;
+    pthread_mutex_lock(&g_app_mu);
+    int lim = g_feed_cnt < APP_MAX_ITEMS ? g_feed_cnt : APP_MAX_ITEMS;
+    if (hi >= lim) hi = lim - 1;
+    for (int i = lo; i <= hi; ++i) {
+        if (!page_home_has_cover(i) &&
+            g_cov_slots[i].ready && g_cov_slots[i].bgra && g_cov_slots[i].gen == fgen &&
+            g_cov_slots[i].delivered) {
+            g_cov_slots[i].delivered = 0;
+            rearmed++;
+        }
+    }
+    if (rearmed > 0) {
+        __atomic_add_fetch(&g_cov_pending, rearmed, __ATOMIC_ACQ_REL);
+    }
+    pthread_mutex_unlock(&g_app_mu);
 }
 
 static void sync_home_view_range(int start, int end)
@@ -1219,6 +1349,7 @@ static void clear_search_cov_slots_locked(void)
         free(g_search_cov_slots[i].bgra);
         memset(&g_search_cov_slots[i], 0, sizeof g_search_cov_slots[i]);
     }
+    __atomic_add_fetch(&g_search_cov_feed_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_search_cov_pending, 0, __ATOMIC_RELEASE);
 }
 
@@ -1226,7 +1357,6 @@ static void cancel_search_cover_worker_async(void)
 {
     __atomic_store_n(&g_search_cov_quit, 1, __ATOMIC_RELEASE);
     __atomic_add_fetch(&g_search_cov_gen, 1u, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&g_search_cov_pending, 0, __ATOMIC_RELEASE);
 }
 
 static void stop_search_cover_worker_ex(int clear_slots)
@@ -1247,28 +1377,35 @@ static void stop_search_cover_worker_ex(int clear_slots)
 static void *search_cov_worker_fn(void *arg)
 {
     uint32_t my_gen = (uint32_t)(uintptr_t)arg;
+    uint32_t my_feed_gen = __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE);
     char (*urls)[256] = (char (*)[256])calloc(PG_SEARCH_MAX_RES, 256u);
+    uint8_t already_ready[PG_SEARCH_MAX_RES];
     if (!urls) return NULL;
+    memset(already_ready, 0, sizeof already_ready);
     int kinds[PG_SEARCH_MAX_RES];
-    int cnt = 0, start = 0;
+    int cnt = 0;
 
     pthread_mutex_lock(&g_app_mu);
     cnt = g_search_all_cnt;
     if (cnt > PG_SEARCH_MAX_RES) cnt = PG_SEARCH_MAX_RES;
-    start = g_search_cov_start;
-    if (start < 0) start = 0;
-    for (int i = start; i < cnt; ++i) {
-        snprintf(urls[i], sizeof urls[i], "%s", g_search_all_res[i].cover);
+    for (int i = 0; i < cnt; ++i) {
+        if (g_search_cov_slots[i].ready && g_search_cov_slots[i].bgra &&
+            g_search_cov_slots[i].gen == my_feed_gen) {
+            already_ready[i] = 1;
+        } else {
+            snprintf(urls[i], sizeof urls[i], "%s", g_search_all_res[i].cover);
+        }
         kinds[i] = g_search_all_res[i].kind;
     }
     pthread_mutex_unlock(&g_app_mu);
 
-    for (int i = start; i < cnt; ++i) {
+    for (int i = 0; i < cnt; ++i) {
         if (__atomic_load_n(&g_search_cov_quit, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) != my_gen) {
+            __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) != my_gen ||
+            __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE) != my_feed_gen) {
             break;
         }
-        if (!urls[i][0]) continue;
+        if (already_ready[i] || !urls[i][0]) continue;
 
         int rh = 0, tw = 0, th = 0;
         if (pg_search_row_metrics(kinds[i], &rh, &tw, &th) != 0 || tw <= 0 || th <= 0) {
@@ -1280,7 +1417,23 @@ static void *search_cov_worker_fn(void *arg)
 
         uint8_t *jpg = NULL;
         size_t jpg_len = 0;
-        if (bs_http_get_bytes_cancel(req_url, NULL, &jpg, &jpg_len, &g_search_cov_gen, my_gen) != 0 || !jpg) continue;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (bs_http_get_bytes_cancel(req_url, NULL, &jpg, &jpg_len, &g_search_cov_gen, my_gen) == 0 && jpg) {
+                break;
+            }
+            free(jpg);
+            jpg = NULL;
+            jpg_len = 0;
+            if (attempt == 0 &&
+                !__atomic_load_n(&g_search_cov_quit, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) == my_gen) {
+                struct timespec ts = { 0, 150 * 1000000L };
+                nanosleep(&ts, NULL);
+            } else {
+                break;
+            }
+        }
+        if (!jpg) continue;
 
         uint8_t *dec = NULL;
         int dw = 0, dh = 0;
@@ -1302,7 +1455,8 @@ static void *search_cov_worker_fn(void *arg)
         }
 
         pthread_mutex_lock(&g_app_mu);
-        if (__atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) == my_gen &&
+        if (__atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE) == my_feed_gen &&
+            __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE) == my_gen &&
             !__atomic_load_n(&g_search_cov_quit, __ATOMIC_ACQUIRE)) {
             int was_pending = (g_search_cov_slots[i].ready && !g_search_cov_slots[i].delivered);
             free(g_search_cov_slots[i].bgra);
@@ -1310,7 +1464,7 @@ static void *search_cov_worker_fn(void *arg)
             g_search_cov_slots[i].w = dw;
             g_search_cov_slots[i].h = dh;
             g_search_cov_slots[i].accent = 0;
-            g_search_cov_slots[i].gen = my_gen;
+            g_search_cov_slots[i].gen = my_feed_gen;
             g_search_cov_slots[i].ready = 1;
             g_search_cov_slots[i].delivered = 0;
             if (!was_pending) {
@@ -1325,17 +1479,62 @@ static void *search_cov_worker_fn(void *arg)
     return NULL;
 }
 
-static void start_search_cover_worker_from(int start_idx)
+static void start_search_cover_worker_ex(int clear_slots)
 {
-    stop_search_cover_worker_ex(start_idx == 0 ? 1 : 0);
+    stop_search_cover_worker_ex(clear_slots);
     __atomic_store_n(&g_search_cov_quit, 0, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&g_app_mu);
-    g_search_cov_start = start_idx < 0 ? 0 : start_idx;
-    pthread_mutex_unlock(&g_app_mu);
     uint32_t gen = __atomic_add_fetch(&g_search_cov_gen, 1u, __ATOMIC_ACQ_REL);
     if (pthread_create(&g_search_cov_th, NULL, search_cov_worker_fn, (void *)(uintptr_t)gen) == 0) {
         g_search_cov_th_active = 1;
     }
+}
+
+static void start_search_cover_worker_from(int start_idx)
+{
+    start_search_cover_worker_ex(start_idx == 0 ? 1 : 0);
+}
+
+static void start_search_cover_worker_missing(void)
+{
+    uint32_t fgen = __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE);
+    int need = 0;
+    pthread_mutex_lock(&g_app_mu);
+    int lim = g_search_all_cnt < PG_SEARCH_MAX_RES ? g_search_all_cnt : PG_SEARCH_MAX_RES;
+    for (int i = 0; i < lim; ++i) {
+        if (g_search_all_res[i].cover[0] &&
+            !(g_search_cov_slots[i].ready && g_search_cov_slots[i].bgra &&
+              g_search_cov_slots[i].gen == fgen)) {
+            need = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_app_mu);
+    if (need) start_search_cover_worker_ex(0);
+}
+
+void app_ctrl_search_viewport_changed(int vis_first, int vis_last)
+{
+    int lo = vis_first - 4;
+    int hi = vis_last + 4;
+    if (lo < 0) lo = 0;
+    if (hi >= PG_SEARCH_MAX_RES) hi = PG_SEARCH_MAX_RES - 1;
+    uint32_t fgen = __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE);
+    int rearmed = 0;
+    pthread_mutex_lock(&g_app_mu);
+    int lim = g_search_all_cnt < PG_SEARCH_MAX_RES ? g_search_all_cnt : PG_SEARCH_MAX_RES;
+    if (hi >= lim) hi = lim - 1;
+    for (int i = lo; i <= hi; ++i) {
+        if (!pg_search_has_cover(i) &&
+            g_search_cov_slots[i].ready && g_search_cov_slots[i].bgra &&
+            g_search_cov_slots[i].gen == fgen && g_search_cov_slots[i].delivered) {
+            g_search_cov_slots[i].delivered = 0;
+            rearmed++;
+        }
+    }
+    if (rearmed > 0) {
+        __atomic_add_fetch(&g_search_cov_pending, rearmed, __ATOMIC_ACQ_REL);
+    }
+    pthread_mutex_unlock(&g_app_mu);
 }
 
 static void ensure_search_hist_loaded(void)
@@ -2303,8 +2502,11 @@ static void open_video_common(const char *bvid, int64_t cid, int64_t aid, int is
         g_dm_th_active = 0;
     }
 
-    /* 切换视频时立刻清空上一视频的播放流缓存，杜绝跨视频缓存/播客串流 */
+    /* 切换视频时立刻清空上一视频的播放流缓存，杜绝跨视频缓存/播客串流；若处于播客态先复位状态标志 */
     bs_play_clear_last_config();
+    if (pg_podcast_is_active()) {
+        ls_set_podcast_mode(0);
+    }
 
     g_speed_idx = 0;
     int cst = 0;
@@ -2502,23 +2704,56 @@ int app_ctrl_danmaku_on(void)
 void app_ctrl_enter_podcast(void)
 {
     char bv[32], title[192], up[64];
-    int64_t cid = 0;
+    int64_t cid = 0, ep_id = 0, resume_pos = 0;
+    int offline = 0, is_pgc = 0;
     pthread_mutex_lock(&g_app_mu);
     snprintf(bv, sizeof bv, "%s", g_open_bvid);
     cid = g_open_cid;
+    ep_id = g_open_ep_id;
+    offline = g_open_offline || g_is_offline_play;
+    is_pgc = g_open_is_pgc;
+    resume_pos = g_resume_pos_ms;
     snprintf(title, sizeof title, "%s", g_pl_title);
     snprintf(up, sizeof up, "%s", g_pl_up);
     pthread_mutex_unlock(&g_app_mu);
 
+    int64_t cur_pos = pl_is_running() ? pl_master_pts_ms() : resume_pos;
+    if (cur_pos < 0) cur_pos = 0;
+
     PlayConfig cfg;
     memset(&cfg, 0, sizeof cfg);
-    if (bs_play_last_config_for(bv, cid, &cfg) != 0) {
+    int found = 0;
+    if (bv[0] && cid > 0 && bs_play_last_config_for(bv, cid, &cfg) == 0) {
+        found = 1;
+    } else if (is_pgc) {
+        char pkey[32];
+        int64_t id_key = (cid > 0) ? cid : ep_id;
+        snprintf(pkey, sizeof pkey, "ep_%lld", (long long)(ep_id > 0 ? ep_id : id_key));
+        if (id_key > 0 && bs_play_last_config_for(pkey, id_key, &cfg) == 0) {
+            found = 1;
+        }
+    }
+    /* 离线缓存兜底：即使刚停播或尚未写入 last_config，直接从本地缓存清单重建 PlayConfig */
+    if (!found && offline && bv[0] && cid > 0) {
+        if (cs_verify_fast(bv, cid) == 0 && cs_build_play_config(bv, cid, cur_pos, &cfg) == 0) {
+            bs_play_set_last_config(bv, cid, &cfg);
+            found = 1;
+        }
+    }
+    if (!found) {
+        app_log("[APP] PODCAST_ENTER_FAIL offline=%d pgc=%d bvid=%s cid=%lld ep=%lld",
+                offline, is_pgc, bv, (long long)cid, (long long)ep_id);
         pthread_mutex_lock(&g_app_mu);
         snprintf(g_pl_status, sizeof g_pl_status, "请等待视频流就绪后再切播客");
         g_player_dirty = 1;
         pthread_mutex_unlock(&g_app_mu);
+        if (ui_current() == PAGE_CINEMA) {
+            page_cinema_touch();
+            page_cinema_set_meta("请等待视频流就绪后再切播客");
+        }
         return;
     }
+    cfg.start_ms = cur_pos;
     pg_podcast_set_meta(title, up);
     pg_podcast_enter_cfg(&cfg);
 }
@@ -3868,8 +4103,18 @@ static void *resume_worker_fn(void *arg)
     if (pos_ms < 0) pos_ms = 0;
 
     int rc = -1;
+    int podcast_mode = pg_podcast_is_active();
     if (offline) {
-        rc = cp_play_offline(bvid, cid, pos_ms);
+        if (podcast_mode) {
+            PlayConfig pcfg;
+            if (cs_verify_fast(bvid, cid) == 0 && cs_build_play_config(bvid, cid, pos_ms, &pcfg) == 0) {
+                bs_play_set_last_config(bvid, cid, &pcfg);
+                pcfg.has_video = 0;
+                rc = pl_start(&pcfg);
+            }
+        } else {
+            rc = cp_play_offline(bvid, cid, pos_ms);
+        }
     } else {
         for (int attempt = 0; attempt < 3; ++attempt) {
             if (gen != __atomic_load_n(&g_play_gen, __ATOMIC_ACQUIRE) ||
@@ -3877,8 +4122,30 @@ static void *resume_worker_fn(void *arg)
                 return NULL;
             }
             perr[0] = '\0';
-            rc = is_pgc ? bs_pgc_play_begin(ep_id, cid, aid, 16, pos_ms, perr, (int)sizeof perr)
-                        : bs_play_begin(bvid, cid, 16, pos_ms);
+            if (podcast_mode) {
+                PlayConfig pcfg;
+                int64_t wp_ms = 0;
+                int frc = is_pgc ? bs_pgc_playurl_fetch(ep_id, cid, aid, 16, &pcfg, &wp_ms, perr, (int)sizeof perr)
+                                 : bs_playurl_fetch(bvid, cid, 16, &pcfg);
+                if (frc == 0) {
+                    pcfg.start_ms = pos_ms > 0 ? pos_ms : wp_ms;
+                    if (is_pgc) {
+                        char pkey[32];
+                        int64_t id_key = (cid > 0) ? cid : ep_id;
+                        snprintf(pkey, sizeof pkey, "ep_%lld", (long long)(ep_id > 0 ? ep_id : id_key));
+                        bs_play_set_last_config(pkey, id_key, &pcfg);
+                    } else {
+                        bs_play_set_last_config(bvid, cid, &pcfg);
+                    }
+                    pcfg.has_video = 0;
+                    rc = pl_start(&pcfg);
+                } else {
+                    rc = frc;
+                }
+            } else {
+                rc = is_pgc ? bs_pgc_play_begin(ep_id, cid, aid, 16, pos_ms, perr, (int)sizeof perr)
+                            : bs_play_begin(bvid, cid, 16, pos_ms);
+            }
             if (rc == 0) break;
             app_log("[APP] RESUME_RETRY attempt=%d rc=%d bvid=%s pos=%lld",
                     attempt + 1, rc, bvid, (long long)pos_ms);
@@ -3949,7 +4216,9 @@ void app_ctrl_on_app_hide(int prev_ls_state)
 {
     bs_http_pool_drain();
     int pg = ui_current();
-    if (pg == PAGE_SEARCH) {
+    if (pg == PAGE_HOME) {
+        cancel_cover_worker_async();
+    } else if (pg == PAGE_SEARCH) {
         cancel_search_cover_worker_async();
     }
     if (pg != PAGE_PLAYER && pg != PAGE_CINEMA && pg != PAGE_PODCAST) {
@@ -3986,13 +4255,19 @@ void app_ctrl_on_app_hide(int prev_ls_state)
 
 void app_ctrl_on_app_show(void)
 {
+    int pg = ui_current();
+    if (pg == PAGE_HOME) {
+        start_cover_worker_missing();
+    } else if (pg == PAGE_SEARCH) {
+        start_search_cover_worker_missing();
+    }
+
     pthread_mutex_lock(&g_app_mu);
     int pend = g_resume_pending;
     int was_paused = g_resume_was_paused;
     pthread_mutex_unlock(&g_app_mu);
 
     if (!pend) return;
-    int pg = ui_current();
     if (pg != PAGE_PLAYER && pg != PAGE_CINEMA && pg != PAGE_PODCAST) {
         pthread_mutex_lock(&g_app_mu);
         g_resume_pending = 0;
@@ -4170,7 +4445,7 @@ void app_ctrl_tick(void)
     int s_hot_cnt = 0, s_sug_cnt = 0;
     static BsSearchResultItem s_res[20];
     static BsSearchResultItem s_all_res[PG_SEARCH_MAX_RES];
-    int s_cnt = 0, s_all_cnt = 0, s_batch_start = 0, s_kind = 0, s_append = 0, s_more = 0, s_sort = 0;
+    int s_cnt = 0, s_all_cnt = 0, s_kind = 0, s_append = 0, s_more = 0, s_sort = 0;
     char s_kw[128] = { 0 };
     char s_err[64] = { 0 };
 
@@ -4280,7 +4555,6 @@ void app_ctrl_tick(void)
             s_dirty = 1;
             s_cnt = g_search_res_cnt < 20 ? g_search_res_cnt : 20;
             if (s_cnt > 0) memcpy(s_res, g_search_res, (size_t)s_cnt * sizeof(BsSearchResultItem));
-            s_batch_start = g_search_batch_start;
             s_kind = g_search_kind;
             s_append = g_search_res_append;
             s_more = g_search_res_more;
@@ -4455,19 +4729,20 @@ void app_ctrl_tick(void)
         page_cinema_set_danmaku(app_ctrl_danmaku_on());
         page_cinema_set_progress(pl_is_running() ? pl_master_pts_ms() : 0, dur_ms > 0 ? dur_ms : 180000LL);
     }
-    if (cur_page == PAGE_HOME && s_prev_page != PAGE_HOME && !f_dirty) {
-        uint32_t cur_gen = __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE);
+    int entering_home = (cur_page == PAGE_HOME && s_prev_page != PAGE_HOME);
+    if (entering_home && !f_dirty) {
+        uint32_t fgen = __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE);
         int rearmed = 0;
         pthread_mutex_lock(&g_app_mu);
-        for (int i = 0; i < APP_MAX_ITEMS; ++i) {
-            if (g_cov_slots[i].ready && g_cov_slots[i].bgra) {
-                g_cov_slots[i].gen = cur_gen;
+        for (int i = 0; i < g_feed_cnt && i < APP_MAX_ITEMS; ++i) {
+            if (g_cov_slots[i].ready && g_cov_slots[i].bgra && g_cov_slots[i].gen == fgen) {
                 g_cov_slots[i].delivered = 0;
                 rearmed++;
             }
         }
         __atomic_store_n(&g_cov_pending, rearmed, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_app_mu);
+        start_cover_worker_missing();
     }
     s_prev_page = cur_page;
 
@@ -4480,12 +4755,13 @@ void app_ctrl_tick(void)
         page_home_show_error(f_tab, f_err);
     }
     if (f_app_dirty && cur_page == PAGE_HOME) {
-        if (feed_cnt > f_app_start) {
+        /* 若刚从播放器返回首页，populate_tape() 已按最新 g_feed_cnt 全量渲染，绝不重复追加卡片 */
+        if (!entering_home && feed_cnt > f_app_start) {
             page_home_append_items(f_app_items, feed_cnt - f_app_start, f_has_more);
-            start_cover_worker_from(f_app_start);
         } else {
             page_home_set_load_more_state(0, f_has_more);
         }
+        start_cover_worker_missing();
     }
     if (dyn_up_dirty && cur_page == PAGE_HOME) {
         const char *name_ptrs[24];
@@ -4494,38 +4770,57 @@ void app_ctrl_tick(void)
     }
 
     if (cur_page == PAGE_HOME && __atomic_load_n(&g_cov_pending, __ATOMIC_ACQUIRE) > 0) {
-        uint32_t cur_gen = __atomic_load_n(&g_cov_gen, __ATOMIC_ACQUIRE);
+        uint32_t cur_fgen = __atomic_load_n(&g_cov_feed_gen, __ATOMIC_ACQUIRE);
+        int vis_first = 0, vis_last = 0;
+        page_home_visible_range(&vis_first, &vis_last);
         int delivered_now = 0;
         int remain_ready = 0;
-        for (int i = 0; i < APP_MAX_ITEMS; ++i) {
-            uint8_t *px_copy = NULL;
-            int w = 0, h = 0;
-            uint32_t acc = 0;
-            pthread_mutex_lock(&g_app_mu);
-            if (g_cov_slots[i].ready && !g_cov_slots[i].delivered &&
-                g_cov_slots[i].gen == cur_gen && g_cov_slots[i].bgra) {
-                if (delivered_now < 2) {
-                    size_t sz = (size_t)g_cov_slots[i].w * (size_t)g_cov_slots[i].h * 4u;
-                    px_copy = (uint8_t *)malloc(sz);
-                    if (px_copy) {
-                        memcpy(px_copy, g_cov_slots[i].bgra, sz);
-                        w = g_cov_slots[i].w;
-                        h = g_cov_slots[i].h;
-                        acc = g_cov_slots[i].accent;
-                        g_cov_slots[i].delivered = 1;
-                        __atomic_sub_fetch(&g_cov_pending, 1, __ATOMIC_ACQ_REL);
+
+        /* 两趟投递：第一趟优先投递可视窗口 [vis_first-2, vis_last+2]，第二趟补屏外槽位 */
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < APP_MAX_ITEMS; ++i) {
+                int in_vis = (i >= vis_first - 2 && i <= vis_last + 2);
+                if ((pass == 0 && !in_vis) || (pass == 1 && in_vis)) continue;
+                uint8_t *px_copy = NULL;
+                int w = 0, h = 0;
+                uint32_t acc = 0;
+                pthread_mutex_lock(&g_app_mu);
+                if (g_cov_slots[i].ready && !g_cov_slots[i].delivered &&
+                    g_cov_slots[i].gen == cur_fgen && g_cov_slots[i].bgra) {
+                    if (delivered_now < 2) {
+                        size_t sz = (size_t)g_cov_slots[i].w * (size_t)g_cov_slots[i].h * 4u;
+                        px_copy = (uint8_t *)malloc(sz);
+                        if (px_copy) {
+                            memcpy(px_copy, g_cov_slots[i].bgra, sz);
+                            w = g_cov_slots[i].w;
+                            h = g_cov_slots[i].h;
+                            acc = g_cov_slots[i].accent;
+                        } else {
+                            remain_ready = 1;
+                        }
                     } else {
                         remain_ready = 1;
                     }
-                } else {
-                    remain_ready = 1;
                 }
-            }
-            pthread_mutex_unlock(&g_app_mu);
-            if (px_copy) {
-                page_home_apply_cover(i, px_copy, w, h, acc);
-                free(px_copy);
-                delivered_now++;
+                pthread_mutex_unlock(&g_app_mu);
+                if (px_copy) {
+                    int arc = page_home_apply_cover(i, px_copy, w, h, acc);
+                    free(px_copy);
+                    if (arc == 0) {
+                        pthread_mutex_lock(&g_app_mu);
+                        if (g_cov_slots[i].gen == cur_fgen && !g_cov_slots[i].delivered) {
+                            g_cov_slots[i].delivered = 1;
+                            if (__atomic_load_n(&g_cov_pending, __ATOMIC_ACQUIRE) > 0) {
+                                __atomic_sub_fetch(&g_cov_pending, 1, __ATOMIC_ACQ_REL);
+                            }
+                        }
+                        pthread_mutex_unlock(&g_app_mu);
+                        delivered_now++;
+                    } else {
+                        remain_ready = 1;
+                    }
+                }
+                if (delivered_now >= 2 && remain_ready) break;
             }
             if (delivered_now >= 2 && remain_ready) break;
         }
@@ -4534,7 +4829,7 @@ void app_ctrl_tick(void)
             int actual = 0;
             for (int i = 0; i < APP_MAX_ITEMS; ++i) {
                 if (g_cov_slots[i].ready && !g_cov_slots[i].delivered &&
-                    g_cov_slots[i].gen == cur_gen && g_cov_slots[i].bgra) {
+                    g_cov_slots[i].gen == cur_fgen && g_cov_slots[i].bgra) {
                     actual++;
                 }
             }
@@ -4575,42 +4870,78 @@ void app_ctrl_tick(void)
             pg_search_set_typed_results(s_kind, s_all_res, s_all_cnt, 0, s_more, s_sort, s_err);
             pg_search_restore_scroll();
             if (s_all_cnt > 0) {
-                start_search_cover_worker_from(0);
+                uint32_t sfgen = __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE);
+                int rearmed = 0;
+                pthread_mutex_lock(&g_app_mu);
+                int lim = s_all_cnt < PG_SEARCH_MAX_RES ? s_all_cnt : PG_SEARCH_MAX_RES;
+                for (int i = 0; i < lim; ++i) {
+                    if (g_search_cov_slots[i].ready && g_search_cov_slots[i].bgra &&
+                        g_search_cov_slots[i].gen == sfgen) {
+                        g_search_cov_slots[i].delivered = 0;
+                        rearmed++;
+                    }
+                }
+                __atomic_store_n(&g_search_cov_pending, rearmed, __ATOMIC_RELEASE);
+                pthread_mutex_unlock(&g_app_mu);
+                start_search_cover_worker_missing();
             }
         }
         if (s_dirty) {
             pg_search_set_typed_results(s_kind, s_res, s_cnt, s_append, s_more, s_sort, s_err);
             if (s_cnt > 0) {
-                start_search_cover_worker_from(s_batch_start);
+                if (s_append) start_search_cover_worker_missing();
+                else start_search_cover_worker_from(0);
             }
         }
 
         if (__atomic_load_n(&g_search_cov_pending, __ATOMIC_ACQUIRE) > 0) {
-            uint32_t cur_sgen = __atomic_load_n(&g_search_cov_gen, __ATOMIC_ACQUIRE);
+            uint32_t cur_sfgen = __atomic_load_n(&g_search_cov_feed_gen, __ATOMIC_ACQUIRE);
+            int vis_first = 0, vis_last = 0;
+            pg_search_visible_range(&vis_first, &vis_last);
             int delivered_now = 0;
             int remain_ready = 0;
-            for (int i = 0; i < PG_SEARCH_MAX_RES; ++i) {
-                uint8_t *px_move = NULL;
-                int w = 0, h = 0;
-                pthread_mutex_lock(&g_app_mu);
-                if (g_search_cov_slots[i].ready && !g_search_cov_slots[i].delivered &&
-                    g_search_cov_slots[i].gen == cur_sgen && g_search_cov_slots[i].bgra) {
-                    if (delivered_now < 2) {
-                        px_move = g_search_cov_slots[i].bgra;
-                        w = g_search_cov_slots[i].w;
-                        h = g_search_cov_slots[i].h;
-                        g_search_cov_slots[i].bgra = NULL;
-                        g_search_cov_slots[i].delivered = 1;
-                        __atomic_sub_fetch(&g_search_cov_pending, 1, __ATOMIC_ACQ_REL);
-                    } else {
-                        remain_ready = 1;
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int i = 0; i < PG_SEARCH_MAX_RES; ++i) {
+                    int in_vis = (i >= vis_first - 4 && i <= vis_last + 4);
+                    if ((pass == 0 && !in_vis) || (pass == 1 && in_vis)) continue;
+                    uint8_t *px_copy = NULL;
+                    int w = 0, h = 0;
+                    pthread_mutex_lock(&g_app_mu);
+                    if (g_search_cov_slots[i].ready && !g_search_cov_slots[i].delivered &&
+                        g_search_cov_slots[i].gen == cur_sfgen && g_search_cov_slots[i].bgra) {
+                        if (delivered_now < 2) {
+                            size_t sz = (size_t)g_search_cov_slots[i].w * (size_t)g_search_cov_slots[i].h * 4u;
+                            px_copy = (uint8_t *)malloc(sz);
+                            if (px_copy) {
+                                memcpy(px_copy, g_search_cov_slots[i].bgra, sz);
+                                w = g_search_cov_slots[i].w;
+                                h = g_search_cov_slots[i].h;
+                            } else {
+                                remain_ready = 1;
+                            }
+                        } else {
+                            remain_ready = 1;
+                        }
                     }
-                }
-                pthread_mutex_unlock(&g_app_mu);
-                if (px_move) {
-                    pg_search_apply_cover(i, px_move, w, h);
-                    free(px_move);
-                    delivered_now++;
+                    pthread_mutex_unlock(&g_app_mu);
+                    if (px_copy) {
+                        int arc = pg_search_apply_cover(i, px_copy, w, h);
+                        free(px_copy);
+                        if (arc == 0) {
+                            pthread_mutex_lock(&g_app_mu);
+                            if (g_search_cov_slots[i].gen == cur_sfgen && !g_search_cov_slots[i].delivered) {
+                                g_search_cov_slots[i].delivered = 1;
+                                if (__atomic_load_n(&g_search_cov_pending, __ATOMIC_ACQUIRE) > 0) {
+                                    __atomic_sub_fetch(&g_search_cov_pending, 1, __ATOMIC_ACQ_REL);
+                                }
+                            }
+                            pthread_mutex_unlock(&g_app_mu);
+                            delivered_now++;
+                        } else {
+                            remain_ready = 1;
+                        }
+                    }
+                    if (delivered_now >= 2 && remain_ready) break;
                 }
                 if (delivered_now >= 2 && remain_ready) break;
             }
@@ -4619,7 +4950,7 @@ void app_ctrl_tick(void)
                 int actual = 0;
                 for (int i = 0; i < PG_SEARCH_MAX_RES; ++i) {
                     if (g_search_cov_slots[i].ready && !g_search_cov_slots[i].delivered &&
-                        g_search_cov_slots[i].gen == cur_sgen && g_search_cov_slots[i].bgra) {
+                        g_search_cov_slots[i].gen == cur_sfgen && g_search_cov_slots[i].bgra) {
                         actual++;
                     }
                 }
@@ -4765,7 +5096,7 @@ void app_ctrl_tick(void)
         }
         if (now - g_last_hb_ms >= 15000u) {
             g_last_hb_ms = now;
-            save_local_progress_now(g_open_bvid, g_open_cid, pos, dur_ms);
+            save_local_progress_async(g_open_bvid, g_open_cid, pos, dur_ms);
             launch_heartbeat(pos);
         }
 

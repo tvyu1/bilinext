@@ -35,7 +35,9 @@ static void pl_log(const char *fmt, ...)
  * 5) 单通道预读块上限 256 KB，远低于 8 MB 环形池预算（C-38）。
  */
 
-#define AVIO_CHUNK_SIZE  (256 * 1024)
+/* 单通道预读块 512 KB（双路合计 1 MB，远低于 8 MB 预算）：
+ * 将 360P 稳态 Range 请求周期从 ~7-10s 拉长至 ~14-20s，叠加 TCP Keep-Alive 显著降低单核 TLS 握手抖动。 */
+#define AVIO_CHUNK_SIZE  (512 * 1024)
 #define AVIO_IO_BUF_SIZE (32 * 1024)
 
 typedef struct {
@@ -180,6 +182,9 @@ static int fetch_chunk(HttpAvio *h, int64_t start)
         curl_easy_setopt(h->curl, CURLOPT_CONNECTTIMEOUT_MS, 4500L);
         curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl_easy_setopt(h->curl, CURLOPT_LOW_SPEED_TIME, 8L);
+        curl_easy_setopt(h->curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        curl_easy_setopt(h->curl, CURLOPT_TCP_KEEPIDLE, 15L);
+        curl_easy_setopt(h->curl, CURLOPT_TCP_KEEPINTVL, 10L);
         if (force_fresh) {
             curl_easy_setopt(h->curl, CURLOPT_FRESH_CONNECT, 1L);
         }

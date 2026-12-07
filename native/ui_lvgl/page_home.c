@@ -1,4 +1,5 @@
 #include "ui_lvgl/pages.h"
+#include "ui_lvgl/cover_lru.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/dither.h"
@@ -276,9 +277,25 @@ static void tail_btn_cb(lv_event_t *e)
     }
 }
 
+static void tape_notify_viewport(void)
+{
+    int vf = 0, vl = 0;
+    page_home_visible_range(&vf, &vl);
+    if (vl >= vf) {
+        app_ctrl_home_viewport_changed(vf, vl);
+    }
+}
+
+static void tape_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    tape_notify_viewport();
+}
+
 static void tape_scroll_end_cb(lv_event_t *e)
 {
     (void)e;
+    tape_notify_viewport();
     if (!g_tape || !g_has_more || g_loading_more || g_card_cnt <= 0 || g_card_cnt >= HOME_MAX_CARDS) return;
     const LayoutMetrics *m = lm_get();
     int32_t right_rem = lv_obj_get_scroll_right(g_tape);
@@ -506,31 +523,75 @@ void page_home_show_error(int tab, const char *msg)
     lv_obj_add_event_cb(btn, home_retry_btn_cb, LV_EVENT_CLICKED, NULL);
 }
 
-void page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent)
+void page_home_visible_range(int *first_out, int *last_out)
 {
-    if (idx < 0 || idx >= g_card_cnt || !g_card_img[idx] || !bgra || w <= 0 || h <= 0) return;
+    int first = 0, last = -1;
+    if (g_tape && g_card_cnt > 0) {
+        const LayoutMetrics *m = lm_get();
+        int step = m->cardW + m->pad;
+        if (step < 16) step = 16;
+        int32_t sx = lv_obj_get_scroll_x(g_tape);
+        if (sx < 0) sx = 0;
+        int32_t vw = lv_obj_get_width(g_tape);
+        if (vw <= 0) vw = m->W - m->navW;
+        first = (int)((sx - m->pad) / step);
+        if (first < 0) first = 0;
+        last = (int)((sx + vw) / step);
+        if (last >= g_card_cnt) last = g_card_cnt - 1;
+        if (first > last) first = last;
+    }
+    if (first_out) *first_out = first;
+    if (last_out) *last_out = last;
+}
 
-    /* 16 槽位 LRU 封面位图淘汰：防止 48 张卡片耗尽嵌入式内存 */
+int page_home_has_cover(int idx)
+{
+    if (idx < 0 || idx >= g_card_cnt || idx >= HOME_MAX_CARDS) return 0;
+    return g_card_px[idx] != NULL ? 1 : 0;
+}
+
+int page_home_cur_tab(void)
+{
+    return g_cur_tab;
+}
+
+int page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t accent)
+{
+    if (idx < 0 || idx >= g_card_cnt || !g_card_img[idx] || !bgra || w <= 0 || h <= 0) return -1;
+
+    int vis_first = 0, vis_last = 0;
+    page_home_visible_range(&vis_first, &vis_last);
+
+    uint8_t loaded_flags[HOME_MAX_CARDS];
     int loaded_cnt = 0;
-    int victim = -1;
-    uint32_t min_stamp = 0xFFFFFFFFu;
     for (int k = 0; k < g_card_cnt; ++k) {
-        if (g_card_px[k]) {
-            loaded_cnt++;
-            if (k != idx && g_card_stamp[k] < min_stamp) {
-                min_stamp = g_card_stamp[k];
-                victim = k;
-            }
-        }
-    }
-    if (!g_card_px[idx] && loaded_cnt >= HOME_COVER_LRU && victim >= 0) {
-        drop_cover_slot(victim);
+        loaded_flags[k] = g_card_px[k] ? 1u : 0u;
+        if (loaded_flags[k]) loaded_cnt++;
     }
 
+    /* 若预算已满且待投递的是远距屏外卡片，保留控制器内存槽并仅同步主色，绝不驱逐可见/近视口卡片 */
+    if (!g_card_px[idx] &&
+        cover_lru_should_skip_offscreen(loaded_flags, g_card_cnt, HOME_COVER_LRU,
+                                        idx, vis_first, vis_last, 2)) {
+        if (g_card_cov[idx] && accent) {
+            lv_obj_set_style_bg_color(g_card_cov[idx], lv_color_hex(accent), 0);
+        }
+        return 0;
+    }
+
+    /* 先分配新像素再决定淘汰，防止低内存分配失败导致旧封面平白消失 */
     size_t sz = (size_t)w * (size_t)h * 4u;
     uint8_t *copy = (uint8_t *)malloc(sz);
-    if (!copy) return;
+    if (!copy) return -1;
     memcpy(copy, bgra, sz);
+
+    if (!g_card_px[idx] && loaded_cnt >= HOME_COVER_LRU) {
+        int victim = cover_lru_pick_victim(loaded_flags, g_card_stamp, g_card_cnt,
+                                           idx, vis_first, vis_last, 2);
+        if (victim >= 0) {
+            drop_cover_slot(victim);
+        }
+    }
 
     lv_image_set_src(g_card_img[idx], NULL);
     if (g_card_px[idx]) {
@@ -554,6 +615,7 @@ void page_home_apply_cover(int idx, const uint8_t *bgra, int w, int h, uint32_t 
     }
     lv_image_set_src(g_card_img[idx], &g_card_dsc[idx]);
     lv_obj_remove_flag(g_card_img[idx], LV_OBJ_FLAG_HIDDEN);
+    return 0;
 }
 
 static uint32_t compute_default_accent(void)
@@ -747,6 +809,7 @@ lv_obj_t *page_home_create(lv_obj_t *parent)
     lv_obj_set_scrollbar_mode(g_tape, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_pos(g_tape, m->navW, 0);
     lv_obj_set_size(g_tape, m->W - m->navW, m->H);
+    lv_obj_add_event_cb(g_tape, tape_scroll_cb, LV_EVENT_SCROLL, NULL);
     lv_obj_add_event_cb(g_tape, tape_scroll_end_cb, LV_EVENT_SCROLL_END, NULL);
 
     populate_tape();

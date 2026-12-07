@@ -26,7 +26,7 @@
 #define LOGIN_MAX_LIST  60
 
 #ifndef APP_VERSION_STR
-#define APP_VERSION_STR "1.0.6"
+#define APP_VERSION_STR "1.0.7"
 #endif
 
 #define ABOUT_QR_ALIPAY "https://qr.alipay.com/fkx12654ukxwf0z1yaso8bc"

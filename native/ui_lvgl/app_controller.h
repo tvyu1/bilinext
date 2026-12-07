@@ -28,6 +28,7 @@ void app_ctrl_refresh_tab(void);
 void app_ctrl_load_more_home(void);
 void app_ctrl_set_hot_sub(int sub);
 void app_ctrl_set_dyn_up(int64_t mid);
+void app_ctrl_home_viewport_changed(int vis_first, int vis_last);
 
 /* 起播与连播队列 */
 void app_ctrl_open_video(const char *bvid, int64_t cid, const char *title, const char *up, int dur_s);
@@ -49,6 +50,7 @@ void app_ctrl_search_reset_hot(void);
 void app_ctrl_search_tag(const char *tag);
 void app_ctrl_search_history_remove(int idx);
 void app_ctrl_search_history_clear(void);
+void app_ctrl_search_viewport_changed(int vis_first, int vis_last);
 
 /* 播放器控制与 P1/PGC 辅助 */
 void  app_ctrl_cycle_speed(void);

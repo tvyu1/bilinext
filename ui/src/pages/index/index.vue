@@ -626,9 +626,9 @@ export default {
     },
 
     /* 防息屏常亮保活：
-     * 1) 优先调用 $falcon.jsapi.brightness 的 startAlwaysScreenOn / stopAlwaysScreenOn 或 keepScreenOn；
-     * 2) 同步结合已验证全机型可用的 global.Global().keepScreenOn() 10s 周期脉冲重置自动息屏计时器，
-     *    离开播放/暂停/退后台时立即停脉冲并释放常亮锁，杜绝漏锁耗电与 3 分钟自动息屏冻屏。 */
+     * 1) 优先使用 $falcon.jsapi.brightness 的原生常亮锁（startAlwaysScreenOn / keepScreenOn）；
+     * 2) 仅当原生常亮接口不可用或抛异常时，才降级启用 global.Global().keepScreenOn() 22s 周期脉冲
+     *    （设备息屏超时为 30s），避免已有原生常亮锁时每 10s 在 JS 主线程同步写 fake-keys 造成单核音频毛刺。 */
     _setKeepScreen(on) {
       const want = !!on
       if (this._keepScreenOn === want) return
@@ -656,13 +656,13 @@ export default {
             /* 回落 global 脉冲 */
           }
         }
-        if (want) {
+        if (want && mode === 'none') {
           const pulsed = kb.keepScreenPulse()
           if (pulsed) {
-            mode = mode === 'none' ? 'global.pulse' : mode + '+global.pulse'
+            mode = 'global.pulse'
             this._keepScreenTimer = setInterval(() => {
               if (this._keepScreenOn) kb.keepScreenPulse()
-            }, 10000)
+            }, 22000)
           }
         }
       } catch (e) {
