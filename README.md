@@ -1,7 +1,7 @@
 # 笔上哔哩（BiliPen）
 
 > 面向网易有道词典笔（嵌入式 Linux / Falcon QuickJS 容器）的原生 Bilibili 客户端  
-> **当前版本**：`v1.0.6` · **AppID**：`8000000000000020` · **目标架构**：ARMv7 (`arm-rockchip830-linux-uclibcgnueabihf`)
+> **AppID**：`8000000000000020` · **目标架构**：ARMv7 (`arm-rockchip830-linux-uclibcgnueabihf`)
 
 **笔上哔哩**采用 **“QuickJS `<canvas>` 薄壳 + 原生 ARMv7 动态库（LVGL 9 自绘 UI / FFmpeg 软解 / libcurl 协议栈）”** 架构：原生侧在双缓冲 `FramePool` 中完成界面渲染、H.264/AAC 解码、音画同步与弹幕/字幕合成，前端薄壳按自适应节拍通过 `bili.pull(ArrayBuffer)` 拉帧并 `ctx.putImageData` 上屏，兼容 **Y09 (`640×172`)**、**A6 Pro (`560×170`)**、**A7 / A7p (`1020×240`)** 等宽屏词典笔。
 
@@ -11,20 +11,20 @@
 
 - **多机型动态适配**
   - 运行期探测屏幕物理/逻辑尺寸与触摸节点，全界面零硬编码分辨率，支持 `560×170` / `640×172` / `1020×240` 等屏幕比例。
-  - SDF 矢量导航栏、预混 4px 圆角封面卡片、16bpp 抖动优化与 21 位 Unicode 开放寻址字形缓存。
+  - SDF 矢量导航栏、预混 4px 圆角封面卡片（视口感知 LRU 缓存）、16bpp 抖动优化与 21 位 Unicode 开放寻址字形缓存。
 - **完整 B 站内容与交互**
   - 首页推荐 / 热门 / 动态 / 我的（扫码登录、历史记录、收藏夹、稍后再看、关注列表、离线缓存、关于页）。
   - 双模式搜索（热搜/历史发现页 + 缩略图结果列表、分类筛选与排序）、UP 主空间与合集、视频分 P（最高 256P）、相关推荐、评论与点赞/投币/收藏/三连。
 - **轻量原生播放内核**
   - DASH 360P/480P 与番剧 PGC 播放、自动 CDN 优选、音频主时钟驱动的分级音画同步、非方像素（SAR/DAR）比例校正。
   - `0.5x ~ 2.0x` 变速不变调（`libsonic`）、分段 protobuf 弹幕、多轨字幕、雪碧图拖动预览。
-  - 全屏三模式（适应 / 可纵向平移裁切 / 拉伸）、无 HUD 影院直写优化、播客与熄屏自动续播。
+  - 全屏三模式（适应 / 可纵向平移裁切 / 拉伸）、无 HUD 影院直写优化、播客（「听视频」，支持在线/离线/番剧）与熄屏自动续播。
 - **离线缓存**
   - 支持断点续传与 SQLite 元数据管理，单轨上限 1 GB（支持长视频），配额管理带滚动防误触与 4 秒两步确认，离线起播支持毫秒级 manifest+大小快检。
 - **音频路由与防外放保护**
-  - 蓝牙 A2DP 流畅缓冲（2048 帧合并写入 + 320 ms pacing）与 0 ms 断连监测。
+  - 蓝牙 A2DP 采样率自动协商（BlueALSA D-Bus 优先匹配设备采样率）、音频线程高优先级调度与 0 ms 断连监测。
   - **三层 Becoming-Noisy 防外放熔断**：蓝牙或有线耳机断开瞬间零写入自动暂停，并严格隔离扬声器与外设 `vctl` 音量槽位，杜绝静音状态下外放。
-  - 全机型支持 Type-C 数字耳机（USB-Audio 声卡自动发现 + `44.1/48 kHz` 协商直连）；A6 Pro 严格走 `libtinyalsa` 路径，规避宿主 C++ HAL 跨 ABI 死机风险。
+  - 全机型支持 Type-C 数字耳机（USB-Audio 声卡自动发现、硬件参数/混音器初始化与 `44.1/48 kHz` 协商直连）；A6 Pro 严格走 `libtinyalsa` 路径，规避宿主 C++ HAL 跨 ABI 死机风险。
 
 ---
 
@@ -120,25 +120,6 @@ adb shell "miniapp_cli start 8000000000000020"
 adb shell "tail -n 80 /userdisk/bilipen/debug.log"
 ```
 
-### 最新构建与测试基线（`v1.0.6`）
-
-| 项目 | 结果 |
-| --- | --- |
-| 原生动态库 `out/libjsapi_bili_1001.so` | `2,226,576 bytes`（~2.12 MB，预算上限 4 MB），ARMv7 编译 **0 警告** |
-| 符号与依赖审计 | 唯一导出符号 `custom_init_jsapis`；200 个未定义动态符号 100% 命中 `tools/sym_whitelist.txt`；`NEEDED` 严格为 7 个系统库 |
-| 前端产物 `out/app.js.bin` | `22,341 bytes`（外部模块仅 `bili,global`） |
-| 发布包 `out/bilipen_universal.amr` | `1,146,613 bytes`，通过 `CHECK OK [probe]` 与 `CHECK OK [release]` |
-| 自动化测试 | 宿主 C 单测 `36,813 checks, 0 failed`（含 `test_lv_conf`）；打包工具 `pytest` `4 passed` |
-
----
-
-## 版本更新摘要
-
-- **`v1.0.6`**：修复 A6 Pro 缓存视频无法全屏（智能 `topGuard` 滑动/点击区分、进出影院首帧重绘时序、离线起播毫秒级快检）；修复 A6 Pro 死机回退（恢复 `libasound.so.2` 门控并直连 Type-C USB-Audio 声卡支持 44.1/48 kHz 协商，收敛离线队列与 HTTP 连接池内存）；优化 A7p 蓝牙播放流畅度（2048 帧合并写 + 320 ms pacing）并新增 0 ms 断连检测 + 三层 Becoming-Noisy 防外放熔断与扬声器音量槽严格隔离。
-- **`v1.0.5`**：6 个像素/字形热点文件局部 `-O2`、解码期预混 4px 圆角封面、无 HUD 影院跳过 UI 快照直写、HTTP 连接池与半开连接透明重试、21 位 Unicode 哈希字体图集、自适应帧率循环；在「我的」界面新增「关于」页面。
-- **`v1.0.4`**：修复 A7 播至 ~3 分钟卡死、非 16:9 视频拉伸变形、A6 Pro 崩溃及登录会话/WBI 自动恢复；新增搜索双模式界面与持久化历史。
-- **`v1.0.1 ~ v1.0.3`**：多机型动态布局与 `axs_ts` 触摸适配、A6 Pro 空 CA HTTPS 兜底、熄屏续播、全屏三模式（含可平移裁切）、解除离线缓存 30 分钟截断（单轨上限提升至 1 GB）及配额两步确认。
-
 ---
 
 ## 开发约束与延伸文档
@@ -147,7 +128,7 @@ adb shell "tail -n 80 /userdisk/bilipen/debug.log"
 - **分辨率与跨机型约束**：UI 与图标代码禁止硬编码分辨率常量；无 `libasound.so.2` 的 A6 Pro 严禁加载宿主 C++ `YAudioModule` / `YVolumeModule` / `YBluetoothModule`。
 - **图标规范**：`app_icon.png` 为纯脚本生成的 128×128 RGB PNG（无第三方素材版权风险），必须存在于 `.amr` 包内且不计入 `cert`。
 - **技术文档**（详见 [`docs/README.md`](docs/README.md)）：
-  - [`docs/HANDOVER.md`](docs/HANDOVER.md) — 项目交接与维护手册（`v1.0.6` 全貌、版本演进与架构红线）
+  - [`docs/HANDOVER.md`](docs/HANDOVER.md) — 项目交接与维护手册（项目全貌、演进记录与架构红线）
   - [`docs/PLAYBACK_PIPELINE.md`](docs/PLAYBACK_PIPELINE.md) — 端到端播放与渲染管线详解（AVIO、音画同步、蓝牙/Type-C 路由与防外放熔断）
   - [`docs/HANDOFF_M0_TO_M1.md`](docs/HANDOFF_M0_TO_M1.md) — QuickJS C 模块契约与跨机型固件逆向定案
   - [`docs/m0-probe-report.md`](docs/m0-probe-report.md) — Y09 实机硬件探针证据与多机型基线对照
