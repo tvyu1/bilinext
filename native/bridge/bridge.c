@@ -17,6 +17,7 @@
  */
 #include "quickjs.h"
 
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include "bridge/action_queue.h"
 #include "bridge/probe.h"
 #include "bridge/touch_evdev.h"
+#include "bridge/touch_gate.h"
 #include "player/audio_out.h"
 #include "player/audio_clock.h"
 #include "player/danmaku.h"
@@ -226,6 +228,8 @@ static JSValue js_init(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     return JS_NewInt32(ctx, rc);
 }
 
+static void touch_gate_clear_transient(void);
+
 static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     int state = -1;
@@ -265,6 +269,7 @@ static JSValue js_lifecycle(JSContext *ctx, JSValueConst this_val, int argc, JSV
         bili_log("[T1.6] lifecycle(%d) 已关闭音频与播放", (int)next);
     }
     if (next == LS_APP_SHOW) {
+        touch_gate_clear_transient();
         if (g_touch_wanted) {
             /* 回到前台恢复触摸线程（否则 hide 一次后触摸就永久失效） */
             int rc2 = touch_start(g_W, g_H, on_evdev_touch, NULL);
@@ -353,6 +358,18 @@ static long long now_ms(void)
 
 static long long g_last_js_touch_ms;   /* 最近一次 JS 触摸事件时刻（用于 A 优先、B 兜底） */
 static unsigned g_touch_logs;
+static pthread_mutex_t g_tgate_mu = PTHREAD_MUTEX_INITIALIZER;
+static TouchGate g_tgate;
+
+static void touch_gate_clear_transient(void)
+{
+    pthread_mutex_lock(&g_tgate_mu);
+    g_tgate.wait_release = 0;
+    g_tgate.finger_down = 0;
+    g_tgate.top_guard = 0;
+    g_tgate.top_pending = 0;
+    pthread_mutex_unlock(&g_tgate_mu);
+}
 
 /* 把"当前帧重画一遍 + 在落点画十字"再提交（M0 用它肉眼判读落点是否准确） */
 static void touch_paint(int x, int y, int phase)
@@ -367,22 +384,32 @@ static void touch_paint(int x, int y, int phase)
     fp_commit(g_fp);                    /* M0：每次事件都提交，便于真机看到实时落点（D-43） */
 }
 
-/* evdev 回调：若 JS 裸事件在最近 2 秒内出现过，则让位给 A 路径（A 优先原则） */
+/* evdev 回调：经 TouchGate 过滤系统下拉菜单/IME 门控与原生顶部避让后投递 */
 static void on_evdev_touch(int lx, int ly, int phase, void *user)
 {
     long long t = now_ms();
+    int ox[2], oy[2], op[2];
+    int n = 0;
 
     (void)user;
     if (g_last_js_touch_ms && (t - g_last_js_touch_ms) < 2000) return;
-    if (g_touch_logs < 200) {
-        bili_log("[T1.4] feedTouch B(%d,%d) phase=%d", lx, ly, phase);
-        g_touch_logs++;
+
+    pthread_mutex_lock(&g_tgate_mu);
+    n = touch_gate_filter(&g_tgate, lx, ly, phase, g_H, ox, oy, op);
+    pthread_mutex_unlock(&g_tgate_mu);
+    if (n <= 0) return;
+
+    for (int i = 0; i < n; i++) {
+        if (g_touch_logs < 200) {
+            bili_log("[T1.4] feedTouch B(%d,%d) phase=%d", ox[i], oy[i], op[i]);
+            g_touch_logs++;
+        }
+        if (g_ui_ready && !is_calib_mode()) {
+            ui_feed_touch(ox[i], oy[i], op[i]);
+        } else {
+            touch_paint(ox[i], oy[i], op[i]);
+        }
     }
-    if (g_ui_ready && !is_calib_mode()) {
-        ui_feed_touch(lx, ly, phase);
-        return;
-    }
-    touch_paint(lx, ly, phase);
 }
 
 static JSValue js_feed_touch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -709,6 +736,19 @@ static JSValue js_notify_sys(JSContext *ctx, JSValueConst this_val, int argc, JS
         if (txt[0] && strstr(s, "\"confirmed\":true") != NULL) {
             app_ctrl_search(txt);
         }
+    } else if (strcmp(type, "touch_gate") == 0) {
+        int blocked = 0;
+        int just_blocked = 0;
+        if (json_lite_get_int(s, "blocked", &blocked) != 0) {
+            blocked = (strstr(s, "\"blocked\":true") != NULL) ? 1 : 0;
+        }
+        pthread_mutex_lock(&g_tgate_mu);
+        just_blocked = touch_gate_set_blocked(&g_tgate, blocked);
+        pthread_mutex_unlock(&g_tgate_mu);
+        if (just_blocked && g_ui_ready && !is_calib_mode()) {
+            ui_cancel_touch();
+        }
+        bili_log("[T1.4] TOUCH_GATE blocked=%d cancel=%d", blocked ? 1 : 0, just_blocked);
     }
     JS_FreeCString(ctx, s);
     return JS_NewInt32(ctx, 0);

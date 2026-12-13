@@ -55,6 +55,7 @@ int  pg_player_format_ms(int64_t ms, char *buf, int cap);
 #ifndef HOST_TEST
 #include "lvgl.h"
 lv_obj_t *page_player_create(lv_obj_t *parent);
+void      pg_player_cancel_gesture(void);
 #endif
 
 #endif /* UI_LVGL_PAGE_PLAYER_H */

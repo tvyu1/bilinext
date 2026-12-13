@@ -205,8 +205,9 @@ static void apply_common_opts(CURL *curl, const char *url, struct curl_slist *hd
 
 static int perform_req_ex(const char *url, const char *referer, const char *post_body, int is_json_req,
                           char **out, char *cookie_hdrs, size_t cookie_cap,
-                          const uint32_t *gen_ptr, uint32_t expected_gen)
+                          const uint32_t *gen_ptr, uint32_t expected_gen, long *out_http_code)
 {
+    if (out_http_code) *out_http_code = 0;
     if (!url || !url[0] || !out) return -1;
     *out = NULL;
     if (cookie_hdrs && cookie_cap > 0) cookie_hdrs[0] = '\0';
@@ -281,6 +282,7 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
     curl_slist_free_all(hdr);
     if (curl) curl_easy_cleanup(curl);
 
+    if (out_http_code) *out_http_code = code;
     if (mem.oom) {
         free(mem.buf);
         return -5;
@@ -304,31 +306,36 @@ static int perform_req_ex(const char *url, const char *referer, const char *post
 
 int bs_http_get_json(const char *url, const char *referer, char **out)
 {
-    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, NULL, 0);
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, NULL, 0, NULL);
+}
+
+int bs_http_get_json_status(const char *url, const char *referer, char **out, long *out_http_code)
+{
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, NULL, 0, out_http_code);
 }
 
 int bs_http_get_json_cancel(const char *url, const char *referer, char **out,
                             const uint32_t *gen_ptr, uint32_t expected_gen)
 {
-    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, gen_ptr, expected_gen);
+    return perform_req_ex(url, referer, NULL, 0, out, NULL, 0, gen_ptr, expected_gen, NULL);
 }
 
 int bs_http_get_json_cookies(const char *url, const char *referer, char **out,
                              char *cookie_hdrs, size_t cookie_cap)
 {
-    return perform_req_ex(url, referer, NULL, 0, out, cookie_hdrs, cookie_cap, NULL, 0);
+    return perform_req_ex(url, referer, NULL, 0, out, cookie_hdrs, cookie_cap, NULL, 0, NULL);
 }
 
 int bs_http_post_json(const char *url, const char *referer, const char *form, char **out)
 {
     if (!form) return -1;
-    return perform_req_ex(url, referer, form, 0, out, NULL, 0, NULL, 0);
+    return perform_req_ex(url, referer, form, 0, out, NULL, 0, NULL, 0, NULL);
 }
 
 int bs_http_post_json_body(const char *url, const char *referer, const char *json_body, char **out)
 {
     if (!json_body) return -1;
-    return perform_req_ex(url, referer, json_body, 1, out, NULL, 0, NULL, 0);
+    return perform_req_ex(url, referer, json_body, 1, out, NULL, 0, NULL, 0, NULL);
 }
 
 int bs_http_get_bytes_cancel(const char *url, const char *referer, uint8_t **out, size_t *out_len,

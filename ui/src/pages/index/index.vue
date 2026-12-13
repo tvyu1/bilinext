@@ -146,11 +146,10 @@ export default {
           this.$page.$npage.setSupportBack(false)
         }
         this._onBack = () => {
-          /* 输入法会话进行中时，返回键应由输入法消化（取消输入），
-           * 不能让它继续走到"根页退出"——否则取消键盘会把整个应用关掉（T1.5 实测发现）。 */
+          /* 输入法会话或系统下拉菜单展开时，返回键交由系统消化，避免误退出应用 */
           try {
-            if (kb.isPending()) {
-              jlog('back: 输入法会话进行中，吞掉返回键')
+            if (kb.isPending() || this._topPanelShowing || kb.isTopPanelShowing()) {
+              jlog('back: 输入法或系统下拉菜单进行中，吞掉返回键')
               return
             }
           } catch (e) {
@@ -169,6 +168,19 @@ export default {
         }
       } catch (e) {
         jlog('bindBack 失败: ' + e)
+      }
+
+      try {
+        this._topPanelShowing = kb.isTopPanelShowing()
+        this._touchBlocked = false
+        const subOk = kb.subscribeTopPanel((showing) => {
+          this._topPanelShowing = !!showing
+          this._syncTouchGate(false)
+        })
+        this._syncTouchGate(true)
+        jlog('topPanel sub=' + subOk + ' init=' + this._topPanelShowing)
+      } catch (e) {
+        jlog('topPanel sub err: ' + e)
       }
 
       try {
@@ -570,9 +582,27 @@ export default {
       }, 1500)
     },
 
+    _syncTouchGate(force) {
+      try {
+        const blocked = !!(this._topPanelShowing || kb.isPending())
+        if (!force && blocked === this._touchBlocked) return
+        this._touchBlocked = blocked
+        if (bili && typeof bili.notifySys === 'function') {
+          bili.notifySys(JSON.stringify({ type: 'touch_gate', blocked: blocked ? 1 : 0 }))
+        }
+      } catch (e) {
+        /* 忽略 */
+      }
+    },
+
     _startActionPoll() {
       this._actTimer = setInterval(() => {
         try {
+          const tp = kb.isTopPanelShowing()
+          if (tp !== this._topPanelShowing) {
+            this._topPanelShowing = tp
+          }
+          this._syncTouchGate(false)
           if (!bili || typeof bili.pollAction !== 'function') return
           const raw = bili.pollAction()
           if (!raw) return
@@ -596,8 +626,10 @@ export default {
                     }
                   } catch (e) {}
                   kb.close()
+                  this._syncTouchGate(false)
                 }
               )
+              this._syncTouchGate(false)
             }
           } else if (act && act.kind === 1 && act.payload) {
             /* 原生 ao_set_volume_percent() 已直通 YVolumeModule::setVolume() + 软件增益；

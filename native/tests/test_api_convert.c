@@ -302,4 +302,52 @@ void test_api_convert(void)
     bs_play_clear_last_config();
     CHECK(bs_play_last_config_for("BV1VIDEOAAA", 10001, &cfg_out) != 0);
     CHECK(bs_play_last_config(&cfg_out) != 0);
+
+    /* 15. v1.0.8: durl 复用流兜底、无音轨明确报错、最低 AVC 选流、番剧 redirect_url 与可读错误文案 */
+    {
+        const char *durl_js =
+            "{\"code\":0,\"data\":{\"timelength\":45000,\"durl\":[{\"length\":45000,\"size\":987654,"
+            "\"url\":\"https://cn-sh.bilivideo.com/v.mp4?k=1\\u0026e=2\",\"backup_url\":[\"https://bak.bilivideo.com/v.mp4\"]}]}}";
+        CHECK_EQ_INT(bs_playurl_to_config(durl_js, 16, &cfg, err, sizeof err), BS_PLAY_OK);
+        CHECK_EQ_INT(cfg.muxed, 1);
+        CHECK_EQ_INT(cfg.has_video, 1);
+        CHECK(cfg.dur_ms == 45000 && cfg.audio_size == 987654);
+        CHECK_EQ_INT(strcmp(cfg.audio_url, "https://cn-sh.bilivideo.com/v.mp4?k=1&e=2"), 0);
+        CHECK_EQ_INT(strcmp(cfg.video_url, "https://cn-sh.bilivideo.com/v.mp4?k=1&e=2"), 0);
+
+        /* 无音轨（"audio":null）应返回 BS_PLAY_ERR_NO_AUDIO(-9) 而非越界误读 */
+        const char *silent_js =
+            "{\"code\":0,\"data\":{\"timelength\":30000,\"dash\":{"
+            "\"video\":[{\"id\":16,\"codecs\":\"avc1.64001E\",\"baseUrl\":\"https://v.m4s\"}],"
+            "\"audio\":null,\"dolby\":{\"audio\":[{\"baseUrl\":\"https://dolby.m4s\"}]}}}}";
+        CHECK_EQ_INT(bs_playurl_to_config(silent_js, 16, &cfg, err, sizeof err), BS_PLAY_ERR_NO_AUDIO);
+
+        /* 缺 360P(id=16) 时选最低可用 AVC(id=32)，避免误选数组首位 1080P(id=80) */
+        const char *no360_js =
+            "{\"code\":0,\"data\":{\"timelength\":60000,\"dash\":{"
+            "\"video\":[{\"id\":80,\"codecs\":\"avc1.640028\",\"baseUrl\":\"https://v1080.m4s\"},"
+            "{\"id\":64,\"codecs\":\"avc1.64001F\",\"baseUrl\":\"https://v720.m4s\"},"
+            "{\"id\":32,\"codecs\":\"avc1.64001E\",\"baseUrl\":\"https://v480.m4s\"}],"
+            "\"audio\":[{\"id\":30216,\"codecs\":\"mp4a.40.2\",\"baseUrl\":\"https://a.m4s\"}]}}}";
+        CHECK_EQ_INT(bs_playurl_to_config(no360_js, 16, &cfg, err, sizeof err), BS_PLAY_OK);
+        CHECK_EQ_INT(strcmp(cfg.video_url, "https://v480.m4s"), 0);
+
+        /* 详情页 redirect_url 指向番剧 ep 应解析出 redirect_ep_id */
+        BsVideoDetail *rdet = (BsVideoDetail *)calloc(1, sizeof *rdet);
+        CHECK(rdet != NULL);
+        const char *redir_js =
+            "{\"code\":0,\"data\":{\"aid\":555,\"bvid\":\"BV1PGCREDIR\",\"cid\":666,"
+            "\"title\":\"番剧跳转\",\"redirect_url\":\"https://www.bilibili.com/bangumi/play/ep778899\"}}";
+        CHECK_EQ_INT(bs_parse_video_detail_json(redir_js, rdet), 0);
+        CHECK(rdet->redirect_ep_id == 778899);
+        free(rdet);
+
+        char etxt[96] = { 0 };
+        bs_play_error_text(BS_PLAY_ERR_HTTP_WAF, etxt, sizeof etxt);
+        CHECK(strstr(etxt, "412") != NULL);
+        bs_play_error_text(BS_PLAY_ERR_NET, etxt, sizeof etxt);
+        CHECK(strstr(etxt, "Wi-Fi") != NULL);
+        bs_play_error_text(BS_PLAY_ERR_NO_AUDIO, etxt, sizeof etxt);
+        CHECK(strlen(etxt) > 0);
+    }
 }

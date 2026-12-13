@@ -19,6 +19,7 @@ typedef struct {
     int64_t aid;
     int64_t cid;
     int64_t up_mid;
+    int64_t redirect_ep_id;    /* 若 redirect_url 指向 /bangumi/play/epXXX 则自动转 PGC */
     int     duration_s;
     int64_t pubdate;
     char    bvid[32];
@@ -28,6 +29,19 @@ typedef struct {
     int     page_cnt;
     BsVideoPage pages[BS_MAX_PARTS];
 } BsVideoDetail;
+
+enum {
+    BS_PLAY_OK            =  0,
+    BS_PLAY_ERR_ARG       = -1,
+    BS_PLAY_ERR_API_CODE  = -2, /* B站返回非 0 JSON code（需登录/风控/下架/地区限制） */
+    BS_PLAY_ERR_PLAYER    = -3, /* pl_start() 启动失败 */
+    BS_PLAY_ERR_NET       = -4, /* 网络连接失败/DNS/超时 */
+    BS_PLAY_ERR_HTTP_WAF  = -5, /* HTTP 412/403 风控拦截 */
+    BS_PLAY_ERR_HTTP_ERR  = -6, /* 其它 HTTP >= 400 错误 */
+    BS_PLAY_ERR_NON_JSON  = -7, /* 非 JSON 响应（如 Wi-Fi 认证页/HTML） */
+    BS_PLAY_ERR_NO_STREAM = -8, /* 返回无可用 dash/durl 流（试看/充电/风控凭证） */
+    BS_PLAY_ERR_NO_AUDIO  = -9  /* 无音轨视频 */
+};
 
 typedef struct {
     char lan[24];
@@ -71,6 +85,7 @@ int bs_related_videos(const char *bvid, char **out_json);
 int bs_related_videos_cancel(const char *bvid, char **out_json, const uint32_t *gen_ptr, uint32_t expected_gen);
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out);
 int bs_play_begin(const char *bvid, int64_t cid, int prefer_qn, int64_t start_ms);
+void bs_play_error_text(int rc, char *buf, int cap);
 int bs_play_last_config(PlayConfig *out);
 int bs_play_last_config_for(const char *bvid, int64_t cid, PlayConfig *out);
 void bs_play_set_last_config(const char *bvid, int64_t cid, const PlayConfig *cfg);

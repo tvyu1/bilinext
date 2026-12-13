@@ -6,6 +6,7 @@
 #ifndef HOST_TEST
 #include "bili_sdk/auth_qr.h"
 #include "bili_sdk/http.h"
+#include "common/log_util.h"
 #include "player/demux.h"
 #endif
 
@@ -77,11 +78,12 @@ static int url_cdn_score(const char *u)
 #define DASH_MAX_URLS 6
 
 static int extract_all_urls_in(const char *obj, const char *obj_end,
-                               char urls[DASH_MAX_URLS][PC_URL_MAX])
+                               char (*urls)[PC_URL_MAX], int include_durl_key)
 {
     int cnt = 0;
     if (extract_first_str_in(obj, obj_end, "baseUrl", urls[cnt], PC_URL_MAX) == 0 ||
-        extract_first_str_in(obj, obj_end, "base_url", urls[cnt], PC_URL_MAX) == 0) {
+        extract_first_str_in(obj, obj_end, "base_url", urls[cnt], PC_URL_MAX) == 0 ||
+        (include_durl_key && extract_first_str_in(obj, obj_end, "url", urls[cnt], PC_URL_MAX) == 0)) {
         cnt++;
     }
 
@@ -110,13 +112,16 @@ static int extract_all_urls_in(const char *obj, const char *obj_end,
     return cnt;
 }
 
-static int pick_best_pair(const char *obj, const char *obj_end,
-                          char *primary, int cap1, char *backup, int cap2)
+static int pick_best_pair_ex(const char *obj, const char *obj_end, int include_durl_key,
+                             char *primary, int cap1, char *backup, int cap2)
 {
-    char urls[DASH_MAX_URLS][PC_URL_MAX];
-    memset(urls, 0, sizeof urls);
-    int n = extract_all_urls_in(obj, obj_end, urls);
-    if (n <= 0) return -1;
+    char (*urls)[PC_URL_MAX] = (char (*)[PC_URL_MAX])calloc(DASH_MAX_URLS, PC_URL_MAX);
+    if (!urls) return -1;
+    int n = extract_all_urls_in(obj, obj_end, urls, include_durl_key);
+    if (n <= 0) {
+        free(urls);
+        return -1;
+    }
 
     int best = 0;
     int best_sc = url_cdn_score(urls[0]);
@@ -143,88 +148,235 @@ static int pick_best_pair(const char *obj, const char *obj_end,
         }
         if (bak >= 0) snprintf(backup, (size_t)cap2, "%s", urls[bak]);
     }
+    free(urls);
     return 0;
 }
 
-static int parse_dash_to_norm(const char *json, int prefer_qn, char *norm, size_t cap)
+static int extract_int_in(const char *obj, const char *obj_end, const char *key, int64_t *out)
 {
+    if (!obj || !obj_end || !key || !out) return -1;
+    char pat[48];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(obj, pat);
+    if (!p || p >= obj_end) return -1;
+    p += strlen(pat);
+    while (p < obj_end && (*p == ' ' || *p == '\t' || *p == ':')) p++;
+    if (p >= obj_end) return -1;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    if (p >= obj_end || *p < '0' || *p > '9') return -1;
+    int64_t v = 0;
+    while (p < obj_end && *p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        p++;
+    }
+    *out = neg ? -v : v;
+    return 0;
+}
+
+static int parse_dash_or_durl_to_config(const char *json, int prefer_qn, PlayConfig *out, char *err, int cap)
+{
+    int64_t tl = 0;
+    json_lite_get_i64(json, "timelength", &tl);
+
     const char *dash = strstr(json, "\"dash\"");
-    if (!dash) return -1;
+    if (dash) {
+        const char *dash_obj = strchr(dash, '{');
+        const char *json_end = json + strlen(json);
+        const char *dash_end = dash_obj ? json_find_obj_end(dash_obj, json_end) : NULL;
+        if (!dash_obj || !dash_end) dash_end = json_end;
 
-    int tl = 0;
-    json_lite_get_int(json, "timelength", &tl);
+        memset(out, 0, sizeof *out);
+        out->prefer_qn = prefer_qn;
+        if (tl > 0) out->dur_ms = tl;
 
-    char v_url[PC_URL_MAX] = { 0 }, v_bak[PC_URL_MAX] = { 0 };
-    char a_url[PC_URL_MAX] = { 0 }, a_bak[PC_URL_MAX] = { 0 };
+        const char *vrb = NULL;
+        const char *vlb = json_find_array_bounds(dash_obj ? dash_obj : dash, "video", &vrb);
+        int64_t best_v_bw = 0;
+        if (vlb && vrb && vrb <= dash_end) {
+            const char *cur = vlb + 1;
+            int want_id = (prefer_qn >= 480) ? 32 : 16;
+            int best_is_avc = 0;
+            int best_id = 0;
+            while (cur < vrb) {
+                const char *obj = strchr(cur, '{');
+                if (!obj || obj >= vrb) break;
+                const char *obj_end = json_find_obj_end(obj, vrb);
+                if (!obj_end) break;
 
-    const char *vsec = strstr(dash, "\"video\"");
-    const char *asec = strstr(dash, "\"audio\"");
+                char codecs[64] = { 0 };
+                int64_t id64 = 0, bw = 0;
+                extract_int_in(obj, obj_end, "id", &id64);
+                extract_int_in(obj, obj_end, "bandwidth", &bw);
+                extract_first_str_in(obj, obj_end, "codecs", codecs, sizeof codecs);
+                int id = (int)id64;
+                int is_avc = (strncmp(codecs, "avc", 3) == 0);
 
-    if (vsec) {
-        const char *vlimit = (asec && asec > vsec) ? asec : (json + strlen(json));
-        const char *cur = strchr(vsec, '[');
-        int want_id = (prefer_qn >= 480) ? 32 : 16;
-        int got_best = 0;
-        while (cur && cur < vlimit) {
-            const char *obj = strchr(cur, '{');
-            if (!obj || obj >= vlimit) break;
-            const char *obj_end = json_find_obj_end(obj, vlimit);
-            if (!obj_end) break;
-
-            char codecs[64] = { 0 };
-            int id = 0;
-            json_lite_get_int(obj, "id", &id);
-            extract_first_str_in(obj, obj_end, "codecs", codecs, sizeof codecs);
-            int is_avc = (strncmp(codecs, "avc", 3) == 0);
-
-            if (!v_url[0] || (is_avc && !got_best) || (is_avc && id == want_id)) {
-                if (pick_best_pair(obj, obj_end, v_url, sizeof v_url, v_bak, sizeof v_bak) == 0) {
-                    if (is_avc) got_best = 1;
+                /* 选流策略：优先 exact want_id 的 AVC；缺省时选最接近 want_id 的最低清晰度 AVC，避免跳选 1080P */
+                int take = 0;
+                if (!out->video_url[0]) {
+                    take = 1;
+                } else if (is_avc && !best_is_avc) {
+                    take = 1;
+                } else if (is_avc && best_is_avc) {
+                    if (id == want_id && best_id != want_id) {
+                        take = 1;
+                    } else if (best_id != want_id) {
+                        int d_cur = id - want_id;
+                        int d_best = best_id - want_id;
+                        if (d_cur < 0) d_cur = -d_cur + 1000;
+                        if (d_best < 0) d_best = -d_best + 1000;
+                        if (d_cur < d_best) take = 1;
+                    }
+                }
+                if (take && pick_best_pair_ex(obj, obj_end, 0,
+                                              out->video_url, sizeof out->video_url,
+                                              out->video_backup, sizeof out->video_backup) == 0) {
+                    out->has_video = 1;
+                    best_is_avc = is_avc;
+                    best_id = id;
+                    best_v_bw = bw;
                     if (is_avc && id == want_id) break;
                 }
+                cur = obj_end + 1;
             }
-            cur = obj_end + 1;
+        }
+
+        const char *arb = NULL;
+        const char *alb = json_find_array_bounds(dash_obj ? dash_obj : dash, "audio", &arb);
+        int64_t best_a_bw = 0;
+        if (alb && arb && arb <= dash_end) {
+            const char *cur = alb + 1;
+            int got_aac = 0;
+            while (cur < arb) {
+                const char *obj = strchr(cur, '{');
+                if (!obj || obj >= arb) break;
+                const char *obj_end = json_find_obj_end(obj, arb);
+                if (!obj_end) break;
+
+                char codecs[64] = { 0 };
+                int64_t bw = 0;
+                extract_int_in(obj, obj_end, "bandwidth", &bw);
+                extract_first_str_in(obj, obj_end, "codecs", codecs, sizeof codecs);
+                int is_aac = (strncmp(codecs, "mp4a", 4) == 0);
+
+                if (!out->audio_url[0] || (is_aac && !got_aac)) {
+                    if (pick_best_pair_ex(obj, obj_end, 0,
+                                          out->audio_url, sizeof out->audio_url,
+                                          out->audio_backup, sizeof out->audio_backup) == 0) {
+                        best_a_bw = bw;
+                        if (is_aac) {
+                            got_aac = 1;
+                            break;
+                        }
+                    }
+                }
+                cur = obj_end + 1;
+            }
+        }
+
+        /* DASH 的 video_size/audio_size 留 0 由 Range/Content-Range 获取精确字节数，
+         * 避免带宽估算偏差导致 avio_http/cache_play 截断或误判 INCOMPLETE。 */
+        (void)best_v_bw;
+        (void)best_a_bw;
+
+        if (out->audio_url[0]) {
+            if (err && cap > 0) err[0] = '\0';
+            return BS_PLAY_OK;
+        }
+        if (out->video_url[0]) {
+            if (err && cap > 0) snprintf(err, (size_t)cap, "NO_AUDIO_STREAM");
+            return BS_PLAY_ERR_NO_AUDIO;
         }
     }
 
-    if (asec) {
-        const char *alimit = json + strlen(json);
-        const char *obj = strchr(asec, '{');
-        const char *obj_end = json_find_obj_end(obj, alimit);
+    /* 兜底：durl 复用流（老视频 FLV/MP4、试看片段或回退 playurl 接口） */
+    const char *drb = NULL;
+    const char *dlb = json_find_array_bounds(json, "durl", &drb);
+    if (dlb && drb) {
+        const char *obj = strchr(dlb + 1, '{');
+        const char *obj_end = (obj && obj < drb) ? json_find_obj_end(obj, drb) : NULL;
         if (obj && obj_end) {
-            pick_best_pair(obj, obj_end, a_url, sizeof a_url, a_bak, sizeof a_bak);
+            memset(out, 0, sizeof *out);
+            out->prefer_qn = prefer_qn;
+            if (pick_best_pair_ex(obj, obj_end, 1,
+                                  out->audio_url, sizeof out->audio_url,
+                                  out->audio_backup, sizeof out->audio_backup) == 0) {
+                int64_t dsz = 0, dlen = 0;
+                extract_int_in(obj, obj_end, "size", &dsz);
+                extract_int_in(obj, obj_end, "length", &dlen);
+                snprintf(out->video_url, sizeof out->video_url, "%s", out->audio_url);
+                snprintf(out->video_backup, sizeof out->video_backup, "%s", out->audio_backup);
+                out->muxed = 1;
+                out->has_video = 1;
+                out->dur_ms = (tl > 0) ? tl : (dlen > 0 ? dlen : 0);
+                out->audio_size = dsz > 0 ? dsz : 0;
+                out->video_size = 0;
+                if (err && cap > 0) err[0] = '\0';
+                return BS_PLAY_OK;
+            }
         }
     }
 
-    if (!a_url[0]) return -1;
-    int r = snprintf(norm, cap,
-                     "{\"timelength\":%d,\"video_url\":\"%s\",\"video_backup\":\"%s\","
-                     "\"audio_url\":\"%s\",\"audio_backup\":\"%s\"}",
-                     tl, v_url, v_bak, a_url, a_bak);
-    return (r > 0 && (size_t)r < cap) ? 0 : -1;
+    if (err && cap > 0) {
+        if (strstr(json, "\"v_voucher\"")) snprintf(err, (size_t)cap, "V_VOUCHER_RISK");
+        else if (strstr(json, "\"is_preview\":1") || strstr(json, "\"is_preview\":true")) snprintf(err, (size_t)cap, "PREVIEW_ONLY");
+        else snprintf(err, (size_t)cap, "NO_PLAYABLE_STREAM");
+    }
+    return BS_PLAY_ERR_NO_STREAM;
 }
 
 int bs_playurl_to_config(const char *playurl_json, int prefer_qn, PlayConfig *out, char *err, int cap)
 {
-    if (!playurl_json || !out) return -1;
+    if (!playurl_json || !out) return BS_PLAY_ERR_ARG;
     int code = 0;
     if (json_lite_get_int(playurl_json, "code", &code) == 0 && code != 0) {
         if (err && cap > 0) snprintf(err, (size_t)cap, "API_CODE_%d", code);
-        return -2;
+        return BS_PLAY_ERR_API_CODE;
     }
 
     if (pc_from_playurl_json(playurl_json, prefer_qn, out, err, cap) == 0) {
-        return 0;
+        return BS_PLAY_OK;
     }
 
-    char *norm = (char *)malloc(8192);
-    if (!norm) return -1;
-    int rc = -1;
-    if (parse_dash_to_norm(playurl_json, prefer_qn, norm, 8192) == 0) {
-        rc = pc_from_playurl_json(norm, prefer_qn, out, err, cap);
+    return parse_dash_or_durl_to_config(playurl_json, prefer_qn, out, err, cap);
+}
+
+void bs_play_error_text(int rc, char *buf, int cap)
+{
+    if (!buf || cap <= 0) return;
+    switch (rc) {
+    case BS_PLAY_OK:
+        snprintf(buf, (size_t)cap, "播放中");
+        break;
+    case BS_PLAY_ERR_API_CODE:
+        snprintf(buf, (size_t)cap, "需登录或受限/风控(-2)");
+        break;
+    case BS_PLAY_ERR_PLAYER:
+        snprintf(buf, (size_t)cap, "播放器启动失败(-3)");
+        break;
+    case BS_PLAY_ERR_NET:
+        snprintf(buf, (size_t)cap, "网络连接超时，请检查Wi-Fi");
+        break;
+    case BS_PLAY_ERR_HTTP_WAF:
+        snprintf(buf, (size_t)cap, "触发B站风控(412)，请重试或登录");
+        break;
+    case BS_PLAY_ERR_HTTP_ERR:
+        snprintf(buf, (size_t)cap, "服务器返回异常，请稍后重试");
+        break;
+    case BS_PLAY_ERR_NON_JSON:
+        snprintf(buf, (size_t)cap, "网络异常(可能需Wi-Fi认证)");
+        break;
+    case BS_PLAY_ERR_NO_STREAM:
+        snprintf(buf, (size_t)cap, "该视频需充电/会员或暂不支持");
+        break;
+    case BS_PLAY_ERR_NO_AUDIO:
+        snprintf(buf, (size_t)cap, "无音轨视频暂不支持");
+        break;
+    default:
+        snprintf(buf, (size_t)cap, "起播失败(%d)", rc);
+        break;
     }
-    free(norm);
-    return rc;
 }
 
 static pthread_mutex_t g_last_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -295,6 +447,21 @@ int bs_parse_video_detail_json(const char *json, BsVideoDetail *out)
     json_unescape_utf8(out->title);
     json_lite_get_str(root, "desc", out->desc, sizeof out->desc);
     json_unescape_utf8(out->desc);
+    {
+        char redir[256] = { 0 };
+        if (json_lite_get_str(root, "redirect_url", redir, sizeof redir) == 0 && redir[0]) {
+            const char *ep = strstr(redir, "/bangumi/play/ep");
+            if (ep) {
+                ep += 16;
+                int64_t eid = 0;
+                while (*ep >= '0' && *ep <= '9') {
+                    eid = eid * 10 + (*ep - '0');
+                    ep++;
+                }
+                if (eid > 0) out->redirect_ep_id = eid;
+            }
+        }
+    }
 
     const char *own = strstr(root, "\"owner\"");
     if (own) {
@@ -664,44 +831,72 @@ int bs_related_videos(const char *bvid, char **out_json)
     return bs_related_videos_cancel(bvid, out_json, NULL, 0);
 }
 
+static int map_http_err_to_play_rc(int hrc, long http_code)
+{
+    if (hrc == -3) {
+        if (http_code == 412 || http_code == 403 || http_code == 429) return BS_PLAY_ERR_HTTP_WAF;
+        return BS_PLAY_ERR_HTTP_ERR;
+    }
+    if (hrc == -4) return BS_PLAY_ERR_NON_JSON;
+    return BS_PLAY_ERR_NET;
+}
+
 int bs_playurl_fetch(const char *bvid, int64_t cid, int prefer_qn, PlayConfig *out)
 {
-    if (!bvid || !bvid[0] || cid <= 0 || !out) return -1;
+    if (!bvid || !bvid[0] || cid <= 0 || !out) return BS_PLAY_ERR_ARG;
     int qn = prefer_qn > 0 ? prefer_qn : 16;
     char q[192], sq[512], url[640];
     snprintf(q, sizeof q, "bvid=%s&cid=%" PRId64 "&qn=%d&fnval=16&fnver=0&fourk=0", bvid, cid, qn);
 
     char *json = NULL;
     int wbi_ok = 0;
+    int last_hrc = 0;
+    long last_http = 0;
     if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
         snprintf(url, sizeof url, BS_EP_PLAYURL_WBI_FMT, sq);
-        if (bs_http_get_json(url, NULL, &json) == 0 && json) {
+        last_hrc = bs_http_get_json_status(url, NULL, &json, &last_http);
+        int need_refresh = 0;
+        if (last_hrc == 0 && json) {
             int code = 0;
             if (json_lite_get_int(json, "code", &code) == 0 && (code == -352 || code == -412)) {
-                bs_http_free(json);
-                json = NULL;
-                bs_auth_refresh_buvid(1);
-                bs_wbi_refresh_keys(1);
-                if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
-                    snprintf(url, sizeof url, BS_EP_PLAYURL_WBI_FMT, sq);
-                    if (bs_http_get_json(url, NULL, &json) == 0 && json) wbi_ok = 1;
-                }
+                need_refresh = 1;
             } else {
                 wbi_ok = 1;
+            }
+        } else if (last_hrc == -3 && (last_http == 412 || last_http == 403)) {
+            need_refresh = 1;
+        }
+
+        if (need_refresh) {
+            bili_log_fmt("[PLAYURL] WBI risk/http=%ld hrc=%d -> refresh BUVID+WBI", last_http, last_hrc);
+            if (json) { bs_http_free(json); json = NULL; }
+            bs_auth_refresh_buvid(1);
+            bs_wbi_refresh_keys(1);
+            if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
+                snprintf(url, sizeof url, BS_EP_PLAYURL_WBI_FMT, sq);
+                last_hrc = bs_http_get_json_status(url, NULL, &json, &last_http);
+                if (last_hrc == 0 && json) wbi_ok = 1;
             }
         }
     }
     if (!wbi_ok) {
         if (json) { bs_http_free(json); json = NULL; }
         snprintf(url, sizeof url, BS_EP_PLAYURL_FMT, bvid, (long long)cid, qn);
-        if (bs_http_get_json(url, NULL, &json) != 0 || !json) {
+        int fb_hrc = bs_http_get_json_status(url, NULL, &json, &last_http);
+        if (fb_hrc != 0 || !json) {
             if (json) bs_http_free(json);
-            return -1;
+            int frc = map_http_err_to_play_rc(fb_hrc, last_http);
+            bili_log_fmt("[PLAYURL] HTTP_FAIL bvid=%s cid=%" PRId64 " hrc=%d http=%ld -> rc=%d",
+                         bvid, cid, fb_hrc, last_http, frc);
+            return frc;
         }
     }
 
     char err[64] = { 0 };
     int rc = bs_playurl_to_config(json, qn, out, err, sizeof err);
+    if (rc != 0) {
+        bili_log_fmt("[PLAYURL] PARSE_FAIL bvid=%s cid=%" PRId64 " rc=%d err=%s", bvid, cid, rc, err);
+    }
     bs_http_free(json);
     return rc;
 }

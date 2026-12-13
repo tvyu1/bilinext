@@ -597,10 +597,10 @@ int cs_list_tasks(CacheTaskInfo *out, int max_n)
             }
             free(js);
         }
-        if (out[i].status != CS_ST_DONE && out[i].bytes == 0) {
+        if (out[i].status != CS_ST_DONE) {
             int64_t psz = cs_partial_file_size(out[i].bvid, out[i].cid, 0) +
                           cs_partial_file_size(out[i].bvid, out[i].cid, 1);
-            if (psz > 0) out[i].bytes = psz;
+            if (psz > out[i].bytes) out[i].bytes = psz;
         }
     }
     return cnt;

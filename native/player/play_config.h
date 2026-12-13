@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* 全项目唯一播放入参（C-44） */
-#define PC_URL_MAX 1024
+#define PC_URL_MAX 1536
 
 typedef struct {
     int     has_video;                  /* 0 = 纯音频（播客/音乐） */

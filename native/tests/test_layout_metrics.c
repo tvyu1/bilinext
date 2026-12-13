@@ -1,4 +1,5 @@
 #include "test_main.h"
+#include "bridge/touch_gate.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "player/viewport.h"
 #include "player/audio_out.h"
@@ -249,22 +250,25 @@ void test_layout_metrics(void)
         /* 路由感知版 vctl 音量：扬声器静音(words[1]==0) 时严禁回退读取蓝牙/耳机槽位(words[2..5]) */
         uint32_t r_prev[6] = { 0 };
         int r_has_prev = 0, r_slot = -1, r_seen_nz = 0;
-        uint32_t w_spk_mute_bt_loud[6] = { 110u, 0u, 0u, 65u, 0u, 0u };
-        uint32_t w_spk_loud_bt_loud[6] = { 110u, 35u, 0u, 65u, 0u, 0u };
-        uint32_t w_bt_chg2[6]          = { 110u, 0u, 0u, 50u, 0u, 0u };
+        uint32_t w_spk_mute_bt_loud[6] = { 110u, 0u, 0u, 0u, 0u, 65u };
+        uint32_t w_spk_loud_bt_loud[6] = { 110u, 35u, 0u, 0u, 0u, 65u };
+        uint32_t w_bt_chg2[6]          = { 110u, 0u, 0u, 0u, 0u, 50u };
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_spk_mute_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 0);
         CHECK_EQ_INT(r_slot, 1);
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_spk_loud_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 35);
         CHECK_EQ_INT(r_slot, 1);
-        /* 切换到蓝牙路由后重新初始化追踪，应读蓝牙槽位 65 并在调节后跟到 50 */
-        r_has_prev = 0; r_slot = -1; r_seen_nz = 0;
+        /* v1.0.8: 切换到蓝牙路由直读 words[5](bt_volume)，即便扬声器 words[1]==0 且已有 seen_nz 历史也绝不静音 */
+        r_seen_nz = 1;
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_BT, w_spk_mute_bt_loud, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 65);
-        CHECK_EQ_INT(r_slot, 3);
+        CHECK_EQ_INT(r_slot, 5);
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_BT, w_bt_chg2, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 50);
-        CHECK_EQ_INT(r_slot, 3);
-        /* 蓝牙断开瞬间回落到扬声器：即便历史 slot=3，SPK 路由也严格返回 words[1]==0 */
+        CHECK_EQ_INT(r_slot, 5);
+        /* 蓝牙断开瞬间回落到扬声器：SPK 路由仍严格返回 words[1]==0 */
         CHECK_EQ_INT(ao_select_vctl_volume_for_route(AO_ROUTE_SPK, w_bt_chg2, r_prev, &r_has_prev, &r_slot, &r_seen_nz), 0);
         CHECK_EQ_INT(r_slot, 1);
+        /* HOST(YAudioModule) 在 YVolumeModule 就绪时由 HAL/BlueALSA 原生控音，禁止软件二次衰减 */
+        CHECK_EQ_INT(ao_host_needs_sw_scale(1), 0);
+        CHECK_EQ_INT(ao_host_needs_sw_scale(0), 1);
 
         /* v1.0.7: Type-C 数字耳机路由严格直读 words[4](dhs_volume)，扬声器静音(words[1]==0) 绝不连带静音耳机 */
         uint32_t w_spk0_dhs75[6] = { 110u, 0u, 80u, 80u, 75u, 60u };
@@ -357,6 +361,40 @@ void test_layout_metrics(void)
         CHECK_EQ_INT(loaded[0], 1);
         CHECK_EQ_INT(loaded[1], 1);
         CHECK_EQ_INT(loaded[2], 1);
+    }
+
+    /* v1.0.8: TouchGate 下拉菜单门控与原生 topGuard 单测 */
+    {
+        TouchGate tg;
+        int ox[2], oy[2], op[2];
+        touch_gate_reset(&tg);
+
+        /* 1) 下拉菜单打开：0->1 返回 1（触发取消手势），期间水平滑动（音量/亮度条）全部丢弃 */
+        CHECK_EQ_INT(touch_gate_set_blocked(&tg, 1), 1);
+        CHECK_EQ_INT(touch_gate_set_blocked(&tg, 1), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 200, 120, 1, 240, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 450, 120, 1, 240, ox, oy, op), 0);
+        /* 下拉菜单在手指未抬起时关闭：必须等本次抬手后才恢复转发 */
+        CHECK_EQ_INT(touch_gate_set_blocked(&tg, 0), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 460, 120, 1, 240, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 460, 120, 2, 240, ox, oy, op), 0);
+        /* 抬手之后的新点击正常放行（首帧按下 phase=0，抬起 phase=2） */
+        CHECK_EQ_INT(touch_gate_filter(&tg, 300, 120, 1, 240, ox, oy, op), 1);
+        CHECK_EQ_INT(op[0], 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 300, 120, 2, 240, ox, oy, op), 1);
+        CHECK_EQ_INT(op[0], 2);
+
+        /* 2) 原生 topGuard：顶部禁区起手向下滑动（拉系统下拉菜单）全程吞掉 */
+        CHECK_EQ_INT(touch_gate_filter(&tg, 500, 8, 1, 240, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 502, 24, 1, 240, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 502, 80, 1, 240, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 502, 80, 2, 240, ox, oy, op), 0);
+
+        /* 3) 顶部禁区短按（如 560x170 顶栏「返回/全屏」按钮）：抬手时补发按下(0)+抬起(2) */
+        CHECK_EQ_INT(touch_gate_filter(&tg, 28, 10, 1, 170, ox, oy, op), 0);
+        CHECK_EQ_INT(touch_gate_filter(&tg, 29, 11, 2, 170, ox, oy, op), 2);
+        CHECK_EQ_INT(ox[0], 28); CHECK_EQ_INT(oy[0], 10); CHECK_EQ_INT(op[0], 0);
+        CHECK_EQ_INT(ox[1], 29); CHECK_EQ_INT(oy[1], 11); CHECK_EQ_INT(op[1], 2);
     }
 
     /* 恢复 640x172 以免影响后续测试 */

@@ -32,6 +32,8 @@ static lv_obj_t *g_dm_btn = NULL;
 static lv_obj_t *g_dm_lbl = NULL;
 static lv_obj_t *g_crop_bar = NULL;
 static lv_obj_t *g_crop_thumb = NULL;
+static lv_obj_t *g_crop_pill = NULL;
+static lv_obj_t *g_crop_lbl = NULL;
 static lv_timer_t *g_crop_fade = NULL;
 static lv_timer_t *g_fade = NULL;
 static int g_bars_visible = 1;
@@ -76,26 +78,47 @@ static void fade_cb(lv_timer_t *t)
 static void crop_fade_cb(lv_timer_t *t)
 {
     if (g_crop_bar) lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    if (g_crop_pill) lv_obj_add_flag(g_crop_pill, LV_OBJ_FLAG_HIDDEN);
     __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     lv_timer_pause(t);
 }
 
-static void show_crop_indicator(int offset_permille)
+static void show_crop_indicator(int offset_permille, const char *hint)
 {
-    if (!g_crop_bar || !g_crop_thumb) return;
-    int bh = lv_obj_get_height(g_crop_bar);
-    int th = lv_obj_get_height(g_crop_thumb);
-    int travel = bh - th;
-    if (travel < 0) travel = 0;
     int off = offset_permille < 0 ? 0 : (offset_permille > 1000 ? 1000 : offset_permille);
-    int ty = (travel * off + 500) / 1000;
-    lv_obj_set_y(g_crop_thumb, ty);
-    lv_obj_remove_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    if (g_crop_bar && g_crop_thumb) {
+        int bh = lv_obj_get_height(g_crop_bar);
+        int th = lv_obj_get_height(g_crop_thumb);
+        int travel = bh - th;
+        if (travel < 0) travel = 0;
+        int ty = (travel * off + 500) / 1000;
+        lv_obj_set_y(g_crop_thumb, ty);
+        lv_obj_remove_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (g_crop_pill && g_crop_lbl) {
+        if (hint && hint[0]) {
+            lv_label_set_text(g_crop_lbl, hint);
+        } else {
+            lv_label_set_text_fmt(g_crop_lbl, "画面位置 %d%%", (off + 5) / 10);
+        }
+        lv_obj_remove_flag(g_crop_pill, LV_OBJ_FLAG_HIDDEN);
+    }
     __atomic_store_n(&g_crop_bar_visible, 1, __ATOMIC_RELEASE);
     if (g_crop_fade) {
         lv_timer_reset(g_crop_fade);
         lv_timer_resume(g_crop_fade);
     }
+}
+
+void page_cinema_cancel_gesture(void)
+{
+    if (g_cn_mode == 3) {
+        sp_end();
+    } else if (g_cn_mode == 4) {
+        app_ctrl_set_temp_speed(app_ctrl_speed());
+    }
+    g_cn_mode = 0;
+    g_cn_suppress_click = 1;
 }
 
 static void cinema_gesture_cb(lv_event_t *e)
@@ -133,12 +156,16 @@ static void cinema_gesture_cb(lv_event_t *e)
         int pad = m->pad > 0 ? m->pad : 8;
         uint32_t hold = lv_tick_elaps(g_cn_t0);
 
+        int lim = (h * 10) / 100;
+        int guard = (lim > 18) ? lim : 18;
+        int top_pass = ((int)g_cn_p0.y < guard && dy > 0 && adx < pad);
+        if (top_pass && g_cn_mode == 0) {
+            return;
+        }
+
+        /* 方案 A：裁切模式（g_mode == 1）下，全屏上下滑专用于移画面，与亮度/音量彻底解耦 */
         if (g_mode == 1) {
-            int lim = (h * 10) / 100;
-            int guard = (lim > 18) ? lim : 18;
-            int top_pass = ((int)g_cn_p0.y < guard && dy > 0 && adx < pad);
-            int in_mid = ((int)g_cn_p0.x >= w / 5 && (int)g_cn_p0.x <= (w * 4) / 5);
-            if (g_cn_mode == 6 || (g_cn_mode == 0 && !top_pass && in_mid && ady >= pad && ady >= adx)) {
+            if (g_cn_mode == 6 || (g_cn_mode == 0 && ady >= pad && ady >= adx)) {
                 g_cn_mode = 6;
                 g_cn_suppress_click = 1;
                 int denom = (h > 0) ? h : 1;
@@ -147,7 +174,7 @@ static void cinema_gesture_cb(lv_event_t *e)
                 if (next_off > 1000) next_off = 1000;
                 g_crop_off = next_off;
                 vp_set_crop(1, g_crop_off);
-                show_crop_indicator(g_crop_off);
+                show_crop_indicator(g_crop_off, NULL);
                 if (g_paused || ls_current() == LS_PAUSED || lv_tick_elaps(g_cn_crop_t) >= 30u) {
                     vdec_rerender_last();
                     g_cn_crop_t = lv_tick_get();
@@ -157,12 +184,19 @@ static void cinema_gesture_cb(lv_event_t *e)
         }
 
         gs_set_hold_ms((g_cn_mode == 0) ? (int)hold : 0);
-        int gx = (int)pt.x;
-        if ((g_cn_mode == 0 && adx >= pad && adx > ady) || g_cn_mode == 3) {
+        int gx = (int)g_cn_p0.x;
+        int gy = (int)g_cn_p0.y;
+        if (g_cn_mode == 1) {
+            gx = w / 4;
+        } else if (g_cn_mode == 2 || g_cn_mode == 3 || (g_cn_mode == 0 && adx >= pad && adx > ady)) {
             gx = (w * 3) / 4;
         }
         GsResult res;
-        gs_handle(gx, (int)pt.y, 1, dx, dy, dur, &res);
+        gs_handle(gx, gy, 1, dx, dy, dur, &res);
+
+        if (g_mode == 1 && (res.action == GS_BRIGHT || res.action == GS_VOLUME)) {
+            return;
+        }
 
         if (res.action == GS_BRIGHT && (g_cn_mode == 0 || g_cn_mode == 1)) {
             int changed = (g_cn_mode == 0 || res.value != g_cn_bright);
@@ -391,9 +425,10 @@ static int page_cinema_apply_mode(int mode, int rerender)
         lv_label_set_text(g_mode_lbl, txt);
     }
     if (mode == 1) {
-        show_crop_indicator(g_crop_off);
-    } else if (g_crop_bar) {
-        lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+        show_crop_indicator(g_crop_off, rerender ? "裁切模式：上下滑移画面" : NULL);
+    } else {
+        if (g_crop_bar) lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
+        if (g_crop_pill) lv_obj_add_flag(g_crop_pill, LV_OBJ_FLAG_HIDDEN);
         __atomic_store_n(&g_crop_bar_visible, 0, __ATOMIC_RELEASE);
     }
     if (mode == 0 && (w < m->W || h < m->H)) {
@@ -558,14 +593,38 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent)
         th_style_panel_flat(g_crop_bar, TH_BORDER, 2, 0);
         lv_obj_set_size(g_crop_bar, cbw, cbh);
         lv_obj_set_pos(g_crop_bar, m->W - m->pad - cbw, (m->H - cbh) / 2);
+        lv_obj_remove_flag(g_crop_bar, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(g_crop_bar, LV_OBJ_FLAG_HIDDEN);
 
         g_crop_thumb = lv_obj_create(g_crop_bar);
         th_style_panel_flat(g_crop_thumb, TH_INFO, 2, 0);
         lv_obj_set_size(g_crop_thumb, cbw, cth);
         lv_obj_set_pos(g_crop_thumb, 0, (cbh - cth) / 2);
+        lv_obj_remove_flag(g_crop_thumb, LV_OBJ_FLAG_CLICKABLE);
 
-        g_crop_fade = lv_timer_create(crop_fade_cb, 1500, NULL);
+        int pill_h = (int)lroundf(22.0f * m->s);
+        if (pill_h < 20) pill_h = 20;
+        g_crop_pill = lv_obj_create(root);
+        lv_obj_set_size(g_crop_pill, LV_SIZE_CONTENT, pill_h);
+        lv_obj_set_style_bg_color(g_crop_pill, th_color(TH_CARD), 0);
+        lv_obj_set_style_bg_opa(g_crop_pill, LV_OPA_90, 0);
+        lv_obj_set_style_border_color(g_crop_pill, th_color(TH_INFO), 0);
+        lv_obj_set_style_border_width(g_crop_pill, 1, 0);
+        lv_obj_set_style_radius(g_crop_pill, 6, 0);
+        lv_obj_set_style_pad_hor(g_crop_pill, 8, 0);
+        lv_obj_set_style_pad_ver(g_crop_pill, 2, 0);
+        lv_obj_remove_flag(g_crop_pill, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(g_crop_pill, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(g_crop_pill, LV_ALIGN_TOP_MID, 0, g_top_h + m->pad / 2);
+        lv_obj_add_flag(g_crop_pill, LV_OBJ_FLAG_HIDDEN);
+
+        g_crop_lbl = lv_label_create(g_crop_pill);
+        lv_label_set_text(g_crop_lbl, "画面位置 50%");
+        lv_obj_set_style_text_font(g_crop_lbl, fm, 0);
+        lv_obj_set_style_text_color(g_crop_lbl, lv_color_white(), 0);
+        lv_obj_center(g_crop_lbl);
+
+        g_crop_fade = lv_timer_create(crop_fade_cb, 1800, NULL);
         lv_timer_pause(g_crop_fade);
     }
     page_cinema_apply_mode(g_mode >= 0 && g_mode <= 2 ? g_mode : 0, 0);
@@ -600,6 +659,8 @@ void page_cinema_destroy(void)
     g_cn_suppress_click = 0;
     g_crop_bar = NULL;
     g_crop_thumb = NULL;
+    g_crop_pill = NULL;
+    g_crop_lbl = NULL;
     g_video = NULL;
     g_top = NULL;
     g_bot = NULL;

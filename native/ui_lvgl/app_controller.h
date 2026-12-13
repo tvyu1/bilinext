@@ -94,6 +94,7 @@ void  app_ctrl_space_toggle_follow(void);
 void  app_ctrl_cache_current(void);
 void  app_ctrl_cache_enqueue_all_parts(void);
 void  app_ctrl_cache_resume_item(const char *bvid, int64_t cid, const char *title, const char *up);
+int   app_ctrl_cache_live_progress(const char *bvid, int64_t cid, int64_t *done_bytes, int64_t *total_bytes);
 int   app_ctrl_clear_all_cache(void);
 int64_t app_ctrl_next_cache_quota_mb(void);
 int64_t app_ctrl_cycle_cache_quota(void);

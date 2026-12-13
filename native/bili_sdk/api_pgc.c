@@ -265,9 +265,29 @@ int bs_pgc_playurl_fetch(int64_t ep_id, int64_t cid, int64_t aid, int prefer_qn,
     }
 
     char *js = NULL;
+    long http_code = 0;
     if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
         snprintf(url, sizeof url, BS_EP_PGC_PLAYURL_WBI_FMT, sq);
-        if (bs_http_get_json(url, NULL, &js) != 0) js = NULL;
+        int hrc = bs_http_get_json_status(url, NULL, &js, &http_code);
+        int need_refresh = 0;
+        if (hrc == 0 && js) {
+            int code = 0;
+            if (json_lite_get_int(js, "code", &code) == 0 && (code == -352 || code == -412)) {
+                need_refresh = 1;
+            }
+        } else {
+            if (js) { bs_http_free(js); js = NULL; }
+            if (hrc == -3 && (http_code == 412 || http_code == 403)) need_refresh = 1;
+        }
+        if (need_refresh) {
+            if (js) { bs_http_free(js); js = NULL; }
+            bs_auth_refresh_buvid(1);
+            bs_wbi_refresh_keys(1);
+            if (bs_wbi_sign(q, sq, sizeof sq) == 0) {
+                snprintf(url, sizeof url, BS_EP_PGC_PLAYURL_WBI_FMT, sq);
+                if (bs_http_get_json_status(url, NULL, &js, &http_code) != 0) js = NULL;
+            }
+        }
     }
     int rc = -1;
     if (js) {

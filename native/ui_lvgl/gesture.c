@@ -2,6 +2,9 @@
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/theme.h"
 #include "ui_lvgl/sprite_preview.h"
+#ifndef HOST_TEST
+#include "ui_lvgl/font_atlas.h"
+#endif
 #include "common/clamp.h"
 #include "common/log_util.h"
 
@@ -144,6 +147,8 @@ int gs_handle(int x, int y, int phase, int dx, int dy, int64_t total_ms, GsResul
 
 #ifndef HOST_TEST
 static lv_obj_t *g_ind = NULL;
+static lv_obj_t *g_ind_lbl = NULL;
+static lv_obj_t *g_ind_track = NULL;
 static lv_obj_t *g_ind_fill = NULL;
 static lv_timer_t *g_ind_timer = NULL;
 static int g_ind_visible = 0;
@@ -159,26 +164,55 @@ int gs_indicator_draw(lv_obj_t *parent)
 {
     const LayoutMetrics *m = lm_get();
     if (!parent) return -1;
-    int bw = (int)lroundf(3.0f * m->s);
-    if (bw < 2) bw = 2;
-    int bh = (int)lroundf((float)m->H * 0.35f);
+    int pw = (int)lroundf(94.0f * m->s);
+    if (pw < 80) pw = 80;
+    int ph = (int)lroundf(30.0f * m->s);
+    if (ph < 26) ph = 26;
+    int px = (int)lroundf(8.0f * m->s);
+    if (px < 6) px = 6;
+    int th = (int)lroundf(4.0f * m->s);
+    if (th < 3) th = 3;
+    int tw = pw - px * 2;
 
     g_ind = lv_obj_create(parent);
-    lv_obj_set_size(g_ind, bw, bh);
-    lv_obj_set_pos(g_ind, m->pad, (m->H - bh) / 2);
-    lv_obj_set_style_bg_color(g_ind, th_color(TH_BORDER), 0);
-    lv_obj_set_style_border_width(g_ind, 0, 0);
+    lv_obj_set_size(g_ind, pw, ph);
+    lv_obj_set_pos(g_ind, m->pad, (m->H - ph) / 2);
+    lv_obj_set_style_bg_color(g_ind, th_color(TH_CARD), 0);
+    lv_obj_set_style_bg_opa(g_ind, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(g_ind, th_color(TH_BORDER), 0);
+    lv_obj_set_style_border_width(g_ind, 1, 0);
+    lv_obj_set_style_radius(g_ind, 6, 0);
     lv_obj_set_style_pad_all(g_ind, 0, 0);
+    lv_obj_remove_flag(g_ind, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(g_ind, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(g_ind, LV_OBJ_FLAG_HIDDEN);
 
-    g_ind_fill = lv_obj_create(g_ind);
-    lv_obj_set_size(g_ind_fill, bw, bh / 2);
-    lv_obj_align(g_ind_fill, LV_ALIGN_BOTTOM_MID, 0, 0);
+    g_ind_lbl = lv_label_create(g_ind);
+    lv_label_set_text(g_ind_lbl, "亮度 50%");
+    lv_obj_set_style_text_font(g_ind_lbl, fa_get(m->fontMeta), 0);
+    lv_obj_set_style_text_color(g_ind_lbl, lv_color_white(), 0);
+    lv_obj_align(g_ind_lbl, LV_ALIGN_TOP_MID, 0, 3);
+
+    g_ind_track = lv_obj_create(g_ind);
+    lv_obj_set_size(g_ind_track, tw, th);
+    lv_obj_align(g_ind_track, LV_ALIGN_BOTTOM_MID, 0, -5);
+    lv_obj_set_style_bg_color(g_ind_track, th_color(TH_BORDER), 0);
+    lv_obj_set_style_border_width(g_ind_track, 0, 0);
+    lv_obj_set_style_radius(g_ind_track, 2, 0);
+    lv_obj_set_style_pad_all(g_ind_track, 0, 0);
+    lv_obj_remove_flag(g_ind_track, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(g_ind_track, LV_OBJ_FLAG_CLICKABLE);
+
+    g_ind_fill = lv_obj_create(g_ind_track);
+    lv_obj_set_size(g_ind_fill, tw / 2, th);
+    lv_obj_align(g_ind_fill, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_set_style_bg_color(g_ind_fill, th_color(TH_ACCENT), 0);
     lv_obj_set_style_border_width(g_ind_fill, 0, 0);
+    lv_obj_set_style_radius(g_ind_fill, 2, 0);
+    lv_obj_remove_flag(g_ind_fill, LV_OBJ_FLAG_CLICKABLE);
 
     if (!g_ind_timer) {
-        g_ind_timer = lv_timer_create(ind_hide_cb, 3000, NULL);
+        g_ind_timer = lv_timer_create(ind_hide_cb, 1500, NULL);
         lv_timer_pause(g_ind_timer);
     }
     return 0;
@@ -187,17 +221,21 @@ int gs_indicator_draw(lv_obj_t *parent)
 void gs_indicator_show(int is_bright, int val)
 {
     const LayoutMetrics *m = lm_get();
-    if (!g_ind || !g_ind_fill) return;
-    int bw = lv_obj_get_width(g_ind);
-    int bh = lv_obj_get_height(g_ind);
-    int x = is_bright ? m->pad : (m->W - m->pad - bw);
-    lv_obj_set_pos(g_ind, x, (m->H - bh) / 2);
+    if (!g_ind || !g_ind_fill || !g_ind_track) return;
+    int pw = lv_obj_get_width(g_ind);
+    int ph = lv_obj_get_height(g_ind);
+    int tw = lv_obj_get_width(g_ind_track);
+    int th = lv_obj_get_height(g_ind_track);
+    int x = is_bright ? m->pad : (m->W - m->pad - pw);
+    lv_obj_set_pos(g_ind, x, (m->H - ph) / 2);
 
     int v = lm_clampi(val, 0, 100);
-    int fh = (bh * v) / 100;
-    lv_obj_set_size(g_ind_fill, bw, fh);
-    lv_obj_align(g_ind_fill, LV_ALIGN_BOTTOM_MID, 0, 0);
+    int fw = (tw * v) / 100;
+    lv_obj_set_size(g_ind_fill, fw, th);
     lv_obj_set_style_bg_color(g_ind_fill, th_color(is_bright ? TH_INFO : TH_ACCENT), 0);
+    if (g_ind_lbl) {
+        lv_label_set_text_fmt(g_ind_lbl, "%s %d%%", is_bright ? "亮度" : "音量", v);
+    }
     lv_obj_remove_flag(g_ind, LV_OBJ_FLAG_HIDDEN);
     __atomic_store_n(&g_ind_visible, 1, __ATOMIC_RELEASE);
 
@@ -214,6 +252,8 @@ void gs_indicator_detach(void)
     }
     __atomic_store_n(&g_ind_visible, 0, __ATOMIC_RELEASE);
     g_ind = NULL;
+    g_ind_lbl = NULL;
+    g_ind_track = NULL;
     g_ind_fill = NULL;
 }
 

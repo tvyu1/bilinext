@@ -2024,7 +2024,9 @@ static void *play_worker_fn(void *arg)
                 snprintf(g_pl_status, sizeof g_pl_status, "离线续播 %s", ts);
             } else {
                 snprintf(g_pl_status, sizeof g_pl_status,
-                         rc == 0 ? "离线播放 360P" : "离线缓存校验失败(%d)", rc);
+                         rc == 0 ? "离线播放 360P"
+                                 : (rc == -3 ? "离线播放器启动失败(-3)" : "离线缓存校验失败(%d)"),
+                         rc);
             }
             g_player_dirty = 1;
         }
@@ -2033,6 +2035,8 @@ static void *play_worker_fn(void *arg)
     }
 
     if (is_pgc) {
+run_pgc_play:
+        ;
         BsPgcSeason *season = (BsPgcSeason *)calloc(1, sizeof *season);
         if (!season || bs_pgc_season_detail(season_id, ep_id, season) != 0 || season->ep_cnt <= 0) {
             free(season);
@@ -2180,6 +2184,21 @@ static void *play_worker_fn(void *arg)
                                              : bs_video_detail(bvid, detail))
                      : -1;
     if (drc == 0 && detail) {
+        if (detail->redirect_ep_id > 0) {
+            ep_id = detail->redirect_ep_id;
+            season_id = 0;
+            is_pgc = 1;
+            pthread_mutex_lock(&g_app_mu);
+            if (gen == g_play_gen) {
+                g_open_is_pgc = 1;
+                g_open_ep_id = ep_id;
+                g_open_season_id = 0;
+            }
+            pthread_mutex_unlock(&g_app_mu);
+            free(detail);
+            app_log("[APP] UGC_REDIRECT_PGC bvid=%s -> ep=%lld", bvid, (long long)ep_id);
+            goto run_pgc_play;
+        }
         aid = detail->aid;
         up_mid = detail->up_mid;
         if (!bvid[0] && detail->bvid[0]) snprintf(bvid, sizeof bvid, "%s", detail->bvid);
@@ -2284,10 +2303,8 @@ static void *play_worker_fn(void *arg)
             snprintf(g_pl_status, sizeof g_pl_status, "续播 %s 360P", ts);
         } else if (rc == 0) {
             snprintf(g_pl_status, sizeof g_pl_status, "播放中 360P");
-        } else if (rc == -2) {
-            snprintf(g_pl_status, sizeof g_pl_status, "需要登录或风控拦截(%d)", rc);
         } else {
-            snprintf(g_pl_status, sizeof g_pl_status, "起播失败 rc=%d", rc);
+            bs_play_error_text(rc, g_pl_status, (int)sizeof g_pl_status);
         }
         g_player_dirty = 1;
     }
@@ -3697,6 +3714,22 @@ static pthread_t g_cache_worker_th;
 static int g_cache_quit = 0;
 static char g_cache_cur_bv[32] = { 0 };
 static int64_t g_cache_cur_cid = 0;
+static int64_t g_cache_cur_done = 0;
+static int64_t g_cache_cur_total = 0;
+
+int app_ctrl_cache_live_progress(const char *bvid, int64_t cid, int64_t *done_bytes, int64_t *total_bytes)
+{
+    if (!bvid || !bvid[0] || cid <= 0) return 0;
+    int match = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    if (strcmp(g_cache_cur_bv, bvid) == 0 && g_cache_cur_cid == cid) {
+        if (done_bytes) *done_bytes = g_cache_cur_done;
+        if (total_bytes) *total_bytes = g_cache_cur_total;
+        match = 1;
+    }
+    pthread_mutex_unlock(&g_cache_mu);
+    return match;
+}
 
 static int cache_is_active_or_queued(const char *bvid, int64_t cid)
 {
@@ -3730,6 +3763,13 @@ static void cache_prog_cb(const char *bvid, int64_t cid,
                           int64_t done_bytes, int64_t total_bytes, void *ud)
 {
     (void)ud;
+    pthread_mutex_lock(&g_cache_mu);
+    if (bvid && strcmp(g_cache_cur_bv, bvid) == 0 && g_cache_cur_cid == cid) {
+        if (done_bytes > g_cache_cur_done) g_cache_cur_done = done_bytes;
+        if (total_bytes > 0) g_cache_cur_total = total_bytes;
+    }
+    pthread_mutex_unlock(&g_cache_mu);
+
     int pct = (total_bytes > 0) ? (int)((done_bytes * 100LL) / total_bytes) : 0;
     if (pct > 99) pct = 99;
     pthread_mutex_lock(&g_app_mu);
@@ -3767,6 +3807,8 @@ static void *cache_worker_fn(void *arg)
         --g_cache_q_cnt;
         snprintf(g_cache_cur_bv, sizeof g_cache_cur_bv, "%s", job.bvid);
         g_cache_cur_cid = job.cid;
+        g_cache_cur_done = 0;
+        g_cache_cur_total = job.cfg.audio_size + (job.cfg.has_video ? job.cfg.video_size : 0);
         pthread_mutex_unlock(&g_cache_mu);
 
         pthread_mutex_lock(&g_app_mu);
@@ -3802,6 +3844,8 @@ static void *cache_worker_fn(void *arg)
         pthread_mutex_lock(&g_cache_mu);
         g_cache_cur_bv[0] = '\0';
         g_cache_cur_cid = 0;
+        g_cache_cur_done = 0;
+        g_cache_cur_total = 0;
         pthread_mutex_unlock(&g_cache_mu);
 
         pthread_mutex_lock(&g_app_mu);
@@ -3866,8 +3910,19 @@ static int enqueue_cache_job(const CacheJob *job)
         return -1;
     }
     g_cache_q[g_cache_q_cnt++] = *job;
-    cs_save_task_meta(job->bvid, job->cid, job->title, job->up,
-                      CS_ST_QUEUED, cbytes > 0 ? cbytes : 0, 0, job->dur_ms);
+    {
+        int64_t keep_total = job->cfg.audio_size + (job->cfg.has_video ? job->cfg.video_size : 0);
+        if (keep_total <= 0) {
+            char *mjs = NULL;
+            if (cs_manifest_read(job->bvid, job->cid, &mjs) == 0 && mjs) {
+                int64_t tb = 0;
+                if (json_lite_get_i64(mjs, "total_bytes", &tb) == 0 && tb > 0) keep_total = tb;
+                free(mjs);
+            }
+        }
+        cs_save_task_meta(job->bvid, job->cid, job->title, job->up,
+                          CS_ST_QUEUED, cbytes > 0 ? cbytes : 0, keep_total, job->dur_ms);
+    }
     if (!g_cache_worker_running) {
         g_cache_quit = 0;
         cp_abort_downloads(0);

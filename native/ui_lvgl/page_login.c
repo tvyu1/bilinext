@@ -26,7 +26,7 @@
 #define LOGIN_MAX_LIST  60
 
 #ifndef APP_VERSION_STR
-#define APP_VERSION_STR "1.0.7"
+#define APP_VERSION_STR "1.0.8"
 #endif
 
 #define ABOUT_QR_ALIPAY "https://qr.alipay.com/fkx12654ukxwf0z1yaso8bc"
@@ -1342,13 +1342,28 @@ static void populate_cache_list(void)
     const LayoutMetrics *m = lm_get();
     const lv_font_t *fb = fa_get(m->fontBody);
     const lv_font_t *fm = fa_get(m->fontMeta);
+    int32_t prev_sy = lv_obj_get_scroll_y(g_cache_list);
     lv_obj_clean(g_cache_list);
-    lv_obj_scroll_to_y(g_cache_list, 0, LV_ANIM_OFF);
 
     g_cache_cnt = cs_list_tasks(g_cache_items, LOGIN_MAX_CACHE);
     if (g_cache_cnt < 0) g_cache_cnt = 0;
 
-    int64_t used_bytes = cs_total_bytes();
+    int64_t live_delta = 0;
+    for (int i = 0; i < g_cache_cnt; ++i) {
+        if (g_cache_items[i].status == CS_ST_DOWNLOADING || g_cache_items[i].status == CS_ST_QUEUED) {
+            int64_t ld = 0, lt = 0;
+            if (app_ctrl_cache_live_progress(g_cache_items[i].bvid, g_cache_items[i].cid, &ld, &lt)) {
+                g_cache_items[i].status = CS_ST_DOWNLOADING;
+                if (ld > g_cache_items[i].bytes) {
+                    live_delta += (ld - g_cache_items[i].bytes);
+                    g_cache_items[i].bytes = ld;
+                }
+                if (lt > 0) g_cache_items[i].total_bytes = lt;
+            }
+        }
+    }
+
+    int64_t used_bytes = cs_total_bytes() + live_delta;
     int64_t quota_bytes = cs_get_quota_bytes();
     if (quota_bytes <= 0) quota_bytes = 500LL * 1024LL * 1024LL;
     double used_mb = (double)used_bytes / (1024.0 * 1024.0);
@@ -1425,11 +1440,17 @@ static void populate_cache_list(void)
         } else if (st == CS_ST_DOWNLOADING) {
             st_col = th_rgb(TH_INFO);
             pill_bg = 0x162936u;
-            int pct = (g_cache_items[i].total_bytes > 0)
-                          ? (int)((g_cache_items[i].bytes * 100LL) / g_cache_items[i].total_bytes)
-                          : 0;
-            if (pct > 100) pct = 100;
-            snprintf(badge_txt, sizeof badge_txt, "下载 %d%%", pct);
+            if (g_cache_items[i].total_bytes > 0) {
+                int pct = (int)((g_cache_items[i].bytes * 100LL) / g_cache_items[i].total_bytes);
+                if (pct < 0) pct = 0;
+                if (pct > 99) pct = 99;
+                snprintf(badge_txt, sizeof badge_txt, "下载 %d%%", pct);
+            } else if (g_cache_items[i].bytes > 0) {
+                snprintf(badge_txt, sizeof badge_txt, "%.1fM",
+                         (double)g_cache_items[i].bytes / (1024.0 * 1024.0));
+            } else {
+                snprintf(badge_txt, sizeof badge_txt, "下载中");
+            }
         } else if (st == CS_ST_QUEUED) {
             st_col = th_rgb(TH_INFO);
             pill_bg = 0x162936u;
@@ -1518,12 +1539,12 @@ static void populate_cache_list(void)
             lv_obj_t *ptrk = lv_obj_create(pb);
             th_style_panel_flat(ptrk, TH_BORDER, 1, 0);
             lv_obj_set_pos(ptrk, 4, row_h - 6);
-            lv_obj_set_size(ptrk, pb_w - 8, 2);
+            lv_obj_set_size(ptrk, pb_w - 8, 3);
             lv_obj_remove_flag(ptrk, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_t *pfil = lv_obj_create(ptrk);
             th_style_panel_flat(pfil, TH_INFO, 1, 0);
             lv_obj_set_pos(pfil, 0, 0);
-            lv_obj_set_size(pfil, p_len, 2);
+            lv_obj_set_size(pfil, p_len, 3);
             lv_obj_remove_flag(pfil, LV_OBJ_FLAG_CLICKABLE);
         }
 
@@ -1537,6 +1558,9 @@ static void populate_cache_list(void)
         lv_obj_set_style_text_color(dl, th_color(TH_ACCENT), 0);
         lv_obj_center(dl);
         lv_obj_add_event_cb(db, cache_del_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+    }
+    if (prev_sy > 0) {
+        lv_obj_scroll_to_y(g_cache_list, prev_sy, LV_ANIM_OFF);
     }
 }
 

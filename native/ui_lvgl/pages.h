@@ -62,6 +62,7 @@ void      ui_deinit(void);
 void      ui_tick(void);
 void      ui_invalidate_all(void);
 void      ui_feed_touch(int x, int y, int phase);
+void      ui_cancel_touch(void);
 void      ui_dbg_rect(const char *tag, lv_obj_t *o);
 
 lv_obj_t *page_home_create(lv_obj_t *parent);
@@ -84,6 +85,7 @@ int       page_cinema_mode(void);
 int       page_cinema_set_mode(int mode);
 void      page_cinema_reset_crop(void);
 void      page_cinema_touch(void);
+void      page_cinema_cancel_gesture(void);
 void      page_cinema_dblclick(void);
 void      page_cinema_visible_bars(int *top_h, int *bot_h);
 int       page_cinema_has_overlay(void);

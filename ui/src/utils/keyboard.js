@@ -18,6 +18,7 @@ import globalModule from 'global'
 let cached = null // 单例 Global 实例
 let handler = null // 已注册的结果监听器（只注册一次）
 let pending = null // { uuid, onDone }
+let topPanelHandler = null // 系统下拉菜单可见性监听器
 
 /* 能力探测：宿主是否提供 global 模块。返回 { ok, reason }，绝不抛异常。 */
 export function available() {
@@ -146,9 +147,65 @@ export function destroy() {
   } catch (e) {
     /* 忽略 */
   }
+  try {
+    if (
+      topPanelHandler &&
+      cached &&
+      cached.topPanelShowingStatusChanged &&
+      typeof cached.topPanelShowingStatusChanged.off === 'function'
+    ) {
+      cached.topPanelShowingStatusChanged.off(topPanelHandler)
+    }
+  } catch (e) {
+    /* 忽略 */
+  }
   close()
   handler = null
+  topPanelHandler = null
   cached = null
+}
+
+/* 查询系统下拉菜单（SettingPanel）当前是否展开（Y09 / A7 / A7p / A6 Pro 均已核实提供）。 */
+export function isTopPanelShowing() {
+  try {
+    if (!globalModule || typeof globalModule.Global !== 'function') return false
+    const g = ensure()
+    if (!g) return false
+    if (typeof g.getTopPanelShowing === 'function') return !!g.getTopPanelShowing()
+    if (typeof g.topPanelIsShowing === 'function') return !!g.topPanelIsShowing()
+  } catch (e) {
+    /* 忽略 */
+  }
+  return false
+}
+
+/* 订阅系统下拉菜单展开/收起事件，用于屏蔽穿透到底层 evdev 的滑条触控。 */
+export function subscribeTopPanel(cb) {
+  if (typeof cb !== 'function') return false
+  try {
+    if (!globalModule || typeof globalModule.Global !== 'function') return false
+    const g = ensure()
+    if (!g || !g.topPanelShowingStatusChanged || typeof g.topPanelShowingStatusChanged.on !== 'function') {
+      return false
+    }
+    if (topPanelHandler && typeof g.topPanelShowingStatusChanged.off === 'function') {
+      try {
+        g.topPanelShowingStatusChanged.off(topPanelHandler)
+      } catch (e) {}
+    }
+    topPanelHandler = (showing) => {
+      try {
+        cb(!!showing)
+      } catch (e) {
+        /* 回调异常不得冒泡到宿主 */
+      }
+    }
+    g.topPanelShowingStatusChanged.on(topPanelHandler)
+    return true
+  } catch (e) {
+    topPanelHandler = null
+    return false
+  }
 }
 
 /* 防息屏保活脉冲：通过宿主已验证存在的 global.Global().keepScreenOn() 重置自动息屏计时器。

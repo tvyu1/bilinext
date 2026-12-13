@@ -318,6 +318,23 @@ void ui_feed_touch(int x, int y, int phase)
     pthread_mutex_unlock(&g_touch_mu);
 }
 
+void ui_cancel_touch(void)
+{
+    pthread_mutex_lock(&g_touch_mu);
+    g_tq_head = g_tq_tail = g_tq_cnt = 0;
+    g_last_tdown = 0;
+    pthread_mutex_unlock(&g_touch_mu);
+
+    if (g_cur == PAGE_CINEMA) {
+        page_cinema_cancel_gesture();
+    } else if (g_cur == PAGE_PLAYER) {
+        pg_player_cancel_gesture();
+    }
+    if (g_indev) {
+        lv_indev_reset(g_indev, NULL);
+    }
+}
+
 void ui_show(int id)
 {
     if (id < 0 || id >= PAGE_COUNT) {

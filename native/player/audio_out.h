@@ -248,7 +248,7 @@ static inline int ao_select_vctl_volume_tracked(const uint32_t words[6],
  * 1) 内置扬声器(AO_ROUTE_SPK)：严格只信 words[1]（spk_volume），静音 0 绝不回退读取外设槽位；
  * 2) Type-C 数字耳机(AO_ROUTE_WIRED_USB)：严格直读 words[4]（dhs_volume，经 A6P/A7/A7p HAL 反汇编确认），
  *    避免扬声器静音(words[1]==0) 时插入有线耳机被错误静音；
- * 3) 蓝牙(AO_ROUTE_BT)：走多槽位追踪以兼容不同固件版本的 BT 槽位偏移。 */
+ * 3) 蓝牙(AO_ROUTE_BT)：直读 words[5]（bt_volume，经 A7/A7p HAL 反汇编确认），绝不误读扬声器 words[1]。 */
 static inline int ao_select_vctl_volume_for_route(int route,
                                                   const uint32_t words[6],
                                                   uint32_t prev_words[6],
@@ -272,7 +272,23 @@ static inline int ao_select_vctl_volume_for_route(int route,
         if (words[4] > 0u) *seen_nonzero = 1;
         return (int)words[4];
     }
+    if (route == AO_ROUTE_BT && words[5] <= 100u) {
+        for (i = 0; i < 6; i++) prev_words[i] = words[i];
+        *has_prev = 1;
+        *active_slot = 5;
+        if (words[5] > 0u) *seen_nonzero = 1;
+        return (int)words[5];
+    }
     return ao_select_vctl_volume_tracked(words, prev_words, has_prev, active_slot, seen_nonzero);
+}
+
+/* 纯函数：HOST(YAudioModule -> libydhal_audio/BlueALSA) 路径下是否还需要软件再缩放 PCM。
+ * 当系统提供 YVolumeModule（A7/Y09/A7p 完整固件）时，HAL 与 BlueALSA 内部已按当前真实外设槽位
+ * （扬声器/3.5mm/模拟Type-C/蓝牙）原生执行音量衰减，外层再做 software scale 会导致双重衰减并在
+ * 扬声器静音(words[1]==0) 时把模拟耳机/蓝牙清零。 */
+static inline int ao_host_needs_sw_scale(int has_yvol)
+{
+    return has_yvol ? 0 : 1;
 }
 
 /* 纯函数：仲裁系统音量(sys_vol)与应用内手势手动音量(manual_vol)。

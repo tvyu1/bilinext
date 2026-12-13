@@ -201,12 +201,16 @@ static void video_gesture_cb(lv_event_t *e)
         uint32_t hold = lv_tick_elaps(g_gest_t0);
 
         gs_set_hold_ms((g_gest_mode == 0) ? (int)hold : 0);
-        int gx = lx;
-        if ((g_gest_mode == 0 && adx >= pad && adx > ady) || g_gest_mode == 3) {
+        int lx0 = (int)g_gest_p0.x - (int)va.x1;
+        int ly0 = (int)g_gest_p0.y - (int)va.y1;
+        int gx = lx0;
+        if (g_gest_mode == 1) {
+            gx = vw / 4;
+        } else if (g_gest_mode == 2 || g_gest_mode == 3 || (g_gest_mode == 0 && adx >= pad && adx > ady)) {
             gx = (vw * 3) / 4;
         }
         GsResult res;
-        gs_handle(gx, ly, 1, dx, dy, dur, &res);
+        gs_handle(gx, ly0, 1, dx, dy, dur, &res);
 
         if (res.action == GS_BRIGHT && (g_gest_mode == 0 || g_gest_mode == 1)) {
             int changed = (g_gest_mode == 0 || res.value != g_cur_bright);
@@ -277,6 +281,17 @@ static void video_gesture_cb(lv_event_t *e)
         }
         g_gest_mode = 0;
     }
+}
+
+void pg_player_cancel_gesture(void)
+{
+    if (g_gest_mode == 3) {
+        sp_end();
+    } else if (g_gest_mode == 4) {
+        app_ctrl_set_temp_speed(app_ctrl_speed());
+    }
+    g_gest_mode = 0;
+    g_gest_suppress_click = 1;
 }
 
 static void video_click_cb(lv_event_t *e)

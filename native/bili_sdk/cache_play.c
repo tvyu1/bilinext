@@ -151,7 +151,58 @@ typedef struct {
     int64_t     cid;
     int64_t     prog_base;
     int64_t     prog_total;
+    int64_t     last_cb_bytes;
+    int64_t     last_cb_total;
 } CpFileSink;
+
+static size_t cp_file_hdr_cb(char *buffer, size_t size, size_t nitems, void *userdata);
+
+static size_t cp_probe_discard_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    (void)ptr; (void)userdata;
+    return size * nmemb;
+}
+
+/* 发起轻量 Range: 0-0 探测，从 Content-Range 获取精确轨大小（失败返回 0，不阻塞主链路） */
+static int64_t cp_probe_track_size(const char *primary_url, const char *backup_url)
+{
+    const char *urls[2] = { primary_url, backup_url };
+    CURL *curl = curl_easy_init();
+    if (!curl) return 0;
+    struct curl_slist *hdrs = NULL;
+    hdrs = curl_slist_append(hdrs, "Referer: " BS_REFERER_DEFAULT);
+    hdrs = curl_slist_append(hdrs, "User-Agent: " BS_USER_AGENT);
+    int64_t found = 0;
+
+    for (int i = 0; i < 2; ++i) {
+        if (!urls[i] || !urls[i][0] || __atomic_load_n(&g_cp_abort, __ATOMIC_ACQUIRE)) continue;
+        CpHdrInfo hinfo = { 0, 0 };
+        curl_easy_reset(curl);
+        curl_easy_setopt(curl, CURLOPT_URL, urls[i]);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+        curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
+        curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cp_probe_discard_cb);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, cp_file_hdr_cb);
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hinfo);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cp_xfer_cb);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        if (curl_easy_perform(curl) == CURLE_OK && hinfo.total_size > 0) {
+            found = hinfo.total_size;
+            break;
+        }
+    }
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
+    return found;
+}
 
 static size_t cp_file_hdr_cb(char *buffer, size_t size, size_t nitems, void *userdata)
 {
@@ -230,7 +281,12 @@ static size_t cp_file_write_cb(char *ptr, size_t size, size_t nmemb, void *userd
         if (s->hdr && s->hdr->total_size > 0 && s->hdr->total_size + s->prog_base > est) {
             est = s->prog_base + s->hdr->total_size;
         }
-        s->cb(s->bvid, s->cid, s->prog_base + s->written, est, s->cb_ud);
+        /* 节流回调（每 64 KB 或总大小首次更新时通知），避免单核高频持锁刷脏 */
+        if (s->last_cb_bytes < 0 || s->written - s->last_cb_bytes >= 65536 || est != s->last_cb_total) {
+            s->last_cb_bytes = s->written;
+            s->last_cb_total = est;
+            s->cb(s->bvid, s->cid, s->prog_base + s->written, est, s->cb_ud);
+        }
     }
     return w;
 }
@@ -319,7 +375,7 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             CpHdrInfo hinfo = { known_total, 0 };
             CpFileSink sink = {
                 f, path, &hinfo, off, off, cap_bytes, 0, 0,
-                cb, ud, bvid, cid, prog_base, prog_total
+                cb, ud, bvid, cid, prog_base, prog_total, off, prog_total
             };
 
             curl_easy_reset(curl);
@@ -373,6 +429,11 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             int64_t got = sink.written - base_before;
             if (rc == CURLE_OK && (http == 200 || http == 206) && got > 0) {
                 off = sink.written;
+                if (cb) {
+                    int64_t est = prog_total;
+                    if (known_total > 0 && prog_base + known_total > est) est = prog_base + known_total;
+                    cb(bvid, cid, prog_base + off, est, ud);
+                }
                 if (http == 200 || (got < chunk_want && known_total <= 0) ||
                     (known_total > 0 && off >= known_total)) {
                     eof_done = 1;
@@ -395,7 +456,7 @@ static int64_t cp_download_track_file(const char *primary_url, const char *backu
             CpHdrInfo hinfo = { known_total, 0 };
             CpFileSink sink = {
                 f, path, &hinfo, 0, 0, cap_bytes, 0, 0,
-                cb, ud, bvid, cid, prog_base, prog_total
+                cb, ud, bvid, cid, prog_base, prog_total, -1, prog_total
             };
             curl_easy_reset(curl);
             curl_easy_setopt(curl, CURLOPT_URL, primary_url);
@@ -460,15 +521,24 @@ int cp_cache_stream_ex(const char *bvid, int64_t cid, const char *title, const c
 {
     if (!bvid || !bvid[0] || cid <= 0 || !online_cfg || !online_cfg->audio_url[0]) return -1;
     int64_t want = max_bytes_per_track > 0 ? max_bytes_per_track : CP_DEFAULT_MAX_TRACK_BYTES;
-    int64_t est_total = online_cfg->audio_size + (online_cfg->has_video ? online_cfg->video_size : 0);
+    int64_t a_total = online_cfg->audio_size;
+    int64_t v_total = (online_cfg->has_video && online_cfg->video_url[0]) ? online_cfg->video_size : 0;
+    /* 下载前对缺精确大小的轨道做轻量 Range: 0-0 探测，使进度条从首秒即显示精确百分比、不跳回 */
+    if (a_total <= 0) {
+        a_total = cp_probe_track_size(online_cfg->audio_url, online_cfg->audio_backup);
+    }
+    if (online_cfg->has_video && online_cfg->video_url[0] && v_total <= 0) {
+        v_total = cp_probe_track_size(online_cfg->video_url, online_cfg->video_backup);
+    }
+    int64_t est_total = a_total + v_total;
+    int64_t init_done = cs_partial_file_size(bvid, cid, 0) + cs_partial_file_size(bvid, cid, 1);
 
     cs_save_task_meta(bvid, cid, title, up, CS_ST_DOWNLOADING,
-                      cs_partial_file_size(bvid, cid, 0) + cs_partial_file_size(bvid, cid, 1),
-                      est_total, online_cfg->dur_ms);
+                      init_done, est_total, online_cfg->dur_ms);
+    if (cb) cb(bvid, cid, init_done, est_total, ud);
 
-    int64_t a_total = online_cfg->audio_size;
     int64_t a_len = cp_download_track_file(online_cfg->audio_url, online_cfg->audio_backup,
-                                           bvid, cid, 0, want, online_cfg->audio_size,
+                                           bvid, cid, 0, want, a_total,
                                            &a_total, cb, ud, 0, est_total);
     if (a_len <= 0) {
         int64_t part = cs_partial_file_size(bvid, cid, 0);
@@ -490,12 +560,14 @@ int cp_cache_stream_ex(const char *bvid, int64_t cid, const char *title, const c
 
     char vp[640] = { 0 }, vmd5[33] = { 0 };
     int64_t vsz = 0;
-    int64_t v_total = online_cfg->video_size;
     int has_vid = 0;
     if (online_cfg->has_video && online_cfg->video_url[0]) {
-        if (a_total > 0 && v_total > 0) est_total = a_total + v_total;
+        if (asz > 0 && v_total > 0) est_total = asz + v_total;
+        cs_save_task_meta(bvid, cid, title, up, CS_ST_DOWNLOADING,
+                          asz + cs_partial_file_size(bvid, cid, 1),
+                          est_total, online_cfg->dur_ms);
         int64_t v_len = cp_download_track_file(online_cfg->video_url, online_cfg->video_backup,
-                                               bvid, cid, 1, want, online_cfg->video_size,
+                                               bvid, cid, 1, want, v_total,
                                                &v_total, cb, ud, asz, est_total);
         if (v_len == -403) {
             int64_t part = asz + cs_partial_file_size(bvid, cid, 1);
@@ -568,8 +640,8 @@ int cp_play_offline(const char *bvid, int64_t cid, int64_t start_ms)
     PlayConfig cfg;
     /* 下载落盘时已执行完整 MD5 校验，起播阶段采用毫秒级清单+文件大小校验，避免低速闪存卡顿数秒 */
     if (cs_verify_fast(bvid, cid) != 0) return -1;
-    if (cs_build_play_config(bvid, cid, start_ms, &cfg) != 0) return -1;
-    if (pl_start(&cfg) != 0) return -1;
+    if (cs_build_play_config(bvid, cid, start_ms, &cfg) != 0) return -2;
+    if (pl_start(&cfg) != 0) return -3;
     bs_play_set_last_config(bvid, cid, &cfg);
     return 0;
 }
