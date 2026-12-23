@@ -68,6 +68,9 @@ static int g_nav_icon_sz = 20;
 static lv_obj_t *g_tail_btn = NULL;
 static lv_obj_t *g_tail_lbl = NULL;
 static lv_obj_t *g_tail_pad = NULL;
+static lv_obj_t *g_dislike_modal = NULL;
+static int g_dislike_idx = -1;
+static int g_suppress_card_click = 0;
 
 static CardMeta g_cards[HOME_MAX_CARDS];
 static lv_obj_t *g_card_cov[HOME_MAX_CARDS];
@@ -304,8 +307,158 @@ static void tape_scroll_end_cb(lv_event_t *e)
     }
 }
 
+static void close_dislike_modal(void)
+{
+    if (g_dislike_modal) {
+        lv_obj_delete(g_dislike_modal);
+        g_dislike_modal = NULL;
+    }
+    g_dislike_idx = -1;
+}
+
+static void dislike_backdrop_cb(lv_event_t *e)
+{
+    (void)e;
+    close_dislike_modal();
+}
+
+static void dislike_video_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    int idx = g_dislike_idx;
+    char bv[32] = { 0 };
+    if (idx >= 0 && idx < g_card_cnt) {
+        snprintf(bv, sizeof bv, "%s", g_cards[idx].bvid);
+    }
+    close_dislike_modal();
+    if (bv[0]) app_ctrl_dislike_video(bv);
+}
+
+static void dislike_up_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    int idx = g_dislike_idx;
+    char up[64] = { 0 };
+    if (idx >= 0 && idx < g_card_cnt) {
+        snprintf(up, sizeof up, "%s", g_cards[idx].up);
+    }
+    close_dislike_modal();
+    if (up[0]) app_ctrl_dislike_up(up);
+}
+
+static void open_dislike_modal(int idx)
+{
+    if (!g_home_root || idx < 0 || idx >= g_card_cnt) return;
+    close_dislike_modal();
+    g_dislike_idx = idx;
+
+    const LayoutMetrics *m = lm_get();
+    const lv_font_t *fb = fa_get(m->fontBody);
+    const lv_font_t *fm = fa_get(m->fontMeta);
+
+    g_dislike_modal = lv_obj_create(g_home_root);
+    th_style_panel_flat(g_dislike_modal, TH_BG, 0, 0);
+    lv_obj_set_style_bg_color(g_dislike_modal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g_dislike_modal, LV_OPA_70, 0);
+    lv_obj_set_pos(g_dislike_modal, 0, 0);
+    lv_obj_set_size(g_dislike_modal, m->W, m->H);
+    lv_obj_add_flag(g_dislike_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_dislike_modal, dislike_backdrop_cb, LV_EVENT_CLICKED, NULL);
+
+    int box_w = lm_clampi(m->W - m->pad * 6, 260, 420);
+    int btn_h = m->barH + 4;
+    int box_h = m->fontBody + m->fontMeta + btn_h + m->pad * 3 + 10;
+    if (box_h > m->H - m->pad * 2) box_h = m->H - m->pad * 2;
+
+    lv_obj_t *box = lv_obj_create(g_dislike_modal);
+    th_style_panel_flat(box, TH_CARD, 8, m->pad);
+    lv_obj_set_size(box, box_w, box_h);
+    lv_obj_set_style_border_color(box, th_color(TH_ACCENT), 0);
+    lv_obj_set_style_border_width(box, 1, 0);
+    lv_obj_center(box);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+
+    int iw = box_w - m->pad * 2;
+    lv_obj_t *tl = lv_label_create(box);
+    lv_label_set_text(tl, g_cards[idx].title[0] ? g_cards[idx].title : g_cards[idx].bvid);
+    lv_obj_set_pos(tl, 0, 0);
+    lv_obj_set_width(tl, iw);
+    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(tl, fb, 0);
+    lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+
+    lv_obj_t *ul = lv_label_create(box);
+    lv_label_set_text_fmt(ul, "UP：%s（可在「我的 → 设置」管理屏蔽）",
+                          g_cards[idx].up[0] ? g_cards[idx].up : "未知");
+    lv_obj_set_pos(ul, 0, m->fontBody + 4);
+    lv_obj_set_width(ul, iw);
+    lv_label_set_long_mode(ul, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(ul, fm, 0);
+    lv_obj_set_style_text_color(ul, lv_color_hex(0x9BA1B0u), 0);
+
+    int gap = m->pad / 2 + 2;
+    int bw = (iw - gap * 2) / 3;
+    int by = box_h - m->pad * 2 - btn_h;
+
+    lv_obj_t *b1 = lv_button_create(box);
+    th_style_btn_compact(b1, TH_ACCENT, 4);
+    lv_obj_set_pos(b1, 0, by);
+    lv_obj_set_size(b1, bw, btn_h);
+    lv_obj_t *l1 = lv_label_create(b1);
+    lv_label_set_text(l1, "不感兴趣");
+    lv_obj_set_style_text_font(l1, fm, 0);
+    lv_obj_set_style_text_color(l1, lv_color_white(), 0);
+    lv_obj_center(l1);
+    lv_obj_add_event_cb(b1, dislike_video_btn_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *b2 = lv_button_create(box);
+    th_style_btn_compact(b2, TH_INFO, 4);
+    lv_obj_set_pos(b2, bw + gap, by);
+    lv_obj_set_size(b2, bw, btn_h);
+    lv_obj_t *l2 = lv_label_create(b2);
+    lv_label_set_text(l2, "屏蔽该UP");
+    lv_obj_set_style_text_font(l2, fm, 0);
+    lv_obj_set_style_text_color(l2, lv_color_white(), 0);
+    lv_obj_center(l2);
+    lv_obj_add_event_cb(b2, dislike_up_btn_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *b3 = lv_button_create(box);
+    th_style_btn_compact(b3, TH_BORDER, 4);
+    lv_obj_set_pos(b3, (bw + gap) * 2, by);
+    lv_obj_set_size(b3, iw - (bw + gap) * 2, btn_h);
+    lv_obj_t *l3 = lv_label_create(b3);
+    lv_label_set_text(l3, "取消");
+    lv_obj_set_style_text_font(l3, fm, 0);
+    lv_obj_set_style_text_color(l3, lv_color_white(), 0);
+    lv_obj_center(l3);
+    lv_obj_add_event_cb(b3, dislike_backdrop_cb, LV_EVENT_CLICKED, NULL);
+}
+
+static void card_dislike_x_cb(lv_event_t *e)
+{
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    g_suppress_card_click = 1;
+    open_dislike_modal(idx);
+}
+
+static void card_long_press_cb(lv_event_t *e)
+{
+    if (g_cur_tab != 0 && g_cur_tab != 1) return;
+    lv_indev_t *ind = lv_indev_active();
+    if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    g_suppress_card_click = 1;
+    open_dislike_modal(idx);
+}
+
 static void card_click_cb(lv_event_t *e)
 {
+    if (g_suppress_card_click) {
+        g_suppress_card_click = 0;
+        return;
+    }
     lv_indev_t *ind = lv_indev_active();
     if (ind && lv_indev_get_scroll_obj(ind) != NULL) return;
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -393,6 +546,9 @@ static void add_cards_range(const HomeItem *items, int n, uint32_t accent)
         lv_obj_set_style_border_width(c, 1, 0);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(c, card_click_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)idx);
+        if (g_cur_tab == 0 || g_cur_tab == 1) {
+            lv_obj_add_event_cb(c, card_long_press_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)idx);
+        }
 
         lv_obj_t *cov = lv_obj_create(c);
         th_style_panel_flat(cov, TH_BORDER, 0, 0);
@@ -409,6 +565,23 @@ static void add_cards_range(const HomeItem *items, int n, uint32_t accent)
         lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
         g_card_img[idx] = img;
+
+        if (g_cur_tab == 0 || g_cur_tab == 1) {
+            int xsz = lm_clampi((int)lroundf(20.0f * m->s), 18, 30);
+            lv_obj_t *xb = lv_button_create(c);
+            th_style_btn_compact(xb, TH_BG, 4);
+            lv_obj_set_style_bg_color(xb, lv_color_black(), 0);
+            lv_obj_set_style_bg_opa(xb, 165, 0);
+            lv_obj_set_pos(xb, inner_w - xsz - 2, 2);
+            lv_obj_set_size(xb, xsz, xsz);
+            lv_obj_remove_flag(xb, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_t *xl = lv_label_create(xb);
+            lv_label_set_text(xl, "×");
+            lv_obj_set_style_text_font(xl, fm, 0);
+            lv_obj_set_style_text_color(xl, lv_color_hex(0xD8DCE8u), 0);
+            lv_obj_center(xl);
+            lv_obj_add_event_cb(xb, card_dislike_x_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)idx);
+        }
 
         lv_obj_t *strip = lv_obj_create(cov);
         th_style_panel_flat(strip, TH_BG, 0, 0);
@@ -818,6 +991,8 @@ lv_obj_t *page_home_create(lv_obj_t *parent)
 
 void page_home_destroy(void)
 {
+    close_dislike_modal();
+    g_suppress_card_click = 0;
     if (g_nav_bar) g_nav_scroll_y = lv_obj_get_scroll_y(g_nav_bar);
     free_card_covers();
     for (int i = 0; i < HOME_NAV_COUNT; ++i) {
@@ -829,6 +1004,15 @@ void page_home_destroy(void)
     g_tape = NULL;
     g_home_root = NULL;
     g_card_cnt = 0;
+}
+
+int page_home_handle_back(void)
+{
+    if (g_dislike_modal) {
+        close_dislike_modal();
+        return 1;
+    }
+    return 0;
 }
 
 void page_home_set_tab(int tab)

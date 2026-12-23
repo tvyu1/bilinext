@@ -468,6 +468,13 @@ int ui_handle_back(void)
         ui_show(dst);
         return 1;
     }
+    if (g_cur == PAGE_HOME) {
+#ifndef HOST_TEST
+        return page_home_handle_back();
+#else
+        return 0;
+#endif
+    }
     if (g_cur == PAGE_SEARCH) {
         return page_search_handle_back();
     }

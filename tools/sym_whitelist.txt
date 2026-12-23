@@ -82,6 +82,7 @@ pthread_once
 qsort
 raise
 read
+readlink
 realloc
 rename
 rmdir

@@ -42,6 +42,7 @@
 #include "player/viewport.h"
 #include "ui_lvgl/layout_metrics.h"
 #include "ui_lvgl/pages.h"
+#include "ui_lvgl/page_login.h"
 #include "ui_lvgl/page_player.h"
 #include "ui_lvgl/page_search.h"
 #include "ui_lvgl/dither.h"
@@ -730,11 +731,17 @@ static JSValue js_notify_sys(JSContext *ctx, JSValueConst this_val, int argc, JS
             ao_set_volume_percent(v);
         }
     } else if (strcmp(type, "ime") == 0) {
-        char txt[256] = { 0 };
+        char uuid[32] = { 0 };
+        char txt[1536] = { 0 };
+        json_lite_get_str(s, "uuid", uuid, sizeof uuid);
         json_lite_get_str(s, "text", txt, sizeof txt);
-        bili_log("[T3.9] IME_NOTIFY text=%s", txt);
+        bili_log("[T3.9] IME_NOTIFY uuid=%s len=%zu", uuid, strlen(txt));
         if (txt[0] && strstr(s, "\"confirmed\":true") != NULL) {
-            app_ctrl_search(txt);
+            if (strcmp(uuid, "kb_cookie") == 0) {
+                page_login_submit_cookie(txt);
+            } else {
+                app_ctrl_search(txt);
+            }
         }
     } else if (strcmp(type, "touch_gate") == 0) {
         int blocked = 0;

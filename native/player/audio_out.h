@@ -40,11 +40,12 @@ int ao_write(const int16_t *pcm, int frames);
 /* 暂停 >3s 或切后台必须调用（§3.4）。 */
 void ao_close(void);
 
-/* 当前实际后端、采样率、输出路由与上次错误码 */
-int ao_backend(void);
-int ao_active_rate(void);
-int ao_current_route(void);
-int ao_is_bt_active(void);
+/* 当前实际后端、采样率、输出路由、诊断摘要与上次错误码 */
+int  ao_backend(void);
+int  ao_active_rate(void);
+int  ao_current_route(void);
+int  ao_is_bt_active(void);
+void ao_format_diag(char *buf, int cap);
 
 /* 耳机/蓝牙断开防外放（Becoming-Noisy）状态查询与消费 */
 int  ao_peek_becoming_noisy(void);
@@ -116,6 +117,41 @@ static inline int ao_parse_usb_card_from_proc(const char *cards_text)
         if (mask & (1u << (unsigned)c)) return c;
     }
     return -1;
+}
+
+/* 纯函数：根据 /sys/class/sound/card<c> 的 readlink 目标判断是否为 USB/外置数字耳机声卡。
+ * RV1106 内核（A6 Pro / A7）关闭了 CONFIG_SND_PROC_FS，/proc/asound/* 根本不存在，
+ * 官方 libydhal_audio.so.2.0 依赖 /sys/class/sound/card1 探测数字耳机：
+ * 1) link_target 含 "usb"（不区分大小写）一律判定为 USB 声卡（三机型通用）；
+ * 2) 若 allow_non_internal!=0（无蓝牙栈的单内置声卡机型如 A6 Pro），排除内置 acodec/hdmi/spdif/loopback 后即判定为外置耳机。 */
+static inline int ao_is_sysfs_usb_sound_link(const char *link_target, int allow_non_internal)
+{
+    const char *p;
+    if (link_target && link_target[0]) {
+        for (p = link_target; p[0] && p[1] && p[2]; p++) {
+            char c0 = (p[0] >= 'A' && p[0] <= 'Z') ? (char)(p[0] + 32) : p[0];
+            char c1 = (p[1] >= 'A' && p[1] <= 'Z') ? (char)(p[1] + 32) : p[1];
+            char c2 = (p[2] >= 'A' && p[2] <= 'Z') ? (char)(p[2] + 32) : p[2];
+            if (c0 == 'u' && c1 == 's' && c2 == 'b') return 1;
+        }
+        if (!allow_non_internal) return 0;
+        for (p = link_target; *p; p++) {
+            char buf[9];
+            int k;
+            for (k = 0; k < 8 && p[k]; k++) {
+                buf[k] = (p[k] >= 'A' && p[k] <= 'Z') ? (char)(p[k] + 32) : p[k];
+            }
+            buf[k] = '\0';
+            if ((k >= 6 && buf[0]=='a'&&buf[1]=='c'&&buf[2]=='o'&&buf[3]=='d'&&buf[4]=='e'&&buf[5]=='c') ||
+                (k >= 4 && buf[0]=='h'&&buf[1]=='d'&&buf[2]=='m'&&buf[3]=='i') ||
+                (k >= 5 && buf[0]=='s'&&buf[1]=='p'&&buf[2]=='d'&&buf[3]=='i'&&buf[4]=='f') ||
+                (k >= 8 && buf[0]=='l'&&buf[1]=='o'&&buf[2]=='o'&&buf[3]=='p'&&buf[4]=='b'&&buf[5]=='a'&&buf[6]=='c'&&buf[7]=='k')) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    return allow_non_internal ? 1 : 0;
 }
 
 /* 纯函数：根据当前音频路由与 BlueALSA 协商采样率决定目标输出采样率。

@@ -10,11 +10,13 @@ enum {
     LOGIN_VIEW_CACHE = 5,
     LOGIN_VIEW_PGC = 6,
     LOGIN_VIEW_FOLLOW = 7,
-    LOGIN_VIEW_ABOUT = 8
+    LOGIN_VIEW_ABOUT = 8,
+    LOGIN_VIEW_SETTINGS = 9
 };
 
 void page_login_open_view(int view, int direct_from_home);
 int  page_login_handle_back(void);
+void page_login_submit_cookie(const char *raw_cookie);
 
 #ifndef HOST_TEST
 #include "lvgl.h"

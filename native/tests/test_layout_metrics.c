@@ -4,6 +4,10 @@
 #include "player/viewport.h"
 #include "player/audio_out.h"
 #include "ui_lvgl/cover_lru.h"
+#include "common/app_prefs.h"
+#include "bili_sdk/dislike_store.h"
+#include "bili_sdk/auth_qr.h"
+#include <stdio.h>
 #include <string.h>
 
 void test_layout_metrics(void)
@@ -395,6 +399,124 @@ void test_layout_metrics(void)
         CHECK_EQ_INT(touch_gate_filter(&tg, 29, 11, 2, 170, ox, oy, op), 2);
         CHECK_EQ_INT(ox[0], 28); CHECK_EQ_INT(oy[0], 10); CHECK_EQ_INT(op[0], 0);
         CHECK_EQ_INT(ox[1], 29); CHECK_EQ_INT(oy[1], 11); CHECK_EQ_INT(op[1], 2);
+    }
+
+    /* v1.0.9: RV1106 /sys/class/sound/card<c> USB 数字耳机探测单测 */
+    {
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/ffb00000.usb/usb1/1-1/1-1:1.0/sound/card1", 0), 1);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/ffb00000.usb/usb1/1-1/1-1:1.0/sound/card1", 1), 1);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/acodec-sound/sound/card0", 0), 0);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/acodec-sound/sound/card0", 1), 0);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/hdmi-sound/sound/card1", 1), 0);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/virtual/sound/card1/loopback", 1), 0);
+        /* A6 Pro (!has_bt_alsa_stack -> allow_non_internal=1) 非内置泛型声卡放行；A7p (allow=0) 不误判 */
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/typec-audio/sound/card1", 0), 0);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("../../devices/platform/typec-audio/sound/card1", 1), 1);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("", 0), 0);
+        CHECK_EQ_INT(ao_is_sysfs_usb_sound_link("", 1), 1);
+    }
+
+    /* v1.0.9: AppPrefs 持久化与边界清洗单测 */
+    {
+        const char *tmp_path = "/tmp/bilipen_test_app_cfg.json";
+        AppPrefs p, p2;
+        remove(tmp_path);
+        app_prefs_defaults(&p);
+        CHECK_EQ_INT(p.loop_mode, 0);
+        CHECK_EQ_INT(p.cinema_mode, 0);
+        CHECK_EQ_INT(p.speed_idx, 0);
+        CHECK_EQ_INT(p.dm_default_on, 1);
+
+        p.loop_mode = 99;
+        p.cinema_mode = -2;
+        p.speed_idx = 10;
+        p.dm_default_on = 5;
+        app_prefs_sanitize(&p);
+        CHECK_EQ_INT(p.loop_mode, 0);
+        CHECK_EQ_INT(p.cinema_mode, 0);
+        CHECK_EQ_INT(p.speed_idx, 0);
+        CHECK_EQ_INT(p.dm_default_on, 1);
+
+        p.loop_mode = 1;
+        p.cinema_mode = 2;
+        p.speed_idx = 3;
+        p.dm_default_on = 0;
+        CHECK_EQ_INT(app_prefs_save(&p, tmp_path), 0);
+
+        app_prefs_defaults(&p2);
+        CHECK_EQ_INT(app_prefs_load(&p2, tmp_path), 0);
+        CHECK_EQ_INT(p2.loop_mode, 1);
+        CHECK_EQ_INT(p2.cinema_mode, 2);
+        CHECK_EQ_INT(p2.speed_idx, 3);
+        CHECK_EQ_INT(p2.dm_default_on, 0);
+        remove(tmp_path);
+    }
+
+    /* v1.0.9: DislikeStore 视频/UP主屏蔽与 JSON 持久化单测 */
+    {
+        const char *tmp_path = "/tmp/bilipen_test_disliked.json";
+        DislikeStore ds, ds2;
+        int nb = 0, nu = 0;
+        remove(tmp_path);
+        ds_init(&ds);
+        CHECK_EQ_INT(ds_is_blocked(&ds, "BV1xx411c7mD", "TestUP"), 0);
+
+        CHECK_EQ_INT(ds_add_bvid(&ds, "BV1xx411c7mD"), 1);
+        CHECK_EQ_INT(ds_add_bvid(&ds, "BV1xx411c7mD"), 1); /* 重复置顶并去重 */
+        CHECK_EQ_INT(ds_add_up(&ds, "Bad\"UP\\Name"), 1);
+        CHECK_EQ_INT(ds_is_blocked(&ds, "BV1xx411c7mD", "OtherUP"), 1);
+        CHECK_EQ_INT(ds_is_blocked(&ds, "BV1yy411c7mD", "Bad\"UP\\Name"), 1);
+        CHECK_EQ_INT(ds_is_blocked(&ds, "BV1yy411c7mD", "GoodUP"), 0);
+        CHECK_EQ_INT(ds_count(&ds, &nb, &nu), 2);
+        CHECK_EQ_INT(nb, 1);
+        CHECK_EQ_INT(nu, 1);
+
+        CHECK_EQ_INT(ds_save(&ds, tmp_path), 0);
+        ds_init(&ds2);
+        CHECK_EQ_INT(ds_load(&ds2, tmp_path), 2);
+        CHECK_EQ_INT(ds_is_blocked(&ds2, "BV1xx411c7mD", "Any"), 1);
+        CHECK_EQ_INT(ds_is_blocked(&ds2, "BV1zz", "Bad\"UP\\Name"), 1);
+        CHECK_EQ_INT(ds_is_blocked(&ds2, "BV1zz", "GoodUP"), 0);
+
+        ds_clear(&ds2);
+        CHECK_EQ_INT(ds_count(&ds2, &nb, &nu), 0);
+        CHECK_EQ_INT(ds_is_blocked(&ds2, "BV1xx411c7mD", "Bad\"UP\\Name"), 0);
+        remove(tmp_path);
+    }
+
+    /* v1.0.9: Cookie 文本解析单测（Cookie 头、多行 KEY=VAL、引号、裸 SESSDATA、非法输入） */
+    {
+        char sess[128], jct[64], uid[32], b3[96], b4[96];
+
+        CHECK_EQ_INT(bs_auth_parse_cookie_str(
+            "Cookie: SESSDATA=abc%2C123456%2C789; bili_jct=csrf999; DedeUserID=424242; buvid3=B3VAL; buvid4=B4VAL",
+            sess, sizeof(sess), jct, sizeof(jct), uid, sizeof(uid), b3, sizeof(b3), b4, sizeof(b4)), 0);
+        CHECK(strcmp(sess, "abc%2C123456%2C789") == 0);
+        CHECK(strcmp(jct, "csrf999") == 0);
+        CHECK(strcmp(uid, "424242") == 0);
+        CHECK(strcmp(b3, "B3VAL") == 0);
+        CHECK(strcmp(b4, "B4VAL") == 0);
+
+        CHECK_EQ_INT(bs_auth_parse_cookie_str(
+            "SESSDATA=\"multi_line_sess_val_1234\"\nbili_jct='jct_val'\nDedeUserID=10086\n",
+            sess, sizeof(sess), jct, sizeof(jct), uid, sizeof(uid), b3, sizeof(b3), b4, sizeof(b4)), 0);
+        CHECK(strcmp(sess, "multi_line_sess_val_1234") == 0);
+        CHECK(strcmp(jct, "jct_val") == 0);
+        CHECK(strcmp(uid, "10086") == 0);
+
+        CHECK_EQ_INT(bs_auth_parse_cookie_str(
+            "  bare_sessdata_token_0123456789abcdef  ",
+            sess, sizeof(sess), jct, sizeof(jct), uid, sizeof(uid), b3, sizeof(b3), b4, sizeof(b4)), 0);
+        CHECK(strcmp(sess, "bare_sessdata_token_0123456789abcdef") == 0);
+        CHECK(strcmp(jct, "") == 0);
+        CHECK(strcmp(uid, "") == 0);
+
+        CHECK_EQ_INT(bs_auth_parse_cookie_str(
+            "short",
+            sess, sizeof(sess), jct, sizeof(jct), uid, sizeof(uid), b3, sizeof(b3), b4, sizeof(b4)), -1);
+        CHECK_EQ_INT(bs_auth_parse_cookie_str(
+            "bili_jct=only_jct_no_sess",
+            sess, sizeof(sess), jct, sizeof(jct), uid, sizeof(uid), b3, sizeof(b3), b4, sizeof(b4)), -1);
     }
 
     /* 恢复 640x172 以免影响后续测试 */

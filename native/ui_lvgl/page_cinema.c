@@ -444,6 +444,16 @@ int page_cinema_set_mode(int mode)
     return page_cinema_apply_mode(mode, 1);
 }
 
+void page_cinema_set_default_mode(int mode)
+{
+    if (mode < 0 || mode > 2) return;
+    if (g_cinema_root) {
+        page_cinema_apply_mode(mode, 1);
+    } else {
+        g_mode = mode;
+    }
+}
+
 void page_cinema_touch(void)
 {
     __atomic_store_n(&g_bars_visible, 1, __ATOMIC_RELEASE);

@@ -141,12 +141,16 @@ static void cfg_fill(ta_cfg_bytes *c, int layout, unsigned ch, unsigned rate,
 {
     memset(c, 0, sizeof *c);
     if (layout == 0) {
-        /* 经典 tinyalsa：channels, rate, period_size, period_count, format */
+        /* 经典 tinyalsa：channels, rate, period_size, period_count, format,
+         * start_threshold, stop_threshold, silence_threshold（对齐 A6P libydhal_audio.so.2.0） */
         cfg_set_u32(c, 0, ch);
         cfg_set_u32(c, 4, rate);
         cfg_set_u32(c, 8, period);
         cfg_set_u32(c, 12, periods);
         cfg_set_u32(c, 16, fmt);
+        cfg_set_u32(c, 20, period);
+        cfg_set_u32(c, 24, period * periods);
+        cfg_set_u32(c, 28, period * periods);
     } else {
         /* 变体：前 0x14 字节属于其它字段，channels 在 0x14、rate 在 0x18 */
         cfg_set_u32(c, 0x14, ch);
@@ -154,6 +158,9 @@ static void cfg_fill(ta_cfg_bytes *c, int layout, unsigned ch, unsigned rate,
         cfg_set_u32(c, 0x1c, period);
         cfg_set_u32(c, 0x20, periods);
         cfg_set_u32(c, 0x24, fmt);
+        cfg_set_u32(c, 0x28, period);
+        cfg_set_u32(c, 0x2c, period * periods);
+        cfg_set_u32(c, 0x30, period * periods);
     }
 }
 
@@ -422,12 +429,28 @@ static int usb_audio_find_card_dev(int force, int *dev_out)
         proc_mask = ao_parse_usb_cards_mask_from_proc(buf);
     }
 
+    int allow_non_internal = !has_bt_alsa_stack();
     for (int c = 1; c <= 7; c++) {
         int is_usb = (proc_mask & (1u << (unsigned)c)) ? 1 : 0;
         if (!is_usb) {
             char usbid[48];
             snprintf(usbid, sizeof usbid, "/proc/asound/card%d/usbid", c);
             if (access(usbid, R_OK) == 0) is_usb = 1;
+        }
+        if (!is_usb) {
+            /* RV1106（A6 Pro / A7）内核关闭了 CONFIG_SND_PROC_FS，/proc/asound 不存在，
+             * 改走 /sys/class/sound/card<c>（与官方 libydhal_audio.so.2.0 一致） */
+            char syscard[64];
+            snprintf(syscard, sizeof syscard, "/sys/class/sound/card%d", c);
+            if (access(syscard, F_OK) == 0) {
+                char linkbuf[256];
+                ssize_t nlink = readlink(syscard, linkbuf, sizeof(linkbuf) - 1u);
+                if (nlink > 0) linkbuf[nlink] = '\0';
+                else linkbuf[0] = '\0';
+                if (ao_is_sysfs_usb_sound_link(linkbuf, allow_non_internal)) {
+                    is_usb = 1;
+                }
+            }
         }
         if (!is_usb) continue;
         int d = usb_find_playback_dev_on_card(c);
@@ -1948,6 +1971,24 @@ int ao_current_route(void)
 int ao_is_bt_active(void)
 {
     return (__atomic_load_n(&g_active_route, __ATOMIC_ACQUIRE) == AO_ROUTE_BT) ? 1 : 0;
+}
+
+void ao_format_diag(char *buf, int cap)
+{
+    if (!buf || cap <= 0) return;
+    int be = g_backend;
+    int rt = __atomic_load_n(&g_active_route, __ATOMIC_ACQUIRE);
+    int hz = g_rate > 0 ? g_rate : 44100;
+    int ud = 0;
+    int uc = usb_audio_find_card_dev(1, &ud);
+    int card1 = (access("/sys/class/sound/card1", F_OK) == 0) ? 1 : 0;
+    const char *be_s = (be == AO_BACKEND_HOST) ? "HOST" : ((be == AO_BACKEND_ALSA) ? "DIRECT" : "NONE");
+    const char *rt_s = (rt == AO_ROUTE_BT) ? "蓝牙" : ((rt == AO_ROUTE_WIRED_USB) ? "USB耳机" : "外放");
+    if (uc >= 1) {
+        snprintf(buf, (size_t)cap, "%s · %s · %dHz · USB=card%d:%d", be_s, rt_s, hz, uc, ud);
+    } else {
+        snprintf(buf, (size_t)cap, "%s · %s · %dHz · card1=%s", be_s, rt_s, hz, card1 ? "有" : "无");
+    }
 }
 
 int ao_peek_becoming_noisy(void)

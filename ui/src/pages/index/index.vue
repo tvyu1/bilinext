@@ -617,7 +617,9 @@ export default {
                   text: act.payload.text || '',
                   hint: act.payload.hint || '请输入关键词',
                   inputType: act.payload.inputType || 'ZhCNPreferred',
-                  enterButtonText: '搜索'
+                  enterButtonText: act.payload.enterButtonText || '搜索',
+                  multiLines: !!act.payload.multiLines,
+                  maxlength: typeof act.payload.maxlength === 'number' ? act.payload.maxlength : -1
                 },
                 (text, ok) => {
                   try {

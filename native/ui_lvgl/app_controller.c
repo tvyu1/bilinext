@@ -95,6 +95,21 @@ void app_ctrl_on_app_show(void) {}
 int app_ctrl_resume_if_stopped(void) { return 0; }
 int app_ctrl_is_cached(void) { return 0; }
 int app_ctrl_is_tripled(void) { return 0; }
+void app_ctrl_get_prefs(AppPrefs *out) { if (out) app_prefs_defaults(out); }
+void app_ctrl_cycle_default_cinema_mode(void) {}
+void app_ctrl_cycle_default_speed(void) {}
+void app_ctrl_toggle_default_danmaku(void) {}
+int app_ctrl_clear_progress(void) { return 0; }
+int app_ctrl_dislike_video(const char *bvid) { (void)bvid; return 0; }
+int app_ctrl_dislike_up(const char *up) { (void)up; return 0; }
+int app_ctrl_dislike_count(int *out_bvids, int *out_ups)
+{
+    if (out_bvids) *out_bvids = 0;
+    if (out_ups) *out_ups = 0;
+    return 0;
+}
+void app_ctrl_dislike_clear(void) {}
+void app_ctrl_open_cookie_ime(void) {}
 
 #else
 
@@ -113,6 +128,7 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "bili_sdk/api_player.h"
 #include "bili_sdk/api_search.h"
 #include "bili_sdk/search_history.h"
+#include "bili_sdk/dislike_store.h"
 #include "bili_sdk/api_space.h"
 #include "bili_sdk/api_pgc.h"
 #include "bili_sdk/auth_qr.h"
@@ -127,7 +143,9 @@ int app_ctrl_is_tripled(void) { return 0; }
 #include "player/demux.h"
 #include "player/video_decode.h"
 #include "player/viewport.h"
+#include "bridge/action_queue.h"
 #include "bridge/lifecycle.h"
+#include "common/app_prefs.h"
 #include "common/json_lite.h"
 #include "common/log_util.h"
 
@@ -142,10 +160,12 @@ int app_ctrl_is_tripled(void) { return 0; }
 #define APP_MAX_ITEMS   48
 #define APP_MAX_REL     12
 #define APP_MAX_CMT     36
-#define APP_MAX_QUEUE   64
+#define APP_MAX_QUEUE   256
 #define APP_MAX_PROG    32
 #define APP_MAX_CACHE_Q 32
 #define APP_DM_CFG_PATH      "/userdisk/bilipen/dm_cfg.json"
+#define APP_PREFS_PATH       "/userdisk/bilipen/app_cfg.json"
+#define APP_DISLIKE_PATH     "/userdisk/bilipen/disliked.json"
 #define APP_PROG_PATH        "/userdisk/bilipen/progress.json"
 #define APP_SEARCH_HIST_PATH "/userdisk/bilipen/search_history.json"
 
@@ -349,6 +369,8 @@ static int g_prog_cnt = 0;
 static const float k_speeds[5] = { 1.0f, 1.25f, 1.5f, 2.0f, 0.75f };
 static int g_speed_idx = 0;
 static int g_buvid_checked = 0;
+static AppPrefs g_prefs;
+static DislikeStore g_dislikes;
 
 static pthread_t g_feed_th;
 static int g_feed_th_active = 0;
@@ -1196,6 +1218,17 @@ static void *feed_worker_fn(void *arg)
                 tab, hot_sub, page, append, rc, cnt, has_more);
         pthread_mutex_lock(&g_app_mu);
         if (parsed && g_feed_req_tab == tab && g_feed_req_page == page) {
+            /* 推荐与热门流过滤用户标记“不感兴趣/屏蔽UP”的视频 */
+            if (tab == 0 || tab == 1) {
+                int w = 0;
+                for (int i = 0; i < cnt; ++i) {
+                    if (!ds_is_blocked(&g_dislikes, parsed[i].bvid, parsed[i].up)) {
+                        if (w != i) parsed[w] = parsed[i];
+                        w++;
+                    }
+                }
+                cnt = w;
+            }
             g_feed_err_dirty = 0;
             if (!append) {
                 int take = cnt < APP_MAX_ITEMS ? cnt : APP_MAX_ITEMS;
@@ -2013,6 +2046,7 @@ static void *play_worker_fn(void *arg)
         dm_clear();
         sub_clear();
         int rc = cp_play_offline(bvid, cid, start_ms);
+        if (rc == 0 && g_speed_idx > 0 && g_speed_idx < 5) pl_set_speed(k_speeds[g_speed_idx]);
         app_log("[APP] OFFLINE_PLAY bvid=%s cid=%lld start=%lld dur=%lld rc=%d",
                 bvid, (long long)cid, (long long)start_ms, (long long)cur_dur_ms, rc);
         pthread_mutex_lock(&g_app_mu);
@@ -2120,6 +2154,7 @@ run_pgc_play:
         sub_clear();
         char perr[128] = { 0 };
         int rc = bs_pgc_play_begin(ep_id, cid, aid, 16, explicit_start_ms, perr, sizeof perr);
+        if (rc == 0 && g_speed_idx > 0 && g_speed_idx < 5) pl_set_speed(k_speeds[g_speed_idx]);
         app_log("[APP] PGC_PLAY sid=%lld ep=%lld cid=%lld rc=%d err=%s",
                 (long long)log_sid, (long long)ep_id, (long long)cid, rc, perr);
         pthread_mutex_lock(&g_app_mu);
@@ -2293,6 +2328,7 @@ run_pgc_play:
     dm_clear();
     sub_clear();
     int rc = bs_play_begin(bvid, cid, 16, start_ms);
+    if (rc == 0 && g_speed_idx > 0 && g_speed_idx < 5) pl_set_speed(k_speeds[g_speed_idx]);
     app_log("[APP] PLAY bvid=%s aid=%lld cid=%lld start=%lld rc=%d",
             bvid, (long long)aid, (long long)cid, (long long)start_ms, rc);
     pthread_mutex_lock(&g_app_mu);
@@ -2525,7 +2561,7 @@ static void open_video_common(const char *bvid, int64_t cid, int64_t aid, int is
         ls_set_podcast_mode(0);
     }
 
-    g_speed_idx = 0;
+    g_speed_idx = (g_prefs.speed_idx >= 0 && g_prefs.speed_idx < 5) ? g_prefs.speed_idx : 0;
     int cst = 0;
     int64_t cbytes = 0;
     int cached = 0;
@@ -3687,11 +3723,165 @@ void app_ctrl_cycle_dm_font(void)
 void app_ctrl_cycle_loop_mode(void)
 {
     g_loop_mode = (g_loop_mode + 1) % 3;
+    g_prefs.loop_mode = g_loop_mode;
+    app_prefs_save(&g_prefs, APP_PREFS_PATH);
     DmConfig c;
     dm_get_config(&c);
     if (ui_current() == PAGE_PLAYER) {
         pg_player_set_dm_settings(c.opacity_pct, c.max_tracks, c.speed_pct, c.font_delta, g_loop_mode);
     }
+}
+
+void app_ctrl_get_prefs(AppPrefs *out)
+{
+    if (!out) return;
+    pthread_mutex_lock(&g_app_mu);
+    *out = g_prefs;
+    pthread_mutex_unlock(&g_app_mu);
+}
+
+void app_ctrl_cycle_default_cinema_mode(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    g_prefs.cinema_mode = (g_prefs.cinema_mode + 1) % 3;
+    int m = g_prefs.cinema_mode;
+    AppPrefs snap = g_prefs;
+    pthread_mutex_unlock(&g_app_mu);
+    app_prefs_save(&snap, APP_PREFS_PATH);
+    page_cinema_set_default_mode(m);
+    app_log("[APP] PREF cinema_mode=%d", m);
+}
+
+void app_ctrl_cycle_default_speed(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    g_prefs.speed_idx = (g_prefs.speed_idx + 1) % 5;
+    g_speed_idx = g_prefs.speed_idx;
+    AppPrefs snap = g_prefs;
+    pthread_mutex_unlock(&g_app_mu);
+    app_prefs_save(&snap, APP_PREFS_PATH);
+    app_log("[APP] PREF speed_idx=%d (%.2fx)", snap.speed_idx, k_speeds[snap.speed_idx]);
+}
+
+void app_ctrl_toggle_default_danmaku(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    g_prefs.dm_default_on = g_prefs.dm_default_on ? 0 : 1;
+    int on = g_prefs.dm_default_on;
+    AppPrefs snap = g_prefs;
+    pthread_mutex_unlock(&g_app_mu);
+    app_prefs_save(&snap, APP_PREFS_PATH);
+    vdec_set_danmaku_enabled(on);
+    app_log("[APP] PREF dm_default_on=%d", on);
+}
+
+int app_ctrl_clear_progress(void)
+{
+    pthread_mutex_lock(&g_app_mu);
+    g_prog_cnt = 0;
+    pthread_mutex_unlock(&g_app_mu);
+    flush_prog_snapshot_to_disk(NULL, 0);
+    app_log("[APP] CLEAR_PROGRESS ok");
+    return 0;
+}
+
+static void prune_blocked_home_items(void)
+{
+    stop_cover_worker();
+    int removed = 0;
+    pthread_mutex_lock(&g_app_mu);
+    int w = 0;
+    for (int i = 0; i < g_feed_cnt; ++i) {
+        if (ds_is_blocked(&g_dislikes, g_feed_items[i].bvid, g_feed_items[i].up)) {
+            free(g_cov_slots[i].bgra);
+            memset(&g_cov_slots[i], 0, sizeof g_cov_slots[i]);
+            removed++;
+            continue;
+        }
+        if (w != i) {
+            g_feed_items[w] = g_feed_items[i];
+            g_cov_slots[w] = g_cov_slots[i];
+            memset(&g_cov_slots[i], 0, sizeof g_cov_slots[i]);
+        }
+        if (g_cov_slots[w].ready && g_cov_slots[w].bgra) {
+            g_cov_slots[w].delivered = 0;
+        }
+        w++;
+    }
+    g_feed_cnt = w;
+    if (removed > 0) {
+        int pend = 0;
+        for (int i = 0; i < g_feed_cnt; ++i) {
+            if (g_cov_slots[i].ready && g_cov_slots[i].bgra && !g_cov_slots[i].delivered) pend++;
+        }
+        __atomic_store_n(&g_cov_pending, pend, __ATOMIC_RELEASE);
+        g_feed_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+    if (removed > 0 && g_feed_cnt <= 2) {
+        app_ctrl_refresh_tab();
+    }
+}
+
+int app_ctrl_dislike_video(const char *bvid)
+{
+    if (!bvid || !bvid[0]) return -1;
+    int added = 0;
+    DislikeStore snap;
+    pthread_mutex_lock(&g_app_mu);
+    added = ds_add_bvid(&g_dislikes, bvid);
+    snap = g_dislikes;
+    pthread_mutex_unlock(&g_app_mu);
+    if (added > 0) {
+        ds_save(&snap, APP_DISLIKE_PATH);
+        app_log("[APP] DISLIKE_VIDEO bvid=%s", bvid);
+        prune_blocked_home_items();
+    }
+    return added > 0 ? 0 : -1;
+}
+
+int app_ctrl_dislike_up(const char *up)
+{
+    if (!up || !up[0]) return -1;
+    int added = 0;
+    DislikeStore snap;
+    pthread_mutex_lock(&g_app_mu);
+    added = ds_add_up(&g_dislikes, up);
+    snap = g_dislikes;
+    pthread_mutex_unlock(&g_app_mu);
+    if (added > 0) {
+        ds_save(&snap, APP_DISLIKE_PATH);
+        app_log("[APP] DISLIKE_UP up=%s", up);
+        prune_blocked_home_items();
+    }
+    return added > 0 ? 0 : -1;
+}
+
+int app_ctrl_dislike_count(int *out_bvids, int *out_ups)
+{
+    int tot = 0;
+    pthread_mutex_lock(&g_app_mu);
+    tot = ds_count(&g_dislikes, out_bvids, out_ups);
+    pthread_mutex_unlock(&g_app_mu);
+    return tot;
+}
+
+void app_ctrl_dislike_clear(void)
+{
+    DislikeStore snap;
+    pthread_mutex_lock(&g_app_mu);
+    ds_clear(&g_dislikes);
+    snap = g_dislikes;
+    pthread_mutex_unlock(&g_app_mu);
+    ds_save(&snap, APP_DISLIKE_PATH);
+    app_log("[APP] DISLIKE_CLEAR ok");
+}
+
+void app_ctrl_open_cookie_ime(void)
+{
+    aq_push(AQ_OPEN_KEYBOARD,
+            "{\"uuid\":\"kb_cookie\",\"text\":\"\",\"hint\":\"粘贴 SESSDATA=...; bili_jct=...\","
+            "\"inputType\":\"EnPreferred\",\"enterButtonText\":\"登录\",\"multiLines\":true,\"maxlength\":2048}");
 }
 
 #define APP_MAX_CACHE_Q 32
@@ -4382,6 +4572,12 @@ int app_ctrl_is_tripled(void)
 void app_ctrl_start(void)
 {
     static const HomeFeedSource k_live_src = { app_feed_cb, NULL };
+    app_prefs_load(&g_prefs, APP_PREFS_PATH);
+    g_loop_mode = g_prefs.loop_mode;
+    g_speed_idx = g_prefs.speed_idx;
+    vdec_set_danmaku_enabled(g_prefs.dm_default_on);
+    page_cinema_set_default_mode(g_prefs.cinema_mode);
+    ds_load(&g_dislikes, APP_DISLIKE_PATH);
     dm_load_config(APP_DM_CFG_PATH);
     load_local_progress();
     ensure_search_hist_loaded();

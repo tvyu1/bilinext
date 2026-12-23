@@ -2,6 +2,7 @@
 #define UI_LVGL_APP_CONTROLLER_H
 
 #include <stdint.h>
+#include "common/app_prefs.h"
 
 typedef struct {
     char    bvid[32];
@@ -104,5 +105,17 @@ void  app_ctrl_on_app_show(void);
 int   app_ctrl_resume_if_stopped(void);
 int   app_ctrl_is_cached(void);
 int   app_ctrl_is_tripled(void);
+
+/* 设置与不感兴趣管理（v1.0.9） */
+void  app_ctrl_get_prefs(AppPrefs *out);
+void  app_ctrl_cycle_default_cinema_mode(void);
+void  app_ctrl_cycle_default_speed(void);
+void  app_ctrl_toggle_default_danmaku(void);
+int   app_ctrl_clear_progress(void);
+int   app_ctrl_dislike_video(const char *bvid);
+int   app_ctrl_dislike_up(const char *up);
+int   app_ctrl_dislike_count(int *out_bvids, int *out_ups);
+void  app_ctrl_dislike_clear(void);
+void  app_ctrl_open_cookie_ime(void);
 
 #endif /* UI_LVGL_APP_CONTROLLER_H */

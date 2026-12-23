@@ -35,6 +35,7 @@ set(TEST_SRC
     test_cache_store.c
     test_subtitle.c
     test_nav_icons.c
+    ../common/app_prefs.c
     ../common/json_lite.c
     ../common/log_util.c
     ../bridge/probe.c
@@ -71,6 +72,7 @@ set(TEST_SRC
     ../bili_sdk/api_interact.c
     ../bili_sdk/api_search.c
     ../bili_sdk/search_history.c
+    ../bili_sdk/dislike_store.c
     ../bili_sdk/api_space.c
     ../bili_sdk/api_pgc.c
     ../bili_sdk/image_url.c

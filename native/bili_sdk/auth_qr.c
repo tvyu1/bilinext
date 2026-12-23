@@ -75,7 +75,7 @@ static void rebuild_cookie(void)
         }
     }
     g_auth.n_cookies = cnt;
-    g_auth.logged_in = (g_auth.sessdata[0] && g_auth.bili_jct[0] && g_auth.dede_userid[0]) ? 1 : 0;
+    g_auth.logged_in = (g_auth.sessdata[0] && g_auth.dede_userid[0]) ? 1 : 0;
 }
 
 static void save_auth(void)
@@ -553,4 +553,77 @@ int bs_auth_cached_profile(BsUserInfo *out)
     int ok = g_profile.valid;
     pthread_mutex_unlock(&g_prof_mu);
     return ok ? 0 : -1;
+}
+
+int bs_auth_login_cookie(const char *raw_cookie, char *err_out, size_t err_cap)
+{
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    char s_val[512] = { 0 };
+    char j_val[128] = { 0 };
+    char u_val[64]  = { 0 };
+    char b3_val[128] = { 0 };
+    char b4_val[128] = { 0 };
+
+    if (bs_auth_parse_cookie_str(raw_cookie, s_val, sizeof s_val, j_val, sizeof j_val,
+                                 u_val, sizeof u_val, b3_val, sizeof b3_val,
+                                 b4_val, sizeof b4_val) != 0) {
+        if (err_out && err_cap > 0) snprintf(err_out, err_cap, "未识别到 SESSDATA，请检查 Cookie 格式");
+        return -1;
+    }
+
+    AuthState prev;
+    pthread_mutex_lock(&g_auth_mu);
+    prev = g_auth;
+    snprintf(g_auth.sessdata, sizeof g_auth.sessdata, "%s", s_val);
+    snprintf(g_auth.bili_jct, sizeof g_auth.bili_jct, "%s", j_val);
+    snprintf(g_auth.dede_userid, sizeof g_auth.dede_userid, "%s", u_val);
+    if (b3_val[0]) snprintf(g_auth.buvid3, sizeof g_auth.buvid3, "%s", b3_val);
+    if (b4_val[0]) snprintf(g_auth.buvid4, sizeof g_auth.buvid4, "%s", b4_val);
+    rebuild_cookie();
+    g_auth.logged_in = 1; /* 允许 /x/web-interface/nav 校验并自动补齐 DedeUserID */
+    pthread_mutex_unlock(&g_auth_mu);
+
+    BsUserInfo info;
+    if (bs_auth_fetch_profile(&info) != 0 || !info.valid || info.mid <= 0) {
+        pthread_mutex_lock(&g_auth_mu);
+        g_auth = prev;
+        pthread_mutex_unlock(&g_auth_mu);
+        if (err_out && err_cap > 0) snprintf(err_out, err_cap, "Cookie 校验失败或已过期");
+        auth_log("[T3.7] COOKIE_LOGIN fail sess_len=%zu", strlen(s_val));
+        return -2;
+    }
+
+    pthread_mutex_lock(&g_auth_mu);
+    if (!g_auth.dede_userid[0]) {
+        snprintf(g_auth.dede_userid, sizeof g_auth.dede_userid, "%lld", (long long)info.mid);
+    }
+    rebuild_cookie();
+    save_auth();
+    pthread_mutex_unlock(&g_auth_mu);
+    bs_wbi_refresh_keys(1);
+    auth_log("[T3.7] COOKIE_LOGIN ok uid=%s has_jct=%d", g_auth.dede_userid, g_auth.bili_jct[0] ? 1 : 0);
+    return 0;
+}
+
+int bs_auth_login_cookie_file(const char *path, char *err_out, size_t err_cap)
+{
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    const char *p = (path && path[0]) ? path : "/userdisk/bilipen/cookie.txt";
+    FILE *f = fopen(p, "rb");
+    if (!f) {
+        if (err_out && err_cap > 0) snprintf(err_out, err_cap, "未找到 %s", p);
+        return -1;
+    }
+    char *buf = (char *)calloc(4096, 1);
+    if (!buf) {
+        fclose(f);
+        if (err_out && err_cap > 0) snprintf(err_out, err_cap, "内存不足");
+        return -1;
+    }
+    size_t n = fread(buf, 1, 4095, f);
+    fclose(f);
+    buf[n] = '\0';
+    int rc = bs_auth_login_cookie(buf, err_out, err_cap);
+    free(buf);
+    return rc;
 }

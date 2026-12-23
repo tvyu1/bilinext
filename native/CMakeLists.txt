@@ -12,7 +12,7 @@ add_compile_definitions(NDEBUG=1)
 file(READ "${CMAKE_SOURCE_DIR}/../manifest.template.json" _MANIFEST_JSON)
 string(JSON APP_VERSION_STR ERROR_VARIABLE _VER_ERR GET "${_MANIFEST_JSON}" version)
 if(_VER_ERR OR NOT APP_VERSION_STR)
-    set(APP_VERSION_STR "1.0.8")
+    set(APP_VERSION_STR "1.0.9")
 endif()
 add_compile_definitions(APP_VERSION_STR="${APP_VERSION_STR}")
 
@@ -174,11 +174,13 @@ add_library(jsapi_bili SHARED
     bili_sdk/api_interact.c
     bili_sdk/api_search.c
     bili_sdk/search_history.c
+    bili_sdk/dislike_store.c
     bili_sdk/api_space.c
     bili_sdk/api_pgc.c
     bili_sdk/image_url.c
     bili_sdk/cache_store.c
     bili_sdk/cache_play.c
+    common/app_prefs.c
     common/json_lite.c
     common/log_util.c)
 

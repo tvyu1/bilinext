@@ -67,6 +67,7 @@ void      ui_dbg_rect(const char *tag, lv_obj_t *o);
 
 lv_obj_t *page_home_create(lv_obj_t *parent);
 void      page_home_destroy(void);
+int       page_home_handle_back(void);
 void      page_home_set_tab(int tab);
 void      page_home_show_loading(int tab);
 void      page_home_show_error(int tab, const char *msg);
@@ -83,6 +84,7 @@ lv_obj_t *page_cinema_create(lv_obj_t *parent);
 void      page_cinema_destroy(void);
 int       page_cinema_mode(void);
 int       page_cinema_set_mode(int mode);
+void      page_cinema_set_default_mode(int mode);
 void      page_cinema_reset_crop(void);
 void      page_cinema_touch(void);
 void      page_cinema_cancel_gesture(void);
